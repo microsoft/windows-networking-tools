@@ -21,6 +21,7 @@
 #include <wil/network.h>
 #include <wil/registry.h>
 #include <wil/resource.h>
+#include <winrt/base.h>
 
 #include "AppContainers.h"
 #include "IpProperties.h"
@@ -183,8 +184,8 @@ PrintUsage() noexcept
 	    "                 : Prompts to delete rules referencing unknown SIDs\n"
 	    "                 : Prompts to delete isolation rules with a SIDs referencing non-existing profiles\n"
 	    "\n"
-	    "  -analyze-inbound-rules : Summarizes active rules allowing inbound connectivity across all Firewall "
-	    "profiles\n"
+	    "  -analyze-inbound-rules : Summarizes enabled and disabled rules allowing inbound connectivity across all "
+	    "Firewall profiles\n"
 	    "\n"
 	    "  -enable-shields-up  : Enables the Windows Firewall 'Shields Up' feature which blocks all inbound "
 	    "connections\n"
@@ -214,9 +215,10 @@ PrintUsage() noexcept
 	    "\n"
 	    "  -verbose : Output additional verbose details of rules and WFP objects\n"
 	    "  -json <path> : Also write the results to UTF-8 JSON (overwrites path)\n"
-	    "                 Currently supports -analyze-rules, -clean-rules, and Shields Up commands only.\n"
-	    "                 -analyze-rules and -clean-rules are fully exported; a Shields Up change exports only\n"
-	    "                 the firewall profiles, and its result is marked partial.\n");
+	    "                 Currently supports -analyze-rules, -clean-rules, -analyze-inbound-rules, and Shields Up\n"
+	    "                 commands only.\n"
+	    "                 -analyze-rules, -clean-rules, and -analyze-inbound-rules are fully exported; a Shields Up\n"
+	    "                 change exports only the firewall profiles, and its result is marked partial.\n");
 }
 
 static int
@@ -770,11 +772,20 @@ catch (const std::exception& ex)
 	return ERROR_INTERNAL_ERROR;
 }
 
-int __cdecl
-wmain(int argc, wchar_t* argv[])
+//
+// GetWmainExitCode
+//
+// Removes -json <path> from the arguments, opens the JSON report, runs the requested commands, and writes the
+// report. wmain calls this while COM is initialized, so these handlers, and the destruction of the exceptions they
+// catch, happen before COM is uninitialized.
+//
+// Returns:
+//   The process exit code: the run's result, or the error code of an exception that stopped it.
+//
+static int
+GetWmainExitCode(int argc, wchar_t* argv[])
 try
 {
-	const auto coInit = wil::CoInitializeEx();
 	std::vector<PCWSTR> arguments(argv, argv + argc);
 	PCWSTR jsonPath = nullptr;
 	for (size_t index = 1; index < arguments.size();)
@@ -820,4 +831,30 @@ catch (const std::exception& ex)
 {
 	std::printf("\n*** An error occurred: %hs\n", ex.what());
 	return ERROR_INTERNAL_ERROR;
+}
+// winrt::hresult_error does not derive from std::exception
+catch (const winrt::hresult_error& ex)
+{
+	std::printf("\n*** An error occurred (0x%lx): %ls\n", ex.code().value, ex.message().c_str());
+	return ex.code();
+}
+
+int __cdecl
+wmain(int argc, wchar_t* argv[])
+try
+{
+	const auto coInit = wil::CoInitializeEx();
+	// declared after coInit so the JSON report's WinRT objects are released before COM is uninitialized
+	const auto closeReport = wil::scope_exit(
+	    []() noexcept
+	    {
+		    CloseProfileJsonReport();
+	    });
+	return GetWmainExitCode(argc, argv);
+}
+catch (const wil::ResultException& ex)
+{
+	// only CoInitializeEx can throw here; GetWmainExitCode handles the run's exceptions
+	std::printf("\n*** An error occurred (0x%lx): %hs\n", ex.GetErrorCode(), ex.what());
+	return ex.GetErrorCode();
 }

@@ -37,9 +37,9 @@ TestEmptyStrings()
 {
 	Expect(L"", L"", true, "both strings empty");
 	Expect(L"", L"a", false, "empty haystack, ASCII needle");
-	Expect(L"", L"é", false, "empty haystack, non-ASCII needle");
+	Expect(L"", L"\u00E9", false, "empty haystack, non-ASCII needle");
 	Expect(L"a", L"", false, "ASCII haystack, empty needle");
-	Expect(L"é", L"", false, "non-ASCII haystack, empty needle");
+	Expect(L"\u00E9", L"", false, "non-ASCII haystack, empty needle");
 }
 
 void
@@ -47,10 +47,10 @@ TestNeedleLongerThanHaystack()
 {
 	Expect(L"a", L"ab", false, "ASCII, needle one character longer");
 	Expect(L"abc", L"abcdefghijklmnopqrstuvwxyz", false, "ASCII, needle much longer");
-	Expect(L"é", L"éa", false, "non-ASCII, needle one character longer");
-	Expect(L"é", L"é a much longer needle than the haystack", false, "non-ASCII, needle much longer");
-	Expect(L"é.sys", L"a longer ascii driver name", false, "non-ASCII haystack, longer ASCII needle");
-	Expect(L"a.sys", L"café driver with a long name", false, "ASCII haystack, longer non-ASCII needle");
+	Expect(L"\u00E9", L"\u00E9a", false, "non-ASCII, needle one character longer");
+	Expect(L"\u00E9", L"\u00E9 a much longer needle than the haystack", false, "non-ASCII, needle much longer");
+	Expect(L"\u00E9.sys", L"a longer ascii driver name", false, "non-ASCII haystack, longer ASCII needle");
+	Expect(L"a.sys", L"caf\u00E9 driver with a long name", false, "ASCII haystack, longer non-ASCII needle");
 }
 
 void
@@ -70,29 +70,29 @@ TestAsciiSearch()
 void
 TestNonAsciiSearch()
 {
-	Expect(L"café.sys", L"café", true, "non-ASCII match at the start");
-	Expect(L"my café driver", L"café", true, "non-ASCII match in the middle");
-	Expect(L"my café", L"café", true, "non-ASCII match at the very end");
-	Expect(L"café", L"café", true, "non-ASCII equal strings");
-	Expect(L"café", L"cafè", false, "non-ASCII equal length, last character differs");
-	Expect(L"CAFÉ.SYS", L"café", true, "non-ASCII upper-case haystack");
-	Expect(L"café.sys", L"CAFÉ", true, "non-ASCII upper-case needle");
-	Expect(L"café.sys", L"driver", false, "non-ASCII haystack, ASCII needle, no match");
-	Expect(L"driver.sys", L"café", false, "ASCII haystack, non-ASCII needle, no match");
-	Expect(L"café DRIVER", L"driver", true, "ASCII needle after the first non-ASCII character");
-	Expect(L"ééè", L"éè", true, "non-ASCII overlapping partial match");
-	Expect(L"日本語", L"本", true, "non-Latin match");
+	Expect(L"caf\u00E9.sys", L"caf\u00E9", true, "non-ASCII match at the start");
+	Expect(L"my caf\u00E9 driver", L"caf\u00E9", true, "non-ASCII match in the middle");
+	Expect(L"my caf\u00E9", L"caf\u00E9", true, "non-ASCII match at the very end");
+	Expect(L"caf\u00E9", L"caf\u00E9", true, "non-ASCII equal strings");
+	Expect(L"caf\u00E9", L"caf\u00E8", false, "non-ASCII equal length, last character differs");
+	Expect(L"CAF\u00C9.SYS", L"caf\u00E9", true, "non-ASCII upper-case haystack");
+	Expect(L"caf\u00E9.sys", L"CAF\u00C9", true, "non-ASCII upper-case needle");
+	Expect(L"caf\u00E9.sys", L"driver", false, "non-ASCII haystack, ASCII needle, no match");
+	Expect(L"driver.sys", L"caf\u00E9", false, "ASCII haystack, non-ASCII needle, no match");
+	Expect(L"caf\u00E9 DRIVER", L"driver", true, "ASCII needle after the first non-ASCII character");
+	Expect(L"\u00E9\u00E9\u00E8", L"\u00E9\u00E8", true, "non-ASCII overlapping partial match");
+	Expect(L"\u65E5\u672C\u8A9E", L"\u672C", true, "non-Latin match");
 }
 
 void
 TestOrdinalComparison()
 {
 	// comparisons are ordinal: there are no linguistic equivalences
-	Expect(L"straße", L"strasse", false, "sharp s does not expand to ss");
-	Expect(L"strasse!", L"straße", false, "ss does not match sharp s");
-	Expect(L"İx", L"ix", false, "dotted capital I does not match i");
-	Expect(L"café", L"cafe", false, "accented character does not match its base letter");
-	Expect(L"café", L"café", false, "combining sequence does not match its composed form");
+	Expect(L"stra\u00DFe", L"strasse", false, "sharp s does not expand to ss");
+	Expect(L"strasse!", L"stra\u00DFe", false, "ss does not match sharp s");
+	Expect(L"\u0130x", L"ix", false, "dotted capital I does not match i");
+	Expect(L"caf\u00E9", L"cafe", false, "accented character does not match its base letter");
+	Expect(L"cafe\u0301", L"caf\u00E9", false, "combining sequence does not match its composed form");
 }
 
 void
@@ -107,9 +107,9 @@ void
 TestLongStrings()
 {
 	const std::wstring prefix(10000, L'x');
-	Expect(prefix + L"é", L"xé", true, "non-ASCII match at the end of a long string");
+	Expect(prefix + L"\u00E9", L"x\u00E9", true, "non-ASCII match at the end of a long string");
 	Expect(prefix + L"y", L"xy", true, "ASCII match at the end of a long string");
-	Expect(prefix, prefix + L"é", false, "long non-ASCII needle, one character longer");
+	Expect(prefix, prefix + L"\u00E9", false, "long non-ASCII needle, one character longer");
 }
 
 constexpr wchar_t lower_e_acute = 0x00e9;
@@ -248,9 +248,9 @@ TestAlphabeticalOrder()
 	ExpectOrder(L"", L"a", -1, "the empty string sorts first");
 	ExpectOrder(L"", L"", 0, "empty strings are equal");
 	ExpectOrder(L"a_", L"az", 1, "'_' sorts after the letters, as in CompareStringOrdinal");
-	ExpectOrder(L"_é", L"a", 1, "'_' sorts after the letters in a non-ASCII string too");
-	ExpectOrder(L"café", L"cafz", 1, "a non-ASCII character sorts after the ASCII letters");
-	ExpectOrder(L"CAFÉ", L"café", 0, "non-ASCII strings differing only in case are equal");
+	ExpectOrder(L"_\u00E9", L"a", 1, "'_' sorts after the letters in a non-ASCII string too");
+	ExpectOrder(L"caf\u00E9", L"cafz", 1, "a non-ASCII character sorts after the ASCII letters");
+	ExpectOrder(L"CAF\u00C9", L"caf\u00E9", 0, "non-ASCII strings differing only in case are equal");
 }
 
 //

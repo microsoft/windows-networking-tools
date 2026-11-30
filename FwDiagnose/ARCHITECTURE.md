@@ -9,10 +9,10 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 | `FwDiagnose.cpp` | `wmain`, argument parsing, loader threads, command dispatch. Holds option flags as globals behind accessors declared in `FwDiagnose.h`. |
 | `FwDiagnose.h` | Option accessors, `GuidToString`, deletion prompts, `ChronoTimer`. |
 | `firewall.h` | Declarations for the undocumented-in-SDK `FW_*` types and functions from `FirewallAPI.dll`. |
-| `FirewallRules.*` | Loads rules from all stores; all rule analyses and deletion (except duplicate deletion, in `DuplicateAnalysis.*`); profile policy; Shields Up. |
+| `FirewallRules.*` | Loads rules from all stores; runs the rule analyses and deletion per store (duplicate deletion is in `DuplicateAnalysis.*`); profile policy; Shields Up. |
 | `NormalizedFirewallRule.*` | Canonical per-rule record and comparison functions. Each record also holds the rule's package identity (`RulePackageIdentity.h`): its package ID, or the SID derived from its package family name, which findings and deletion records copy for the JSON report. |
 | `NormalizedString.h` | Case-insensitive string with an ASCII fast path. |
-| `ApplicationAnalysis.*`, `PackageAnalysis.*`, `UserOwnerAnalysis.*`, `FilterRanking.*`, `DuplicateAnalysis.*` | Per-store application, app-package, SID-owner, and duplicate analyses, and filter rankings. Each returns a result that both the console text and the JSON report are written from, so they can be tested with synthetic rules. Package lookups and filter counts are passed in, keeping WinRT and WFP out of these files. |
+| `ApplicationAnalysis.*`, `PackageAnalysis.*`, `UserOwnerAnalysis.*`, `FilterRanking.*`, `DuplicateAnalysis.*`, `InboundProfileAnalysis.*` | Per-store application, app-package, SID-owner, duplicate, and inbound-profile (`-analyze-inbound-rules`) analyses, and filter rankings. Each returns a result that both the console text and the JSON report are written from, so they can be tested with synthetic rules. Package lookups and filter counts are passed in, keeping WinRT and WFP out of these files. |
 | `AnalysisOutput.h` | Summary/verbose selector and the rule label shared by analysis console output. |
 | `AppContainers.*` | Installed-package inventory and SID derivation. Each package records why its full-name or family-name SID could not be derived; `ReturnAppContainerSidFailures` lists them for the app-package analysis. |
 | `WfpCounters.*` | Shared WFP engine handle, layer names and ordering, shared WFP types. |
@@ -74,7 +74,7 @@ The ten stores are Local, Group Policy, RSOP, static and configurable Windows Se
 
 The firewall APIs are resolved at runtime from `FirewallAPI.dll`. Each store is opened at the newest supported schema version: 2.33, then 2.31, then 2.27.
 
-`FW_RULE` allocations are laid out according to the **requested** version, so a field is safe to read only if both the requested version and the rule's `wSchemaVersion` support it. `NormalizedFirewallRule` stores the requested version for this reason. `NormalizedFirewallRule::SupportsFieldsFromVersion` applies that check, and `PackageFamilyName()` returns `nullptr` when the 2.33 field is unavailable; every version-dependent read goes through them. Schema versions are used only to decide which fields are readable — no analysis groups or classifies rules by version.
+`FW_RULE` allocations are laid out according to the **requested** version, so a field is safe to read only if both the requested version and the rule's `wSchemaVersion` support it. `NormalizedFirewallRule` stores the requested version for this reason. `NormalizedFirewallRule::SupportsFieldsFromVersion` applies that check, and `PackageFamilyName()` returns `nullptr` when the 2.33 field is unavailable; every version-dependent read goes through them. Schema versions are used only to decide which fields are readable; no analysis groups or classifies rules by version.
 
 ### Rule printing
 
@@ -85,13 +85,15 @@ The firewall APIs are resolved at runtime from `FirewallAPI.dll`. Each store is 
 | Empty **condition** field (an empty value means the rule matches anything) | the effective policy, for example `(not restricted - any port)`, `(not restricted - any address)`, `(not restricted - any application)`, `(not restricted - all users)` |
 | Empty port or address list whose side is restricted by keywords | `(set by port keywords: DynamicRpcPorts)` or `(set by address keywords: LocalSubnet)` |
 | Empty remote address list restricted only by dynamic keyword addresses (2.31+) | `(set by dynamic keyword addresses)` |
-| Empty address list when another list on the same side has entries | `(none)` — the other list is the restriction |
+| Empty address list when another list on the same side has entries | `(none)`; the other list is the restriction |
 | Informational string pointer is `nullptr` | `(none)` (`FirewallRuleNoValueText`) |
 | Informational string is empty | `(empty)` (`FirewallRuleEmptyText`) |
 | Field is newer than the readable schema version | `(not available in schema version X.Y)`, using the lower of the requested and rule versions |
 | Field does not apply to the rule's protocol | `(not applicable to IP protocol N)` |
 
 Condition fields: profiles (when all profiles are set), protocol (`FW_IP_PROTOCOL_ANY`, in `PrintRuleContents`), local/remote ports, ICMP type/codes, local/remote addresses, interface IDs, interface types (`0x0`), application, service, package ID, package family name, local user owner, local and remote user/machine authorization lists, platform validity, network names, security realm ID, remote out server names, FQBN, and remote dynamic keyword addresses. Informational fields keep `(none)`/`(empty)`: rule ID, name, description, embedded context, GPO name, metadata, and provider context key. Keyword and flag fields always print their value. A non-empty value prints as is.
+
+`PrintRuleContents` prints the fields `ReturnRuleContentFields` returns, through `FormatRuleContents`. `-analyze-inbound-rules` prints the same fields without the not-installed line, and its JSON `contents` object has the same values keyed by field (Review 10).
 
 Ports and ICMP type/code lists share a union in `FW_RULE`, so ports are read only for TCP (6) and UDP (17), ICMPv4 lists only for protocol 1, and ICMPv6 lists only for protocol 58. Flags, profiles, and other bit masks print in hexadecimal with a `0x` prefix. Status prints `FW_RULE_STATUS_OK` or its hexadecimal value.
 
@@ -151,6 +153,8 @@ Restoration uses `FwpmFilterAdd0` with the original security descriptor. If that
 ## Design rules
 
 - Collect once, then render. Printing and JSON take the same collected record (see `FirewallProfileData`); JSON code must not query the system itself.
+- Console and JSON output must match semantically and never report different or contrary data. The JSON may add detail the console does not print, and console wording must not claim more than the analysis computes. Output order a user sees must not depend on rule enumeration order. See [Console and JSON agreement](JSON-OUTPUT-PLAN.md#console-and-json-agreement).
+- Pass every piece of externally supplied text printed to the console through `GetEscapedConsoleText` (`NormalizedFirewallRule.*`) at the point it is printed, in every command. This covers firewall-rule text; WFP filter, provider, sublayer, callout, and session names, descriptions, and driver names; WFP event app IDs, user and domain names, principal names, enterprise IDs, and effective names; interface aliases and descriptions; app-package names and publishers; and profile SIDs read from the registry. It shows control characters as `\n`, `\r`, `\t`, or `\uXXXX`, so such text cannot forge console lines. Backslashes and Unicode format characters are left as they are, and text with nothing to escape prints unchanged. Do not escape strings that also feed the JSON; the JSON serializer escapes them itself. See [Console and JSON agreement](JSON-OUTPUT-PLAN.md#console-and-json-agreement) for the full escape set.
 - Preserve the difference between "not configured", "false", and "could not read". `FirewallProfileData` uses `std::optional` for this.
 - Print all error codes as base-16 with a `0x` prefix. Convert Win32 (`DWORD`) error codes with `HRESULT_FROM_WIN32` before printing, and print `NTSTATUS` codes unconverted. Convert every error from `Fwpm*` and `Fwps*` functions the same way: those APIs can return either kind of code, and `HRESULT_FROM_WIN32` leaves an existing `HRESULT` unchanged.
 - Keep the semantics of the comparison policies when changing duplicate or inbound grouping.
@@ -159,7 +163,7 @@ Restoration uses `FwpmFilterAdd0` with the original security descriptor. If that
 
 ## Testing
 
-The solution includes three test projects in `tests/`. `NormalizedStringTests` covers `StrStrComparison`. `ProfileJsonReportTests` includes `ProfileJsonReport.cpp` directly, compiles `NormalizedFirewallRule.cpp` to build rule records, and checks the JSON report using synthetic data. `FirewallRulePrintTests` compiles `NormalizedFirewallRule.cpp` and checks that `PrintRule` and `PrintRuleContents` print the same labels for every schema version and protocol, that values common to every version match, and that a resolved user name has no embedded null. It also checks the console text and findings of the application, app-package, SID-owner, and duplicate analyses and the filter rankings, and runs duplicate deletion with scripted answers and a fake delete function. It resolves the well-known SYSTEM SID but otherwise does not touch the system. None changes system state. Run them from the build output, or set one as the startup project in Visual Studio; the exit code is nonzero if a test fails:
+The solution includes three test projects in `tests/`. `NormalizedStringTests` covers `StrStrComparison`. `ProfileJsonReportTests` includes `ProfileJsonReport.cpp` directly, compiles `NormalizedFirewallRule.cpp` to build rule records (and `InboundProfileAnalysis.cpp`, which the inbound JSON writer calls), and checks the JSON report using synthetic data. `FirewallRulePrintTests` compiles `NormalizedFirewallRule.cpp` and checks that `PrintRule` and `PrintRuleContents` print the same labels for every schema version and protocol, that values common to every version match, and that a resolved user name has no embedded null. It also checks the console text and findings of the application, app-package, SID-owner, and duplicate analyses and the filter rankings, and runs duplicate deletion with scripted answers and a fake delete function. It resolves the well-known SYSTEM SID but otherwise does not touch the system. None changes system state. Run them from the build output, or set one as the startup project in Visual Studio; the exit code is nonzero if a test fails:
 
 ```powershell
 msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
@@ -174,7 +178,7 @@ Otherwise, the safe smoke test is `FwDiagnose.exe -?`, which exits before loadin
 
 ## Known issues
 
-Found by reading the code, last checked at commit `6ca81b1`; none were reproduced by running the tool.
+Found by reading the code; none were reproduced by running the tool. The rows were last checked at commit `6ca81b1`, except the order-dependence and indirect-name rows, added at `d1201f7` during Review 10.
 
 ### High impact
 
@@ -186,13 +190,14 @@ Found by reading the code, last checked at commit `6ca81b1`; none were reproduce
 
 | Issue | Location | Effect |
 |---|---|---|
+| JSON rule names are not resolved | `ProfileJsonReport.cpp` rule entries, `record.name` in `NormalizedFirewallRule.cpp` | For a rule whose name is an indirect string such as `@FirewallAPI.dll,-28502`, the JSON `name` is the raw string while the console shows the resolved text. A known exception to console and JSON agreement; the planned fix adds `resolvedName` ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "What to do next", item 2). |
 
 ### Lower impact
 
 | Issue | Location |
 |---|---|
 | `DebugBreak()` in the shared ETW record parser; without a debugger the process crashes, and a C++ `try` does not catch it. | `ctl\ctEtwRecord.hpp` |
-| Debug output `<<-->>` left in inbound analysis. | `AnalyzeInboundRules` |
+| Output order may depend on enumeration order. Order independence is a tool-wide goal ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "Console and JSON agreement"), but only `-analyze-inbound-rules` (Review 10) has been checked. The load-time sort uses `RuleDetailsComparison` with an unstable `std::ranges::sort` and no rule-ID tie-break, so rules that compare equal (such as duplicates, which differ only in rule ID, name, or description) keep enumeration order. Audit the other commands' lists. | `LoadFirewallRulesFromStore` |
 | The deletion header says `s` skips deleting any more rules from this store, but it skips only the rest of that category; the next category prompts again. | `PrintDeletionHeader` |
 | After `a` in the duplicate phase, each set whose rules have different names still asks which name to keep, so `a` does not mean no more prompts. | `DeleteDuplicateRules` |
 | Under `-clean-rules`, the read-only stores are skipped without analysis, although the `StoreAllowsOnlyReadAccess` comment and the skip message suggest they are still reported on. | `ProcessFirewallRules` |
@@ -200,4 +205,4 @@ Found by reading the code, last checked at commit `6ca81b1`; none were reproduce
 
 ### Documentation and test drift
 
-- The help text says `-analyze-inbound-rules` covers "active" rules, and that `-driver` must follow `-remove-callouts`. Neither matches the code.
+- The help text says `-driver` must follow `-remove-callouts`, which does not match the code.

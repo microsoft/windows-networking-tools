@@ -194,11 +194,13 @@ PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output)
 	for (const auto& set : analysis.duplicateSets)
 	{
 		const auto& rule = *set.duplicate_rule_begin;
-		text +=
-		    std::format(L"       [{} rules] {}", set.duplicate_rule_end - set.duplicate_rule_begin, RuleNameOrId(rule));
+		text += std::format(
+		    L"       [{} rules] {}",
+		    set.duplicate_rule_end - set.duplicate_rule_begin,
+		    GetEscapedConsoleText(RuleNameOrId(rule)));
 		if (rule.fw_rule->wszLocalApplication && rule.fw_rule->wszLocalApplication[0] != L'\0')
 		{
-			text += std::format(L"  (Application-exe: '{}')", rule.fw_rule->wszLocalApplication);
+			text += std::format(L"  (Application-exe: '{}')", GetEscapedConsoleText(rule.fw_rule->wszLocalApplication));
 		}
 		if (set.nameCount > 1)
 		{
@@ -317,7 +319,7 @@ DeleteDuplicateRules(
 		    "\n"
 		    "     %zd duplicates of this rule [%ls]\n",
 		    duplicate_rule_total,
-		    RuleNameOrId(*set.duplicate_rule_begin).c_str());
+		    GetEscapedConsoleText(RuleNameOrId(*set.duplicate_rule_begin)).c_str());
 
 		if (delete_all_with_no_more_prompts)
 		{
@@ -365,8 +367,17 @@ DeleteDuplicateRules(
 			std::printf("\n     Duplicate rules have different names. Please choose which to keep:\n");
 			for (size_t choice = 0; choice < choices.size(); ++choice)
 			{
-				std::printf("       %zu. %ls\n", choice + 1, choices[choice].label.c_str());
+				// the rule ID tells apart names that escape to the same console text
+				const auto& keptRuleId = action.rules[choices[choice].ruleIndex].ruleId;
+				std::printf(
+				    "       %zu. %ls [rule id: %ls]\n",
+				    choice + 1,
+				    GetEscapedConsoleText(choices[choice].label).c_str(),
+				    GetEscapedConsoleText(
+				        FirewallRuleTextToString(keptRuleId.has_value() ? keptRuleId->c_str() : nullptr))
+				        .c_str());
 				keepChoice.choices.push_back(choices[choice].label);
+				keepChoice.choiceRuleIds.push_back(keptRuleId);
 			}
 
 			std::optional<size_t> chosen_rule;
@@ -411,7 +422,7 @@ DeleteDuplicateRules(
 		{
 			if (rule_index == rule_to_keep)
 			{
-				std::printf("        Keeping [%ls]\n", RuleNameOrId(*rule).c_str());
+				std::printf("        Keeping [%ls]\n", GetEscapedConsoleText(RuleNameOrId(*rule)).c_str());
 				continue;
 			}
 
@@ -424,7 +435,7 @@ DeleteDuplicateRules(
 				std::printf(
 				    "        Failed to delete one of the duplicate firewall rules (0x%lx) - RuleId %ls\n",
 				    HRESULT_FROM_WIN32(deleteRuleError),
-				    FirewallRuleTextToString(rule->fw_rule->wszRuleId).c_str());
+				    GetEscapedConsoleText(FirewallRuleTextToString(rule->fw_rule->wszRuleId)).c_str());
 				RecordOperationFailure(HRESULT_FROM_WIN32(deleteRuleError));
 			}
 			else
@@ -436,7 +447,7 @@ DeleteDuplicateRules(
 				{
 					std::printf(
 					    "        Successfully deleted the duplicate firewall rule RuleId %ls\n",
-					    FirewallRuleTextToString(rule->fw_rule->wszRuleId).c_str());
+					    GetEscapedConsoleText(FirewallRuleTextToString(rule->fw_rule->wszRuleId)).c_str());
 				}
 			}
 		}

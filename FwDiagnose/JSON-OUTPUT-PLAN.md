@@ -2,7 +2,7 @@
 
 ## Current status and next steps
 
-Last updated 2026-11-28, at commit `19e22a3` on branch `khorton/FirewallRuleAnalysis` (pushed), plus Review 9 (not committed yet).
+Last updated 2026-11-29, on branch `khorton/FirewallRuleAnalysis`. Review 9 is at commit `d1201f7` (pushed). Review 10 (`-analyze-inbound-rules`, section 9) is implemented and tested on top of it and not yet committed.
 
 ### Where we left off
 
@@ -10,21 +10,34 @@ Last updated 2026-11-28, at commit `19e22a3` on branch `khorton/FirewallRuleAnal
 - Each analysis lives in its own module (`ApplicationAnalysis`, `PackageAnalysis`, `UserOwnerAnalysis`, `FilterRanking`, `DuplicateAnalysis`) and returns one result that both the console text and the JSON are written from.
 - All three `-clean-rules` deletions take the input stream and delete function as parameters and are tested with scripted answers and a fake delete function: `DeleteMissingAppRules` (`ApplicationAnalysis.cpp`), `DeleteUnresolvedUserAccountRules` (`UserOwnerAnalysis.cpp`), and `DeleteDuplicateRules` (`DuplicateAnalysis.cpp`). The shared `DeleteFirewallRuleFunction` type is in `RuleDeletion.h`.
 - `-analyze-rules` and `-clean-rules` are fully exported (Review 9). Their results and the run can now be `completed`; only a Shields Up change keeps the `json_export_incomplete` warning and the console NOTE.
-- Tests: `NormalizedStringTests`, `FirewallRulePrintTests` (1421 checks), and `ProfileJsonReportTests` all pass.
+- Tests: `NormalizedStringTests`, `FirewallRulePrintTests` (1617 checks), and `ProfileJsonReportTests` all pass.
 - **Fixed after resuming:** under `-clean-rules`, duplicate deletion could delete rules the user chose to keep. The missing-application and unresolved-SID phases never set `is_rule_deleted`, and duplicate analysis did not check it; copies of a duplicate share every setting, so the duplicate phase could keep a copy an earlier phase had deleted and delete the copies the user kept. Now all three phases mark the rules they delete, and `AnalyzeDuplicateRules` leaves deleted rules out of the sets (a set with one rule left is not a duplicate). `TestDuplicateAnalysisSkipsDeletedRules` and `TestDeleteDuplicateRulesSkipsDeletedRules` cover the duplicate part; `-analyze-rules` output is unchanged.
 - Review 8 (`19e22a3`): `-clean-rules` reports one action per rule or set of duplicates it proposed, with the decision, approval, and outcome, per-store and total counts, and the read-only stores it skipped. The SID-owner analysis now leaves out rules deleted earlier in the run; filter rankings stay a before-cleanup snapshot.
-- Review 9 is implemented: computed result and run status, interrupted stores, package identity on every rule entry, path-expansion failures, installed-package SID failures, and `missingLocalProfileRulesRecreated` (section 9).
+- Review 9 (`d1201f7`): computed result and run status, interrupted stores, package identity on every rule entry, path-expansion failures, installed-package SID failures, and `missingLocalProfileRulesRecreated` (section 9).
+- Review 10 (not yet committed): `-analyze-inbound-rules` is fully exported. The analysis moved to the `InboundProfileAnalysis` module, records every matching Public rule, sorts its lists, and leaves out rules deleted earlier in the run. Six console tests in `FirewallRulePrintTests` and three JSON tests in `ProfileJsonReportTests` cover it.
+- Review 10 security fix (not yet committed): every command escapes control characters in firewall-rule, WFP, app-package, and other externally supplied text it prints to the console, through `GetEscapedConsoleText` (see [Console and JSON agreement](#console-and-json-agreement)). Normal text prints unchanged. Tests: `TestEscapedConsoleText`, `TestRuleTextCannotForgeConsoleLines`, `TestInboundRuleTextCannotForgeConsoleLines`, and `TestInboundRuleTextIsEscapedOnlyOnTheConsole`.
 
 ### What to do next, in order
 
-1. **The other commands**, one review each, in this order: `-analyze-inbound-rules` (currently rejected with `-json`), `-list-app-packages`, `-analyze-app-package-rules`, `-analyze-wfp`, Shields Up outcomes, and callout removal and restoration.
-2. **Later:** `-jsonl` for `-wfp-events` and `-tcpip-events` (sections 4-6), and formal JSON Schema files (section 7, step 1).
+1. **Review 10 commit**: review round 3 passed on 2026-11-29 and the work is ready to commit.
+2. **Resolved rule names in the JSON** (requested 2026-11-29; bug-hunter BH-1 in the Review 10 round). Many built-in rules store their name as an indirect string such as `@FirewallAPI.dll,-28502`: a DLL path and a string-table resource ID. `ProcessForStringResource` (`NormalizedFirewallRule.cpp`) already resolves it when the rule is loaded. It expands the path, loads the DLL as a data file, and loads that string ID. The console prints the resolved text, lowercased. The JSON writes the raw `wszName` in every command (`ProfileJsonReport.cpp` rule entries, matched Public rules, and `record.name` in `NormalizedFirewallRule.cpp`), so the name the console shows is missing from the JSON. `NormalizedFirewallRule::PrintRule` also prints the raw string.
+   - Decided 2026-11-29: a later commit, not Review 10. JSON rule entries keep the raw `name` and add `resolvedName` with the resolved text in its original case. Until then, the JSON rule `name` of an indirect name is the raw string, and the console shows the resolved text. This is a known exception to [Console and JSON agreement](#console-and-json-agreement).
+   - When resolution fails (missing DLL, bad ID), say so in both outputs instead of silently falling back to the raw string.
+   - Check `description` the same way. The rule description is also resolved for the console.
+   - Applies to every command's JSON. Add tests with a synthetic indirect name, and with one that fails to resolve.
+3. **The other commands**, one review each, in this order: `-list-app-packages`, `-analyze-app-package-rules`, `-analyze-wfp`, Shields Up outcomes, and callout removal and restoration.
+4. **Rename `Return` functions to `Get`** (requested 2026-11-29). Functions that return a value use the `Get` prefix. Rename every existing `Return...` function in FwDiagnose and its tests, for example `ReturnJsonResultObject` in `ProfileJsonReport.cpp`, in one commit with no behavior change, and check that the build and all three test executables still pass.
+5. **Exception-safety and test follow-ups** (Review 10, round 3, all Low or suggestions):
+   - `WriteWfpFilters` is still `noexcept` (`WfpFilters.cpp` and `WfpCounters.h`), but with `-verbose` it calls `PrintSublayerFilterDetails` and `PrintProviderFilterDetails`, which allocate. Remove `noexcept` as was done for the other three `Write*` functions. Its only caller, `OutputWfpDetails`, runs inside the `wmain` handlers.
+   - `RestoreDeletedFilters` (`WfpCallouts.cpp`) still calls `GuidToString(filter->providerContextKey)` without a guard in the `FWP_E_PROVIDER_CONTEXT_NOT_FOUND` prints. If that allocation throws, the restore stops partway through. Guard it the same way as the session-name print.
+   - Add synthetic WFP event and object tests with CR, LF, and terminal escape sequences, so the WFP printers' escaping is tested directly.
+6. **Later:** `-jsonl` for `-wfp-events` and `-tcpip-events` (sections 4-6), and formal JSON Schema files (section 7, step 1).
 
 ### How each review is done
 
 1. Propose the console and JSON design (a worked example like Reviews 1-7), and get the user's approval before coding.
-2. Put the analysis in its own module that returns a result. Write both the console text and the JSON from that result, never by querying again.
-3. Add console tests to `tests\FirewallRulePrintTests.cpp` and JSON tests to `tests\ProfileJsonReportTests.cpp`. Use synthetic rules only; never change the machine's firewall state.
+2. Put the analysis in its own module that returns a result. Write both the console text and the JSON from that result, never by querying again. The two outputs must agree (see [Console and JSON agreement](#console-and-json-agreement)).
+3. Add console tests to `tests\FirewallRulePrintTests.cpp` and JSON tests to `tests\ProfileJsonReportTests.cpp`. Use synthetic rules only; never change the machine's firewall state. Check that the console and the JSON written from the same result report the same counts, classifications, and rules.
 4. Build the solution, run the three test executables, and compare live read-only output (`.\x64\Debug\FwDiagnose.exe -analyze-rules [-verbose] -json <path>`) before and after the change.
 5. Add a Review section below and update COMMAND-LINE.md, ARCHITECTURE.md, and TESTING-PLAN.md.
 6. Commit and push only when the user asks.
@@ -43,7 +56,7 @@ Every round that changes code ends with an independent review by **vault** and *
 | 1. Other commands | **forge** and **tester** for each; for callout removal, **sal-contracts** also checks the filter lock and the `TerminateProcess` exit path. |
 | Later | **sal-contracts** for thread-safe `-jsonl` event recording; **vm-deployer**, only with approval, for the firewall-changing tests (TESTING-PLAN Phases 3-4). |
 
-Follow `.github/copilot-instructions.md`: tabs, CRLF, no BOM; format only the changed lines with clang-format; `.has_value()`; `enum class` rather than bool parameters; `NormalizedString::AlphabeticalCompare` for any sort a user sees. Every new function gets a comment banner with its purpose, its `[in]`/`[out]` parameters, and its return value, and unusual C++ constructs are explained.
+Follow `.github/copilot-instructions.md`: tabs, CRLF, no BOM; format only the changed lines with clang-format; `.has_value()`; `enum class` rather than bool parameters; `NormalizedString::AlphabeticalCompare` for any sort a user sees. Every new function gets a comment banner with its purpose, its `[in]`/`[out]` parameters, and its return value, and unusual C++ constructs are explained. A function whose purpose is to return a value is named with the `Get` prefix, not `Return` (for example `GetInboundProfileCategory`, not `ReturnInboundProfileCategory`; added 2026-11-29 at the user's request). Existing `Return` names are renamed in a separate cleanup (What to do next, item 4). Source files, tests and documentation are plain ASCII (added 2026-11-29 at the user's request): non-ASCII test data is written as `\uXXXX` escapes, and prose uses ASCII punctuation (no em dashes or curly quotes).
 
 ## Agreed behavior
 
@@ -52,7 +65,20 @@ Add structured reporting alongside the existing console output. Do not redirect 
 - `-json <path>` writes an indented, standard JSON report and overwrites that path.
 - `-jsonl <path>` optionally writes JSON Lines for live event captures.
 - `-verbose` controls additional information in both the console and the file.
-- Existing console output, command execution order, prompts, and event filtering remain unchanged.
+- Existing console output, command execution order, prompts, and event filtering remain unchanged, except where a review explicitly changes them.
+
+### Console and JSON agreement
+
+The console output and the JSON report must match semantically. They must never report different or contrary data.
+
+- Both are written from the same analysis result. Every count, classification, status, finding, and rule list the console prints has the same value and meaning in the JSON, and nothing in the JSON contradicts the console.
+- The JSON may add detail the console does not print, such as rule IDs, raw codes, error domains, and diagnostics. Added detail must not contradict anything the console says.
+- The JSON must not leave out anything the console reports. The exceptions are a section marked with a `json_export_incomplete` warning, and the console-only debug trace (Review 9, "Not exported").
+- Representation may differ without changing meaning: the console prints normalized (lowercased) rule names, and the `ruleId` and `name` of JSON rule entries keep the original spelling. Some JSON fields carry the normalized text the console prints, such as `filterRankings.ruleName`.
+  - Rule text on the console is escaped. Every command passes firewall-rule text it prints (names, descriptions, application and service paths, users, owner SIDs, package names, rule IDs, and the other rule fields) through `GetEscapedConsoleText` (`NormalizedFirewallRule.*`), so a rule cannot forge console lines. The same applies to other externally supplied text: WFP object names, descriptions, and driver names (`-analyze-wfp`, `-remove-callouts`), WFP event fields (`-wfp-events`), installed-package names (`-list-app-packages` and the package analysis), interface names, and registry profile SIDs. The `-tcpip-events` fields are numbers, addresses, and codes and are printed as they are. Line feed, carriage return, and tab print as `\n`, `\r`, and `\t`; other C0 and C1 control characters, DEL, and U+2028/U+2029 print as `\uXXXX` with uppercase hex, the same form the JSON uses. Text with none of these prints unchanged. Backslashes are not escaped, because rule paths are full of them, so a literal `\n` in a rule prints the same as an escaped line feed; the JSON is the unambiguous record. Unicode format characters, such as bidirectional marks, are not escaped, because localized rule names use them. The JSON writes the original text, escaped by the JSON serializer.
+  - Known exception until resolved names are exported ("What to do next", item 2): for a rule whose name is an indirect string such as `@FirewallAPI.dll,-28502`, the JSON `name` is the raw string while the console shows the resolved text.
+- Wording counts too. Console explanations, notes, and headings must not claim more than the analysis computes, and they use the same terms as the JSON. For example, `-analyze-inbound-rules` uses `equivalent_to_public` in the JSON and "Equivalent to Public" in the console.
+- Order a user sees must not depend on rule enumeration order, or on whether another command reordered the rules earlier in the run. Sort with `NormalizedString::AlphabeticalCompare`, and use the rule ID to break ties, in both outputs.
 
 This plan covers every command, shared policy summaries, interactive prompts and outcomes, and all currently handled event variants. The schemas below are proposed field-level contracts; formal JSON Schema definitions are the first implementation deliverable.
 
@@ -218,20 +244,18 @@ Keep findings observed before an action separate from the action outcome. Do not
 
 ### `-analyze-inbound-rules`
 
-For each store, preserve the existing four classifications:
+Implemented in Review 10 (section 9), which has the worked example. The result command is `analyze_inbound_rules`; its `data` has `stores` and no `firewallProfiles`. Each store record has an `inboundRuleAnalysis` section with the comparison policy, `totalRuleCount`, `excludedDeletedRuleCount`, and `groups`: four classifications, in console order:
 
 `private_only`, `includes_domain`, `includes_public`, `equivalent_to_public`.
 
-Each group contains:
+The console names the fourth group "Equivalent to Public". Each group contains:
 
-- Total, enabled, disabled, allow, allow-bypass, and block counts as currently reported.
+- Total, enabled, disabled, allow, and allow-bypass counts. There is no block count: only inbound Allow and Allow-bypass rules are analyzed, so it is always 0, and the console stops printing it.
 - Counts targeting applications, System, services, neither application nor service, and individual users.
-- Count reclassified because of local-subnet comparison differences.
-- Verbose-only rule lists grouped by target category.
+- For `equivalent_to_public`, `onlyMatchesIgnoredLocalSubnetCount`: the rules none of whose matches is exact, so they are equivalent only because the Local Subnet keyword was ignored.
+- Verbose-only rule lists (`ruleLists`) grouped by target category. Each rule entry has `ruleId`, `name`, package identity, `enabled`, `action`, `targetsLocalUser`, and `contents`: the same fields, with the same values, as the console's verbose rule lines. Each `equivalent_to_public` entry lists every Public rule it matches (`matchedPublicRules`), with the matching rule's `ruleId`, `name`, `enabled`, and `matchIgnoredLocalSubnet`. The console `-verbose` output prints the same matches.
 
-The schema must describe that this is an analysis classification, not a rewrite of the rule's configured profiles. Private/Domain rules can be considered equivalent to Public rules under the existing comparison policy.
-
-Preserve comparison-policy explanations as structured metadata or explanatory notes. Disabled inbound-allow rules are included and counted separately.
+The schema must describe that this is an analysis classification, not a rewrite of the rule's configured profiles. Equivalence is a content heuristic: it ignores profiles and the enabled state of both rules, and for Private-only rules also the Local Subnet keyword. A rule can be `equivalent_to_public` while every Public rule it matches is disabled. Export the comparison policy as structured metadata, and word the console note the same way. Disabled inbound-allow rules are included and counted separately.
 
 ### `-list-app-packages`
 
@@ -433,6 +457,8 @@ The implementation should demonstrate:
 
 - Every command works with `-json`; live commands additionally support `-jsonl`.
 - Both verbosity levels preserve console behavior and equivalent file detail.
+- Console and JSON never report different or contrary data; the JSON may add detail ([Console and JSON agreement](#console-and-json-agreement)).
+- Output order a user sees does not depend on rule enumeration order.
 - Files parse with PowerShell `ConvertFrom-Json` and `jq`, and validate against the schemas.
 - Unicode, escaping, unknown enums, absent fields, and 64-bit values round-trip correctly.
 - Counts, duplicate membership, top-3/top-10 rankings, and inbound classifications retain their current meaning.
@@ -982,7 +1008,7 @@ Each record copies the rule's ID, name, application, and owner SID when the acti
       "decision": "skip_remaining", "approvalSource": null, "outcome": "not_attempted", "error": null },
     { "action": "delete_duplicates", "reason": "duplicate", "ruleCount": 2, "application": null,
       "decision": "yes", "approvalSource": "prompt",
-      "keepChoice": { "choices": ["Contoso App", "Contoso App (old)"], "result": "chosen", "answer": 1 },
+      "keepChoice": { "choices": ["Contoso App", "Contoso App (old)"], "choiceRuleIds": ["{d1}", "{d2}"], "result": "chosen", "answer": 1 },
       "keptRule": { "ruleId": "{d1}", "name": "Contoso App" },
       "outcome": "succeeded",
       "rules": [
@@ -1016,11 +1042,11 @@ Each record copies the rule's ID, name, application, and owner SID when the acti
 - `decision`: `yes`, `no`, `skip_remaining`, `delete_all`, `end_of_input` (redirected input ran out; never at the console), or `not_prompted`. After `s` or the end of input, the rest of that category in that store is still listed, as `not_prompted` with `approvalSource: null` and `outcome: "not_attempted"`, so a reader sees which problem rules remain.
 - `approvalSource`: `prompt` (this action's own `y` or `a`), `delete_all` (an earlier `a` in the same category and store), or `null` (not approved).
 - `outcome`: `succeeded`, `failed`, or `not_attempted`; for duplicates also `partial` when some deletions of the set failed. Each rule of a set has `kept`, `succeeded`, `failed`, or `not_attempted`. `error` is the error object for a failed deletion, otherwise `null`.
-- `keepChoice` is `null` when the rules of a set have one name (the first rule is kept). Otherwise it lists the choices offered; `result` is `chosen` with the number entered, or `end_of_input` with `answer: null`, in which case every rule was kept.
+- `keepChoice` is `null` when the rules of a set have one name (the first rule is kept). Otherwise it lists the choices offered and, in `choiceRuleIds` (same order and length as `choices`), the rule ID of the rule each choice keeps, or `null` when that rule has no rule ID; the console prints the same rule ID after each choice, so names that print alike can be told apart. `result` is `chosen` with the number entered, or `end_of_input` with `answer: null`, in which case every rule was kept.
 - Counts are of rules proposed for deletion; the rule kept from a set is not counted. `candidateRuleCount = attemptedCount + declinedCount + skippedCount` and `attemptedCount = succeededCount + failedCount`. `declinedCount` is `n`; `skippedCount` is everything else not attempted.
 - `cleanupSummary.counts` adds up the stores; `skippedStores` lists the read-only stores that had rules (store `status: "skipped"`).
 - `ruleId` and `name` keep their original case and are `null` when absent.
-- Field order: `cleanup`: `status`, `counts`, `actions`, `diagnostics`. Actions: `action`, `reason`, `ruleCount`, `ruleId`, `name`, `application`, `localUserOwnerSid`, `decision`, `approvalSource`, `keepChoice`, `keptRule`, `outcome`, `error`, `rules`. `cleanupSummary`: `cleanedStoreCount`, `counts`, `skippedStores`.
+- Field order: `cleanup`: `status`, `counts`, `actions`, `diagnostics`. Actions: `action`, `reason`, `ruleCount`, `ruleId`, `name`, `application`, `localUserOwnerSid`, `decision`, `approvalSource`, `keepChoice`, `keptRule`, `outcome`, `error`, `rules`. `keepChoice`: `choices`, `choiceRuleIds`, `result`, `answer`. `cleanupSummary`: `cleanedStoreCount`, `counts`, `skippedStores`.
 
 #### Analyses that run after a deletion phase
 
@@ -1098,3 +1124,235 @@ FwDiagnose derives an app-container SID from each installed package's family nam
 #### Not exported
 
 - The debug trace (`g_debugOutputEnabled` in `FwDiagnose.cpp`, off and with no switch) stays console-only. The errors it would print are exported above: owner lookups (`unresolvedSidRules`), file lookups (`file_lookup_failed`), path expansion, and package SID derivation.
+
+### Review 10: `-analyze-inbound-rules`
+
+Status: implemented and tested 2026-11-29 on top of `d1201f7`, not yet committed (TESTING-PLAN.md). The command line is `-analyze-inbound-rules [-verbose] [-json <path>]`.
+
+The analysis is `AnalyzeInboundProfiles` in `InboundProfileAnalysis.cpp`, which returns one `InboundProfileAnalysis` result. `PrintInboundProfileAnalysis` writes the console text from it and `WriteInboundProfileAnalysisJson` (`ProfileJsonReport.cpp`) writes the JSON from it. `ProcessInboundRules` in `FirewallRules.cpp` only loops over the stores.
+
+#### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Debug output | Remove the `<<-->>` lines from the matching loops. |
+| 2 | Block count | Always 0, because only inbound Allow and Allow-bypass rules are analyzed. Remove it from the console and leave it out of the JSON. |
+| 3 | Code shape | Move the analysis into the `InboundProfileAnalysis` module (named so it does not collide with the old `InboundRuleAnalysis` struct) that returns one result. One matching loop replaces the four per-category loops. |
+| 4 | Group name | The fourth group is `equivalent_to_public` in the JSON and "Equivalent to Public" in the console, in place of "Private or Domain rules that matched a Public rule". The C++ `duplicate_of_public_profile` becomes `InboundProfileClassification::EquivalentToPublic`, so it is not confused with the exact-match duplicates of Review 7. The other JSON classifications are `private_only`, `includes_domain`, and `includes_public`; `groups` is an array in console order. |
+| 5 | Matched Public rules | Record every Public rule each `equivalent_to_public` rule matches, not only the first. Under `-verbose`, both outputs list the matches with name, rule ID, enabled state, and whether the match ignored Local Subnet. |
+| 6 | User-targeted rules | No separate list. Keep the count; each verbose JSON rule entry has `targetsLocalUser`. |
+| 7 | Help text | Say the command covers enabled and disabled rules, not "active" rules. |
+| 8 | Console wording | "Analysis if" becomes "Analysis of"; the note is reworded (decision 10). |
+| 9 | Store status | Reuse the Review 9 store records: a store that failed to load is not analyzed, and an exception is `store_analysis_interrupted` with `operation: "analyze_inbound_rules"`. The result command is `analyze_inbound_rules`. |
+| 10 | Enabled state | Keep the classification, which ignores enabled state on both rules. Say so in the console note, which used to say such rules "would be allowed on the Public profile". Export the comparison policy, and each match's `enabled`, in the JSON. Counts do not change. |
+| A | Local Subnet count | `onlyMatchesIgnoredLocalSubnetCount` (console: "Equivalent to Public only when the Local Subnet address keyword is ignored") counts a rule only when none of its matches is exact. Each match records `matchIgnoredLocalSubnet`. |
+| B | Order independence | A tool-wide goal. Review 10 enforces it for this command; auditing the other commands is a known issue (ARCHITECTURE.md). |
+| C | Deleted rules | Rules deleted earlier in the run (`is_rule_deleted`) are left out, both as rules to classify and as Public rules to match, so `-clean-rules -analyze-inbound-rules` reports the rules that are left. `excludedDeletedRuleCount` counts the deleted inbound Allow and Allow-bypass rules; the console prints it only when it is not 0, the JSON always. |
+| D | Names and order | JSON fields `matchedPublicRules` and `matchIgnoredLocalSubnet`. Rule lists are sorted by target, then by name with `NormalizedString::AlphabeticalCompare`, then by rule ID; matches by name, then rule ID. |
+| Q1 | Rule contents | The verbose rule lines come from one list of fields (`ReturnRuleContentFields`). The console prints each field's label and value; the JSON writes the same values in a `contents` object keyed by field. Other commands' output is unchanged. |
+| Q2 | Not-installed line | The inbound verbose lists do not print "Inbound rule targeting an application that is not installed"; the missing-package analysis of `-analyze-rules` owns that finding. |
+| Q4 | Absent stores | A store that is not present (`ERROR_FILE_NOT_FOUND`, for example Group Policy RSOP) is `not_present` with a zero-count `inboundRuleAnalysis` and no diagnostic, and does not make the result partial. `-analyze-rules` is unchanged. |
+| Q5 | Separate result | `-analyze-rules -analyze-inbound-rules -json` writes two results, `analyze_rules` and `analyze_inbound_rules`, each with its own store records. |
+
+#### Order independence
+
+The old loop stopped at the first matching Public rule in `normalizedRules` order. That order changes when `-analyze-rules` or `-clean-rules` runs earlier in the same invocation, because both reorder the rules (`CheckForDuplicateRules`). Group membership and every count except the Local Subnet count were already independent of that order. The Local Subnet count was not: it depended on whether the first match happened to ignore Local Subnet. Now:
+
+- Matching continues past the first match to collect every match. The rule is still moved and counted once.
+- The Local Subnet count uses all of a rule's matches (decision A).
+- Matched Public rules and the verbose rule lists are sorted (decision D), in both outputs.
+
+#### Console without `-verbose`
+
+The layout is the one the command printed before; only the heading, the note, the fourth group's name, and the removed Block count changed. A store with no inbound allow rules prints only the heading and `Total Firewall rules allowing inbound connectivity: 0`. Example (one store):
+
+```text
+Analysis of Firewall rules allowing inbound connectivity
+Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public
+- Equivalent means the rules match on every setting except rule ID, name, description, schema version,
+  profiles, and enabled state; text settings are compared without regard to case, and only rules with the
+  same target (application, System, NT Service, or neither) are compared
+- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile
+- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword
+  (the security profile is not significantly different on-network or routed with > 1 hops in today's deployments)
+
+Total Firewall rules allowing inbound connectivity: 529
+  Private profile only: 4
+  Domain profile (exclusive of the Public profile): 248
+  Public profiles (in combination with any other profile): 260
+  Equivalent to Public (Private or Domain rules that match a Public rule): 17
+
+Private profile only inbound allow rules: 4
+  Enabled rule count: 4
+  Disabled rule count: 0
+  Allow rule count: 4
+   - Targeting specific applications: 2
+   - Targeting System (drivers): 2
+   - Targeting an NT Service: 0
+...
+Equivalent to Public (Private or Domain rules that match a Public rule) inbound allow rules: 17
+  Enabled rule count: 17
+  Disabled rule count: 0
+  Allow rule count: 17
+   - Targeting specific applications: 6
+   - Targeting System (drivers): 5
+   - Targeting an NT Service: 6
+```
+
+When rules were deleted earlier in the run, `  Not analyzed because they were deleted earlier in this run: N` follows the total. When rules are equivalent only because Local Subnet was ignored, `   - Equivalent to Public only when the Local Subnet address keyword is ignored: N` follows the fourth summary line. Allow-bypass, "neither an application nor an NT Service", and individual-user counts print only when they are not 0.
+
+#### JSON without `-verbose`
+
+```json
+{
+  "command": "analyze_inbound_rules",
+  "status": "completed",
+  "diagnostics": [],
+  "data": {
+    "stores": [
+      {
+        "store": "local",
+        "displayName": "Local",
+        "inboundRuleAnalysis": {
+          "status": "completed",
+          "comparisonPolicy": {
+            "matchedClassification": "includes_public",
+            "ignoredFields": ["ruleId", "name", "description", "schemaVersion", "profiles", "enabled"],
+            "sameTargetCategory": true,
+            "additionallyIgnored": [
+              { "classification": "private_only", "fields": ["localSubnetAddressKeyword"] }
+            ]
+          },
+          "totalRuleCount": 529,
+          "excludedDeletedRuleCount": 0,
+          "groups": [
+            {
+              "classification": "private_only",
+              "ruleCount": 4,
+              "enabledRuleCount": 4,
+              "disabledRuleCount": 0,
+              "allowRuleCount": 4,
+              "allowBypassRuleCount": 0,
+              "applicationRuleCount": 2,
+              "systemRuleCount": 2,
+              "serviceRuleCount": 0,
+              "noApplicationOrServiceRuleCount": 0,
+              "localUserRuleCount": 0
+            },
+            "... includes_domain, includes_public ...",
+            {
+              "classification": "equivalent_to_public",
+              "ruleCount": 17,
+              "enabledRuleCount": 17,
+              "disabledRuleCount": 0,
+              "allowRuleCount": 17,
+              "allowBypassRuleCount": 0,
+              "applicationRuleCount": 6,
+              "systemRuleCount": 5,
+              "serviceRuleCount": 6,
+              "noApplicationOrServiceRuleCount": 0,
+              "localUserRuleCount": 0,
+              "onlyMatchesIgnoredLocalSubnetCount": 0
+            }
+          ]
+        },
+        "status": "completed",
+        "diagnostics": []
+      },
+      {
+        "store": "group_policy_rsop",
+        "displayName": "Group Policy (RSOP)",
+        "inboundRuleAnalysis": { "status": "completed", "totalRuleCount": 0, "...": "zero counts" },
+        "status": "not_present",
+        "diagnostics": []
+      }
+    ]
+  }
+}
+```
+
+`comparisonPolicy.matchedClassification` is the classification the Private-only and Domain rules are compared with. Every count is always present; the console leaves out the zero ones listed above. A store that failed to load (other than not present) has status `failed` or `not_collected`, a `firewall_store_collection_unavailable` diagnostic, and no `inboundRuleAnalysis`; the console prints `* Could not load the rules ... - it was not analyzed`.
+
+#### Console with `-verbose`
+
+After each group's counts, one list per target that has rules. The rule lines are the ones `-analyze-rules -verbose` prints, without the not-installed line (Q2). Each Equivalent to Public rule ends with its matches:
+
+```text
+    Rules targeting specific applications:
+       1 : Rule Name: ms-resource:productpkgdisplayname
+           Description: ms-resource:ProductPkgDisplayName
+           Local Service: (not restricted - any service)
+           Application: C:\Windows\SystemApps\MicrosoftWindows.Client.OOBE_cw5n1h2txyewy\OobeHostApp.exe
+           Package Family Name: (not restricted - any package family)
+           Package ID: (not restricted - any package)
+           User: (not restricted - all users)
+           Local User Authorization List: (not restricted - any local user)
+           Local Addresses Constraints: (not restricted - any address)
+           Remote Addresses Constraints: (not restricted - any address)
+           Target Address Constraints: (not restricted by address subnets or ranges)
+           Protocol: UDP
+           Local Port Constraints: None
+           Remote Port Constraints: None
+           Local Ports: 7000
+           Remote Ports: (not restricted - any port)
+           ICMP Type/Code Constraints: (not applicable to UDP)
+           Action: Allow (matching block rules take precedence)
+           Status: Enabled
+           Equivalent to Public rules: 1
+             - Rule Name: ms-resource:productpkgdisplayname, RuleId: {79466DCF-7599-4FF3-8847-33518179555F}, Enabled
+```
+
+A match that ignored Local Subnet ends with `, matches only when the Local Subnet address keyword is ignored`; a disabled match says `Disabled`.
+
+#### JSON with `-verbose`
+
+Each group adds `ruleLists`, one entry per target that has rules, in console order (`application`, `system`, `service`, `no_application_or_service`):
+
+```json
+"ruleLists": [
+  {
+    "target": "application",
+    "rules": [
+      {
+        "ruleId": "{7AC84420-0820-4329-80D4-251BA45C20E8}",
+        "name": "ms-resource:ProductPkgDisplayName",
+        "enabled": true,
+        "action": "allow",
+        "targetsLocalUser": false,
+        "contents": {
+          "description": "ms-resource:ProductPkgDisplayName",
+          "localService": "(not restricted - any service)",
+          "application": "C:\\Windows\\SystemApps\\MicrosoftWindows.Client.OOBE_cw5n1h2txyewy\\OobeHostApp.exe",
+          "packageFamilyName": "(not restricted - any package family)",
+          "packageId": "(not restricted - any package)",
+          "user": "(not restricted - all users)",
+          "localUserAuthorizationList": "(not restricted - any local user)",
+          "localAddressConstraints": "(not restricted - any address)",
+          "remoteAddressConstraints": "(not restricted - any address)",
+          "targetAddressConstraints": "(not restricted by address subnets or ranges)",
+          "protocol": "UDP",
+          "localPortConstraints": "None",
+          "remotePortConstraints": "None",
+          "localPorts": "7000",
+          "remotePorts": "(not restricted - any port)",
+          "icmpTypeCodeConstraints": "(not applicable to UDP)"
+        },
+        "matchedPublicRules": [
+          {
+            "ruleId": "{79466DCF-7599-4FF3-8847-33518179555F}",
+            "name": "ms-resource:ProductPkgDisplayName",
+            "enabled": true,
+            "matchIgnoredLocalSubnet": false
+          }
+        ]
+      }
+    ]
+  }
+]
+```
+
+Rule entries also have the package identity fields of Review 9 when the rule names a package. `matchedPublicRules` is only on `equivalent_to_public` entries.
+
+#### Console and JSON agreement
+
+Both outputs are written from the one `InboundProfileAnalysis` result, use the same group names and the same matched rules, and describe the comparison policy the same way. The console prints the normalized (lowercased) rule name; the JSON `name` keeps the original spelling. The JSON adds the rule IDs of the analyzed rules, `targetsLocalUser`, the `action` of each rule, zero counts, and the comparison policy as structured fields.

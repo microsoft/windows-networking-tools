@@ -27,6 +27,7 @@
 
 #include "NormalizedFirewallRule.h"
 #include "AppContainers.h"
+#include "InboundProfileAnalysis.h"
 
 #include "ctWmiInstance.hpp"
 
@@ -286,508 +287,6 @@ RankRulesByFilterCounts(const FirewallPolicyObjects& policy)
 	std::printf("%ls", PrintFilterRankings(rankings).c_str());
 }
 
-namespace
-{
-enum class InboundProfileCategory : uint8_t
-{
-	PrivateProfileOnly,
-	IncludesDomainProfile,
-	IncludesPublicProfile
-};
-
-struct InboundRuleGroup
-{
-	std::vector<const NormalizedFirewallRule*> service_rules;
-	std::vector<const NormalizedFirewallRule*> system_rules;
-	std::vector<const NormalizedFirewallRule*> application_rules;
-	std::vector<const NormalizedFirewallRule*> non_application_or_service_rules;
-
-	size_t allow_rule_count{};
-	size_t allow_bypass_rule_count{};
-	size_t block_rule_count{};
-	size_t enabled_rule_count{};
-	size_t disabled_rule_count{};
-	size_t rules_targeting_users{};
-
-	// count of rules that were move from a private or domain InboundRuleGroup
-	// to the Public InboundRuleGroup because the rules matched a rule from the Public profile
-	size_t count_moved_matching_local_subnet{};
-
-	size_t
-	rule_count() const
-	{
-		WI_ASSERT(
-		    enabled_rule_count + disabled_rule_count == service_rules.size() + system_rules.size() +
-		                                                    application_rules.size() +
-		                                                    non_application_or_service_rules.size());
-		WI_ASSERT(enabled_rule_count + disabled_rule_count == allow_rule_count + allow_bypass_rule_count);
-		return enabled_rule_count + disabled_rule_count;
-	}
-
-	void
-	add_rule(const NormalizedFirewallRule& rule_details)
-	{
-		if (rule_details.fw_rule->Action == FW_RULE_ACTION_ALLOW_BYPASS)
-		{
-			++allow_bypass_rule_count;
-		}
-		else if (rule_details.fw_rule->Action == FW_RULE_ACTION_BLOCK)
-		{
-			++block_rule_count;
-		}
-		else
-		{
-			WI_ASSERT(rule_details.fw_rule->Action == FW_RULE_ACTION_ALLOW);
-			++allow_rule_count;
-		}
-
-		if (rule_details.is_rule_enabled)
-		{
-			++enabled_rule_count;
-		}
-		else
-		{
-			++disabled_rule_count;
-		}
-
-		if (rule_details.RuleTargetsLocalUser())
-		{
-			++rules_targeting_users;
-		}
-
-		if (rule_details.RuleTargetsNtService())
-		{
-			service_rules.push_back(&rule_details);
-		}
-		else if (rule_details.RuleTargetsLocalSystemApplication())
-		{
-			system_rules.push_back(&rule_details);
-		}
-		else if (rule_details.RuleTargetsLocalNonSystemApplication())
-		{
-			application_rules.push_back(&rule_details);
-		}
-		else
-		{
-			non_application_or_service_rules.push_back(&rule_details);
-		}
-	}
-
-	// swap the counts of lhs into rhs
-	static void
-	swap_rule_counts(const NormalizedFirewallRule& lhs_rule_details, InboundRuleGroup& lhs, InboundRuleGroup& rhs)
-	{
-		switch (lhs_rule_details.fw_rule->Action)
-		{
-		case FW_RULE_ACTION_ALLOW_BYPASS:
-			--lhs.allow_bypass_rule_count;
-			++rhs.allow_bypass_rule_count;
-			break;
-
-		case FW_RULE_ACTION_BLOCK:
-			--lhs.block_rule_count;
-			++rhs.block_rule_count;
-			break;
-
-		default:
-			if (lhs_rule_details.fw_rule->Action != FW_RULE_ACTION_ALLOW)
-			{
-				// this should never happen, but if it does, count it as an allow rule
-				// this is consistent with how add_rule() counts any other action as an allow rule
-				std::printf(
-				    "  ** Unexpected firewall rule Action - counting it as an allow rule. Rule details:\n%ls\n",
-				    lhs_rule_details.PrintRule().c_str());
-			}
-
-			// add_rule counts any other action as an allow rule, so these counts must stay consistent with it
-			--lhs.allow_rule_count;
-			++rhs.allow_rule_count;
-			break;
-		}
-
-		if (lhs_rule_details.is_rule_enabled)
-		{
-			--lhs.enabled_rule_count;
-			++rhs.enabled_rule_count;
-		}
-		else
-		{
-			--lhs.disabled_rule_count;
-			++rhs.disabled_rule_count;
-		}
-
-		if (lhs_rule_details.RuleTargetsLocalUser())
-		{
-			--lhs.rules_targeting_users;
-			++rhs.rules_targeting_users;
-		}
-	}
-};
-
-struct InboundRuleAnalysis
-{
-	InboundRuleGroup private_only;
-	// includes_domain_profile does not include any rules that also include the public profile
-	InboundRuleGroup includes_domain_profile;
-	InboundRuleGroup includes_public_profile;
-	InboundRuleGroup duplicate_of_public_profile;
-};
-} // namespace
-
-static bool
-IsInboundAllowRule(const NormalizedFirewallRule& rule_details) noexcept
-{
-	return rule_details.fw_rule->Direction == FW_DIR_IN &&
-	       (rule_details.fw_rule->Action == FW_RULE_ACTION_ALLOW ||
-	        rule_details.fw_rule->Action == FW_RULE_ACTION_ALLOW_BYPASS);
-}
-
-static InboundProfileCategory
-GetInboundProfileCategory(const NormalizedFirewallRule& rule_details) noexcept
-{
-	// if it includes the public profile with any other combination, it is considered to be a public profile rule
-	if (rule_details.fw_rule->dwProfiles & FW_PROFILE_TYPE_PUBLIC)
-	{
-		return InboundProfileCategory::IncludesPublicProfile;
-	}
-
-	if (rule_details.fw_rule->dwProfiles == FW_PROFILE_TYPE_PRIVATE)
-	{
-		return InboundProfileCategory::PrivateProfileOnly;
-	}
-
-	WI_ASSERT(rule_details.fw_rule->dwProfiles & FW_PROFILE_TYPE_DOMAIN);
-	return InboundProfileCategory::IncludesDomainProfile;
-}
-
-static InboundRuleAnalysis
-AnalyzeInboundRules(const std::vector<NormalizedFirewallRule>& normalized_rules)
-{
-	InboundRuleAnalysis analysis;
-
-	for (const auto& rule_details : normalized_rules)
-	{
-		if (IsInboundAllowRule(rule_details))
-		{
-			switch (GetInboundProfileCategory(rule_details))
-			{
-			case InboundProfileCategory::PrivateProfileOnly:
-				analysis.private_only.add_rule(rule_details);
-				break;
-			case InboundProfileCategory::IncludesDomainProfile:
-				analysis.includes_domain_profile.add_rule(rule_details);
-				break;
-			case InboundProfileCategory::IncludesPublicProfile:
-				analysis.includes_public_profile.add_rule(rule_details);
-				break;
-			default:
-				FAIL_FAST();
-			}
-		}
-	}
-
-	// check if a private-only or a domain-rule is a copy of a public rule (using the public_policy_comparison_policy)
-	// if it is, then move it to the duplicate_of_public_profile group, as it's not really a private-only rule
-	// returns how many rules were
-	const auto UpdateRuleGroupIfMatchesPublicRules =
-	    [&](InboundRuleGroup& lhs_rule_group, ComparisonPolicy comparison_policy)
-	{
-		// will erase from the private-only vector, which will invalidate the iterators, so we cannot update the iterator here in the for statement
-		// the iterator will be updated in the loop body either from calling erase() or from incrementing it if we don't erase
-		for (auto lhs_rule_iterator = lhs_rule_group.service_rules.begin();
-		     lhs_rule_iterator != lhs_rule_group.service_rules.end();)
-		{
-			const auto lhs_rule = *lhs_rule_iterator;
-
-			bool lhs_iterator_invalidated = false;
-			for (const auto& public_rule : analysis.includes_public_profile.service_rules)
-			{
-				if (RuleDetailsComparison(*lhs_rule, *public_rule, comparison_policy) == 0)
-				{
-					const auto keywords_comparison = CompareKeywords(lhs_rule->fw_rule, public_rule->fw_rule);
-					const auto keywords_comparison_minus_local_subnet =
-					    CompareKeywordsIgnoringLocalSubnet(lhs_rule->fw_rule, public_rule->fw_rule);
-					if (keywords_comparison != keywords_comparison_minus_local_subnet)
-					{
-						// the rules matched, but the keywords didn't match once we didn't consider local subnet
-						std::printf("\n <<-->>\n");
-						++analysis.duplicate_of_public_profile.count_moved_matching_local_subnet;
-					}
-
-					// move the private-only rule to public, as it's not really private-only
-					// decrement/increment the counts in each group
-					InboundRuleGroup::swap_rule_counts(*lhs_rule, lhs_rule_group, analysis.duplicate_of_public_profile);
-
-					// move the rule from the private to the duplicate_of_public_profile group
-					analysis.duplicate_of_public_profile.service_rules.emplace_back(lhs_rule);
-
-					lhs_rule_iterator = lhs_rule_group.service_rules.erase(lhs_rule_iterator);
-					lhs_iterator_invalidated = true;
-
-					break;
-				}
-			}
-
-			if (!lhs_iterator_invalidated)
-			{
-				++lhs_rule_iterator;
-			}
-		}
-
-		// will erase from the private-only vector, which will invalidate the iterators, so we cannot update the iterator here in the for statement
-		// the iterator will be updated in the loop body either from calling erase() or from incrementing it if we don't erase
-		for (auto lhs_rule_iterator = lhs_rule_group.system_rules.begin();
-		     lhs_rule_iterator != lhs_rule_group.system_rules.end();)
-		{
-			const auto lhs_rule = *lhs_rule_iterator;
-
-			bool lhs_iterator_invalidated = false;
-			for (const auto& public_rule : analysis.includes_public_profile.system_rules)
-			{
-				if (RuleDetailsComparison(*lhs_rule, *public_rule, comparison_policy) == 0)
-				{
-					const auto keywords_comparison = CompareKeywords(lhs_rule->fw_rule, public_rule->fw_rule);
-					const auto keywords_comparison_minus_local_subnet =
-					    CompareKeywordsIgnoringLocalSubnet(lhs_rule->fw_rule, public_rule->fw_rule);
-					if (keywords_comparison != keywords_comparison_minus_local_subnet)
-					{
-						// the rules matched, but the keywords didn't match once we didn't consider local subnet
-						++analysis.duplicate_of_public_profile.count_moved_matching_local_subnet;
-					}
-
-					// move the private-only rule to duplicate_of_public_profile, as it's not really private-only
-					// decrement/increment the counts in each group
-					InboundRuleGroup::swap_rule_counts(*lhs_rule, lhs_rule_group, analysis.duplicate_of_public_profile);
-
-					// move the rule from the private to the duplicate_of_public_profile group
-					analysis.duplicate_of_public_profile.system_rules.emplace_back(lhs_rule);
-
-					lhs_rule_iterator = lhs_rule_group.system_rules.erase(lhs_rule_iterator);
-					lhs_iterator_invalidated = true;
-
-					break;
-				}
-			}
-
-			if (!lhs_iterator_invalidated)
-			{
-				++lhs_rule_iterator;
-			}
-		}
-
-		for (auto lhs_rule_iterator = lhs_rule_group.application_rules.begin();
-		     lhs_rule_iterator != lhs_rule_group.application_rules.end();)
-		{
-			const auto lhs_rule = *lhs_rule_iterator;
-
-			bool lhs_iterator_invalidated = false;
-			for (const auto& public_rule : analysis.includes_public_profile.application_rules)
-			{
-				if (RuleDetailsComparison(*lhs_rule, *public_rule, comparison_policy) == 0)
-				{
-					const auto keywords_comparison = CompareKeywords(lhs_rule->fw_rule, public_rule->fw_rule);
-					const auto keywords_comparison_minus_local_subnet =
-					    CompareKeywordsIgnoringLocalSubnet(lhs_rule->fw_rule, public_rule->fw_rule);
-					if (keywords_comparison != keywords_comparison_minus_local_subnet)
-					{
-						// the rules matched, but the keywords didn't match once we didn't consider local subnet
-						std::printf("\n <<-->>\n");
-						++analysis.duplicate_of_public_profile.count_moved_matching_local_subnet;
-					}
-
-					// move the private-only rule to duplicate_of_public_profile, as it's not really private-only
-					// decrement/increment the counts in each group
-					InboundRuleGroup::swap_rule_counts(*lhs_rule, lhs_rule_group, analysis.duplicate_of_public_profile);
-
-					// move the rule from the private to the duplicate_of_public_profile group
-					analysis.duplicate_of_public_profile.application_rules.emplace_back(lhs_rule);
-
-					lhs_rule_iterator = lhs_rule_group.application_rules.erase(lhs_rule_iterator);
-					lhs_iterator_invalidated = true;
-
-					break;
-				}
-			}
-
-			if (!lhs_iterator_invalidated)
-			{
-				++lhs_rule_iterator;
-			}
-		}
-
-		for (auto lhs_rule_iterator = lhs_rule_group.non_application_or_service_rules.begin();
-		     lhs_rule_iterator != lhs_rule_group.non_application_or_service_rules.end();)
-		{
-			const auto lhs_rule = *lhs_rule_iterator;
-
-			bool lhs_iterator_invalidated = false;
-			for (const auto& public_rule : analysis.includes_public_profile.non_application_or_service_rules)
-			{
-				if (RuleDetailsComparison(*lhs_rule, *public_rule, comparison_policy) == 0)
-				{
-					const auto keywords_comparison = CompareKeywords(lhs_rule->fw_rule, public_rule->fw_rule);
-					const auto keywords_comparison_minus_local_subnet =
-					    CompareKeywordsIgnoringLocalSubnet(lhs_rule->fw_rule, public_rule->fw_rule);
-					if (keywords_comparison != keywords_comparison_minus_local_subnet)
-					{
-						// the rules matched, but the keywords didn't match once we didn't consider local subnet
-						std::printf("\n <<-->>\n");
-						++analysis.duplicate_of_public_profile.count_moved_matching_local_subnet;
-					}
-
-					// move the private-only rule to duplicate_of_public_profile, as it's not really private-only
-					// decrement/increment the counts in each group
-					InboundRuleGroup::swap_rule_counts(*lhs_rule, lhs_rule_group, analysis.duplicate_of_public_profile);
-
-					// move the rule from the private to the duplicate_of_public_profile group
-					analysis.duplicate_of_public_profile.non_application_or_service_rules.emplace_back(lhs_rule);
-
-					lhs_rule_iterator = lhs_rule_group.non_application_or_service_rules.erase(lhs_rule_iterator);
-					lhs_iterator_invalidated = true;
-
-					break;
-				}
-			}
-
-			if (!lhs_iterator_invalidated)
-			{
-				++lhs_rule_iterator;
-			}
-		}
-	};
-
-	static constexpr auto private_profile_comparison_policy_including_local_subnet =
-	    comparison_policy_skip_comparing_if_enabled | comparison_policy_skip_comparing_profiles |
-	    comparison_policy_skip_comparing_local_subnet;
-	UpdateRuleGroupIfMatchesPublicRules(
-	    analysis.private_only,
-	    private_profile_comparison_policy_including_local_subnet);
-
-	static constexpr auto domain_profile_comparison_policy =
-	    comparison_policy_skip_comparing_if_enabled | comparison_policy_skip_comparing_profiles;
-	UpdateRuleGroupIfMatchesPublicRules(analysis.includes_domain_profile, domain_profile_comparison_policy);
-	return analysis;
-}
-
-static void
-PrintVerboseInboundRules(PCSTR heading, const std::vector<const NormalizedFirewallRule*>& rules)
-{
-	if (!VerboseOutputEnabled() || rules.empty())
-	{
-		return;
-	}
-
-	std::printf("    %s:\n", heading);
-	size_t counter = 0;
-	for (const auto* rule_details : rules)
-	{
-		++counter;
-		std::printf("%ws", PrintRuleContents(*rule_details, counter).c_str());
-		std::printf(
-		    "           Action: %s%s\n",
-		    rule_details->fw_rule->Action == FW_RULE_ACTION_ALLOW_BYPASS ? "Allow bypass" : "Allow",
-		    rule_details->fw_rule->Action == FW_RULE_ACTION_ALLOW_BYPASS
-		        ? " (takes precedence over matching block rules)"
-		        : " (matching block rules take precedence)");
-		std::printf("           Status: %s\n", rule_details->is_rule_enabled ? "Enabled" : "Disabled");
-	}
-}
-
-static void
-PrintInboundRuleGroup(PCSTR heading, const InboundRuleGroup& group)
-{
-	if (group.rule_count() == 0)
-	{
-		return;
-	}
-	std::printf("\n%s inbound allow rules: %zu\n", heading, group.rule_count());
-	std::printf("  Enabled rule count: %zu\n", group.enabled_rule_count);
-	std::printf("  Disabled rule count: %zu\n", group.disabled_rule_count);
-	std::printf("  Block rule count: %zu\n", group.block_rule_count);
-	std::printf("  Allow rule count: %zu\n", group.allow_rule_count);
-	if (group.allow_bypass_rule_count > 0)
-	{
-		std::printf(
-		    "  Allow-bypass rule count: %zu (takes precedence over matching block rules)\n",
-		    group.allow_bypass_rule_count);
-	}
-	std::printf("   - Targeting specific applications: %zu\n", group.application_rules.size());
-	std::printf("   - Targeting System (drivers): %zu\n", group.system_rules.size());
-	std::printf("   - Targeting an NT Service: %zu\n", group.service_rules.size());
-	if (group.non_application_or_service_rules.size() > 0)
-	{
-		std::printf(
-		    "   - Targeting neither an application nor an NT Service: %zu\n",
-		    group.non_application_or_service_rules.size());
-	}
-	if (group.rules_targeting_users > 0)
-	{
-		std::printf("   - Targeting an individual user: %zu\n", group.rules_targeting_users);
-	}
-
-	PrintVerboseInboundRules("Rules targeting specific applications", group.application_rules);
-	PrintVerboseInboundRules("Rules targeting System (drivers)", group.system_rules);
-	PrintVerboseInboundRules("Rules targeting an NT Service", group.service_rules);
-	PrintVerboseInboundRules("Rules not targeting an application or service", group.non_application_or_service_rules);
-}
-
-static void
-PrintInboundRuleAnalysis(const InboundRuleAnalysis& inbound_rule_analysis)
-{
-	std::printf("\nAnalysis if Firewall rules allowing inbound connectivity\n");
-	size_t total_rule_count = inbound_rule_analysis.private_only.rule_count() +
-	                          inbound_rule_analysis.includes_domain_profile.rule_count() +
-	                          inbound_rule_analysis.includes_public_profile.rule_count() +
-	                          inbound_rule_analysis.duplicate_of_public_profile.rule_count();
-
-	if (total_rule_count > 0)
-	{
-		// clang-format off
-		std::printf("Note that if a Private or Domain rule matches a Public rules, it's counted as Public\n");
-		std::printf("- This is because if the rules are equivalent, they would be allowed on the Public profile\n");
-		std::printf("- When considering equivalency, Private profile comparisons do not consider the Matching-Subnet keyword\n");
-		std::printf("  (the security profile is not significantly different on-network or routed with > 1 hops in today's deployments)\n");
-		std::printf("\n");
-		// clang-format on
-	}
-
-	std::printf("Total Firewall rules allowing inbound connectivity: %zu\n", total_rule_count);
-	if (total_rule_count == 0)
-	{
-		return;
-	}
-
-	std::printf("  Private profile only: %zu\n", inbound_rule_analysis.private_only.rule_count());
-	std::printf(
-	    "  Domain profile (exclusive of the Public profile): %zu\n",
-	    inbound_rule_analysis.includes_domain_profile.rule_count());
-	std::printf(
-	    "  Public profiles (in combination with any other profile): %zu\n",
-	    inbound_rule_analysis.includes_public_profile.rule_count());
-	std::printf(
-	    "  Private or Domain rules that matched a Public rule (thus not considered exclusively Private or Domain): "
-	    "%zu\n",
-	    inbound_rule_analysis.duplicate_of_public_profile.rule_count());
-	if (inbound_rule_analysis.duplicate_of_public_profile.count_moved_matching_local_subnet > 0)
-	{
-		std::printf(
-		    "   - Private rules matching a Public rules - differing by specifying the remote address is Local Subnet "
-		    "or not: %zu\n",
-		    inbound_rule_analysis.duplicate_of_public_profile.count_moved_matching_local_subnet);
-	}
-
-	PrintInboundRuleGroup("Private profile only", inbound_rule_analysis.private_only);
-	PrintInboundRuleGroup(
-	    "Domain profile (exclusive of the Public profile)",
-	    inbound_rule_analysis.includes_domain_profile);
-	PrintInboundRuleGroup(
-	    "Public profiles (in combination with any other profile)",
-	    inbound_rule_analysis.includes_public_profile);
-	PrintInboundRuleGroup(
-	    "Private or Domain rules that matched a Public rule (thus not considered exclusively Private or Domain)",
-	    inbound_rule_analysis.duplicate_of_public_profile);
-}
-
 //
 // CheckForDuplicateRules
 //
@@ -888,7 +387,10 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			const auto gle = GetLastError();
 			if (VerboseOutputEnabled())
 			{
-				std::printf("Failed to ConvertStringSidToSid(%ls) (0x%lx)\n", sid_string, HRESULT_FROM_WIN32(gle));
+				std::printf(
+				    "Failed to ConvertStringSidToSid(%ls) (0x%lx)\n",
+				    GetEscapedConsoleText(sid_string).c_str(),
+				    HRESULT_FROM_WIN32(gle));
 			}
 			return std::nullopt;
 		}
@@ -922,7 +424,10 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 					const auto gle = GetLastError();
 					if (DebugOutputEnabled())
 					{
-						std::printf("Failed to LookupAccountSid(%ls) (0x%lx)\n", sid_string, HRESULT_FROM_WIN32(gle));
+						std::printf(
+						    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+						    GetEscapedConsoleText(sid_string).c_str(),
+						    HRESULT_FROM_WIN32(gle));
 					}
 					return std::nullopt;
 				}
@@ -937,16 +442,16 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 					{
 						std::printf(
 						    "Successfully converted LocalUserOwner SID %ls to %ls\n",
-						    sid_string,
-						    localUserOwnerName.c_str());
+						    GetEscapedConsoleText(sid_string).c_str(),
+						    GetEscapedConsoleText(localUserOwnerName).c_str());
 					}
 					else
 					{
 						std::printf(
 						    "Successfully converted LocalUserOwner SID %ls to %ls\\%ls\n",
-						    sid_string,
-						    localUserDomainName.c_str(),
-						    localUserOwnerName.c_str());
+						    GetEscapedConsoleText(sid_string).c_str(),
+						    GetEscapedConsoleText(localUserDomainName).c_str(),
+						    GetEscapedConsoleText(localUserOwnerName).c_str());
 					}
 				}
 			}
@@ -955,7 +460,10 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				const auto gle = GetLastError();
 				if (DebugOutputEnabled())
 				{
-					std::printf("Failed to LookupAccountSid(%ls) (0x%lx)\n", sid_string, HRESULT_FROM_WIN32(gle));
+					std::printf(
+					    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+					    GetEscapedConsoleText(sid_string).c_str(),
+					    HRESULT_FROM_WIN32(gle));
 				}
 				return std::nullopt;
 			}
@@ -1003,9 +511,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 					{
 						std::printf(
 						    "    Local profile SID: %ls  (%ls\\%ls)\n",
-						    profile_sid.c_str(),
-						    domain_name.c_str(),
-						    user_name.c_str());
+						    GetEscapedConsoleText(profile_sid).c_str(),
+						    GetEscapedConsoleText(domain_name).c_str(),
+						    GetEscapedConsoleText(user_name).c_str());
 					}
 					local_profiles.sids.emplace_back(std::move(profile_sid));
 				}
@@ -1013,7 +521,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				{
 					if (DebugOutputEnabled())
 					{
-						std::printf("    Local profile SID: %ls  (Failed to resolve the SID)\n", profile_sid.c_str());
+						std::printf(
+						    "    Local profile SID: %ls  (Failed to resolve the SID)\n",
+						    GetEscapedConsoleText(profile_sid).c_str());
 					}
 				}
 			}
@@ -1044,11 +554,11 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				std::printf(
 				    "    Rule with a SID matching a local profile:  '%ls' (%ls\\%ls)\n"
 				    "      [%ls:  %ls]\n",
-				    rule.fw_rule->wszLocalUserOwner,
-				    rule.local_user_domain_name.c_str(),
-				    rule.local_user_owner_name.c_str(),
+				    GetEscapedConsoleText(rule.fw_rule->wszLocalUserOwner).c_str(),
+				    GetEscapedConsoleText(rule.local_user_domain_name).c_str(),
+				    GetEscapedConsoleText(rule.local_user_owner_name).c_str(),
 				    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-				    rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str());
+				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
 			}
 		}
 	}
@@ -1107,7 +617,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			    wil::str_printf<std::wstring>(
 			        L"A rule has some fields that were not understood and ignored:  %ls:  %ls\n",
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_IGNORED) == FW_RULE_STATUS_IGNORED)
 		{
@@ -1116,7 +626,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			    wil::str_printf<std::wstring>(
 			        L"A rule was completely ignored:  %ls:  %ls\n",
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_PARSING_ERROR) == FW_RULE_STATUS_PARSING_ERROR)
 		{
@@ -1126,7 +636,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has parsing error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_SEMANTIC_ERROR) == FW_RULE_STATUS_SEMANTIC_ERROR)
 		{
@@ -1136,7 +646,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has semantic error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_RUNTIME_ERROR) == FW_RULE_STATUS_RUNTIME_ERROR)
 		{
@@ -1146,7 +656,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has runtime error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 		else
 		{
@@ -1156,7 +666,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"    A rule has unknown error status (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
 		}
 	}
 
@@ -1367,7 +877,7 @@ AnalyzeFirewallRulesReferencingAppPackages()
 			{
 				for (const auto& rule_id : rule_ids)
 				{
-					wprintf(L"  RuleId: %ws\n", rule_id.c_str());
+					wprintf(L"  RuleId: %ws\n", GetEscapedConsoleText(rule_id).c_str());
 				}
 				wprintf(L"\n\n");
 			}
@@ -1954,6 +1464,19 @@ ProcessInboundRules()
 {
 	for (auto& policy : g_policy_objects)
 	{
+		// writes the store_analysis_interrupted diagnostic when an exception stops this store's analysis
+		const auto writeInterruptedStore = [&](HRESULT error, PCSTR detail) noexcept
+		{
+			try
+			{
+				WriteStoreInterruptedJson(policy, L"analyze_inbound_rules", L"analyze_inbound_rules", error, detail);
+			}
+			catch (...)
+			{
+				RecordOperationFailure(wil::ResultFromCaughtException());
+			}
+		};
+
 		try
 		{
 			std::wstring banner_header;
@@ -1982,27 +1505,38 @@ ProcessInboundRules()
 			if (StoreFailedToLoad(policy))
 			{
 				PrintStoreLoadFailure(policy);
+				WriteInboundStoreUnavailableJson(policy, L"analyze_inbound_rules");
 				continue;
 			}
 
 			ChronoTimer timer;
-			timer.start("AnalyzeInboundRules");
-			const auto inbound_rule_analysis = details::AnalyzeInboundRules(policy.normalizedRules);
+			timer.start("AnalyzeInboundProfiles");
+			// a store that is not present has no rules, and is reported with zero counts
+			const auto inbound_rule_analysis = AnalyzeInboundProfiles(policy.normalizedRules);
 			timer.end();
 
-			timer.start("PrintInboundRuleAnalysis");
-			details::PrintInboundRuleAnalysis(inbound_rule_analysis);
+			timer.start("PrintInboundProfileAnalysis");
+			std::printf(
+			    "%ls",
+			    PrintInboundProfileAnalysis(
+			        inbound_rule_analysis,
+			        VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
+			        .c_str());
 			timer.end();
+
+			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, L"analyze_inbound_rules");
 		}
 		catch (const wil::ResultException& ex)
 		{
 			std::printf(" -- an error occurred (0x%lx) -- \n", ex.GetErrorCode());
 			RecordOperationFailure(ex.GetErrorCode());
+			writeInterruptedStore(ex.GetErrorCode(), nullptr);
 		}
 		catch (const std::exception& ex)
 		{
 			std::printf(" -- an unexpected error occurred: %s -- \n", ex.what());
 			RecordOperationFailure(wil::ResultFromCaughtException());
+			writeInterruptedStore(wil::ResultFromCaughtException(), ex.what());
 		}
 	}
 }

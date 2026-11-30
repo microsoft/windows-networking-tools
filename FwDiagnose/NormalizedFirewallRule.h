@@ -4,9 +4,11 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 #include <Windows.h>
 
 #include "firewall.h"
@@ -25,6 +27,10 @@ inline constexpr PCWSTR FirewallRuleEmptyText = L"(empty)";
 // (none) for nullptr, (empty) for an empty string, otherwise the string
 std::wstring
 FirewallRuleTextToString(PCWSTR value);
+
+// rule text made safe for one console line: control characters print as \n, \r, \t, or \uXXXX; other text is unchanged
+std::wstring
+GetEscapedConsoleText(std::wstring_view text);
 
 // the step that failed when a rule's local user owner SID was not resolved to an account
 enum class UserOwnerResolveFailure : uint8_t
@@ -184,7 +190,34 @@ struct NormalizedFirewallRule
 	}
 };
 
-// the verbose inbound-rule summary: one numbered rule with the same labels for every schema version and protocol
+// one line of the verbose inbound-rule summary: the JSON key, the console label, and the value both print
+struct RuleContentField
+{
+	PCWSTR jsonKey{};
+	PCWSTR label{};
+	std::wstring value;
+};
+
+// whether FormatRuleContents prints the line saying the rule's app package is not installed
+enum class MissingPackageNotice : uint8_t
+{
+	Print,
+	Omit
+};
+
+// the fields of the verbose inbound-rule summary, the same for every schema version and protocol
+std::vector<RuleContentField>
+ReturnRuleContentFields(const NormalizedFirewallRule& rule_details);
+
+// one numbered rule: the normalized rule name, then one line per field
+std::wstring
+FormatRuleContents(
+    const NormalizedFirewallRule& rule_details,
+    size_t counter,
+    const std::vector<RuleContentField>& fields,
+    MissingPackageNotice notice);
+
+// the verbose rule summary: one numbered rule with the same labels for every schema version and protocol
 std::wstring
 PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter);
 

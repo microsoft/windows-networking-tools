@@ -972,7 +972,7 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 				    return ch == L'\0';
 			    }); // Remove any embedded nulls
 
-			result += appid_string;
+			result += GetEscapedConsoleText(appid_string);
 		}
 		else
 		{
@@ -1049,15 +1049,15 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 							{
 								result += wil::str_printf<std::wstring>(
 								    L"%ls (%ls)",
-								    localUserOwnerName.c_str(),
+								    GetEscapedConsoleText(localUserOwnerName).c_str(),
 								    sid_string.get());
 							}
 							else
 							{
 								result += wil::str_printf<std::wstring>(
 								    L"%ls\\%ls (%ls)",
-								    localUserDomainName.c_str(),
-								    localUserOwnerName.c_str(),
+								    GetEscapedConsoleText(localUserDomainName).c_str(),
+								    GetEscapedConsoleText(localUserOwnerName).c_str(),
 								    sid_string.get());
 							}
 						}
@@ -1118,7 +1118,7 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 	{
 		if (net_event->header.enterpriseId)
 		{
-			result += L"    EnterpriseId: " + std::wstring(net_event->header.enterpriseId) + L"\n";
+			result += L"    EnterpriseId: " + GetEscapedConsoleText(net_event->header.enterpriseId) + L"\n";
 		}
 		else
 		{
@@ -1145,7 +1145,7 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 				    return ch == L'\0';
 			    }); // Remove any embedded nulls
 
-			result += L"    EffectiveName: " + effective_name_string + L"\n";
+			result += L"    EffectiveName: " + GetEscapedConsoleText(effective_name_string) + L"\n";
 		}
 		else
 		{
@@ -1184,12 +1184,13 @@ PrintNetEventIkeExtMmFailure(const FWPM_NET_EVENT_IKEEXT_MM_FAILURE2* event)
 
 	if (event->localPrincipalNameForAuth)
 	{
-		result += L"    LocalPrincipalNameForAuth: " + std::wstring(event->localPrincipalNameForAuth) + L"\n";
+		result += L"    LocalPrincipalNameForAuth: " + GetEscapedConsoleText(event->localPrincipalNameForAuth) + L"\n";
 	}
 
 	if (event->remotePrincipalNameForAuth)
 	{
-		result += L"    RemotePrincipalNameForAuth: " + std::wstring(event->remotePrincipalNameForAuth) + L"\n";
+		result +=
+		    L"    RemotePrincipalNameForAuth: " + GetEscapedConsoleText(event->remotePrincipalNameForAuth) + L"\n";
 	}
 
 	result += L"    NumLocalPrincipalGroupSids: " + std::to_wstring(event->numLocalPrincipalGroupSids) + L"\n";
@@ -1200,7 +1201,7 @@ PrintNetEventIkeExtMmFailure(const FWPM_NET_EVENT_IKEEXT_MM_FAILURE2* event)
 			if (event->localPrincipalGroupSids[i])
 			{
 				result += L"      LocalPrincipalGroupSid[" + std::to_wstring(i) + L"]: " +
-				          std::wstring(event->localPrincipalGroupSids[i]) + L"\n";
+				          GetEscapedConsoleText(event->localPrincipalGroupSids[i]) + L"\n";
 			}
 		}
 	}
@@ -1213,7 +1214,7 @@ PrintNetEventIkeExtMmFailure(const FWPM_NET_EVENT_IKEEXT_MM_FAILURE2* event)
 			if (event->remotePrincipalGroupSids[i])
 			{
 				result += L"      RemotePrincipalGroupSid[" + std::to_wstring(i) + L"]: " +
-				          std::wstring(event->remotePrincipalGroupSids[i]) + L"\n";
+				          GetEscapedConsoleText(event->remotePrincipalGroupSids[i]) + L"\n";
 			}
 		}
 	}
@@ -1278,12 +1279,13 @@ PrintNetEventIkeExtEmFailure(const FWPM_NET_EVENT_IKEEXT_EM_FAILURE1* event)
 
 	if (event->localPrincipalNameForAuth)
 	{
-		result += L"    LocalPrincipalNameForAuth: " + std::wstring(event->localPrincipalNameForAuth) + L"\n";
+		result += L"    LocalPrincipalNameForAuth: " + GetEscapedConsoleText(event->localPrincipalNameForAuth) + L"\n";
 	}
 
 	if (event->remotePrincipalNameForAuth)
 	{
-		result += L"    RemotePrincipalNameForAuth: " + std::wstring(event->remotePrincipalNameForAuth) + L"\n";
+		result +=
+		    L"    RemotePrincipalNameForAuth: " + GetEscapedConsoleText(event->remotePrincipalNameForAuth) + L"\n";
 	}
 
 	result += L"    NumLocalPrincipalGroupSids: " + std::to_wstring(event->numLocalPrincipalGroupSids) + L"\n";
@@ -1294,7 +1296,7 @@ PrintNetEventIkeExtEmFailure(const FWPM_NET_EVENT_IKEEXT_EM_FAILURE1* event)
 			if (event->localPrincipalGroupSids[i])
 			{
 				result += L"      LocalPrincipalGroupSid[" + std::to_wstring(i) + L"]: " +
-				          std::wstring(event->localPrincipalGroupSids[i]) + L"\n";
+				          GetEscapedConsoleText(event->localPrincipalGroupSids[i]) + L"\n";
 			}
 		}
 	}
@@ -1307,7 +1309,7 @@ PrintNetEventIkeExtEmFailure(const FWPM_NET_EVENT_IKEEXT_EM_FAILURE1* event)
 			if (event->remotePrincipalGroupSids[i])
 			{
 				result += L"      RemotePrincipalGroupSid[" + std::to_wstring(i) + L"]: " +
-				          std::wstring(event->remotePrincipalGroupSids[i]) + L"\n";
+				          GetEscapedConsoleText(event->remotePrincipalGroupSids[i]) + L"\n";
 			}
 		}
 	}
@@ -1684,14 +1686,14 @@ ListenForWfpNetEvents()
 				    std::printf(
 				        "     * Filter name: %ls\n"
 				        "     * Filter description: %ls\n",
-				        found_filter.name.value.c_str(),
-				        found_filter.description.c_str());
+				        GetEscapedConsoleText(found_filter.name.value).c_str(),
+				        GetEscapedConsoleText(found_filter.description).c_str());
 
 				    if (found_filter.InvokesCallout())
 				    {
 					    std::printf(
 					        "     * Filter invokes callout: %ls\n",
-					        PrintCallout(found_filter.action_type.calloutKey).c_str());
+					        GetEscapedConsoleText(PrintCallout(found_filter.action_type.calloutKey)).c_str());
 				    }
 
 				    const auto& found_sublayer = FindSublayer(found_filter.subLayerKey);
@@ -1699,7 +1701,7 @@ ListenForWfpNetEvents()
 				        "     * Filter layer: %hs\n"
 				        "     * Filter sublayer: %ls\n",
 				        FwpmLayerToString(found_filter.layerKey).c_str(),
-				        SublayerToSimpleString(found_sublayer).c_str());
+				        GetEscapedConsoleText(SublayerToSimpleString(found_sublayer)).c_str());
 			    }
 		    }
 		    catch (const std::exception& ex)

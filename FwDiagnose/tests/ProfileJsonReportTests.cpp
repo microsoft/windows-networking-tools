@@ -1,11 +1,42 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#include "..\ProfileJsonReport.cpp"
+#include <Windows.h>
+#include <objbase.h>
 
+// set to make InitializeProfileJsonReport fail after it has opened the output and built the report
+static bool g_failCreateGuid = false;
+
+//
+// GetTestGuid
+//
+// Stands in for CoCreateGuid in ProfileJsonReport.cpp so a test can fail InitializeProfileJsonReport partway.
+//
+// Returns:
+//   E_FAIL when g_failCreateGuid is set; otherwise the result of CoCreateGuid.
+//
+static HRESULT
+GetTestGuid(GUID* guid) noexcept
+{
+	return g_failCreateGuid ? E_FAIL : CoCreateGuid(guid);
+}
+
+#define CoCreateGuid GetTestGuid
+#include "..\ProfileJsonReport.cpp"
+#undef CoCreateGuid
+
+#include <algorithm>
+#include <array>
+#include <cwctype>
+#include <deque>
+#include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <numeric>
+#include <random>
 #include <stdexcept>
+#include <tuple>
 
 // NormalizedFirewallRule.cpp, compiled into this test, reads the command-line output flags
 bool
@@ -27,6 +58,1022 @@ Check(bool condition, const char* message)
 	{
 		throw std::runtime_error(message);
 	}
+}
+
+//
+// AppearsInOrder
+//
+// Returns:
+//   true when every piece is in text, each after the end of the one before.
+//
+static bool
+AppearsInOrder(const std::wstring& text, std::initializer_list<std::wstring> pieces)
+{
+	size_t next = 0;
+	for (const auto& piece : pieces)
+	{
+		const auto position = text.find(piece, next);
+		if (position == std::wstring::npos)
+		{
+			return false;
+		}
+		next = position + piece.size();
+	}
+	return true;
+}
+
+// what a synthetic inbound rule targets
+enum class InboundFixtureTarget : uint8_t
+{
+	Application,
+	System,
+	Service,
+	None
+};
+
+static wchar_t g_inboundFixtureApplication[] = L"C:\\FwDiagnoseTest-inbound\\app.exe";
+
+// owns the text and port ranges synthetic inbound rules point to; add every rule before normalizing
+struct InboundFixtureRules
+{
+	std::deque<std::wstring> text;
+	std::deque<FW_PORT_RANGE> ports;
+	std::vector<FW_RULE> fwRules;
+	std::vector<std::wstring> deletedRuleIds;
+
+	PWSTR
+	Text(PCWSTR value)
+	{
+		return text.emplace_back(value).data();
+	}
+
+	//
+	// Add
+	//
+	// Adds an enabled inbound TCP Allow rule for one local port.
+	//
+	// Parameters:
+	//   ruleId    [in] - the rule ID
+	//   name      [in] - the rule name, or nullptr
+	//   profiles  [in] - the rule's FW_PROFILE_TYPE flags
+	//   target    [in] - what the rule targets
+	//   localPort [in] - the rule's only local port
+	//
+	// Returns:
+	//   The rule, valid until the next Add.
+	//
+	FW_RULE&
+	Add(PCWSTR ruleId, PCWSTR name, DWORD profiles, InboundFixtureTarget target, WORD localPort)
+	{
+		FW_RULE rule{};
+		rule.wSchemaVersion = FW_BINARY_VERSION_33;
+		rule.wszRuleId = Text(ruleId);
+		rule.wszName = name ? Text(name) : nullptr;
+		rule.Direction = FW_DIR_IN;
+		rule.Action = FW_RULE_ACTION_ALLOW;
+		// IPPROTO_TCP; the Winsock headers are not included here
+		rule.wIpProtocol = 6;
+		rule.dwProfiles = profiles;
+		rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+		rule.LocalPorts.Ports = {1, &ports.emplace_back(FW_PORT_RANGE{localPort, localPort})};
+		switch (target)
+		{
+		case InboundFixtureTarget::Application:
+			rule.wszLocalApplication = g_inboundFixtureApplication;
+			break;
+		case InboundFixtureTarget::System:
+			rule.wszLocalApplication = Text(L"System");
+			break;
+		case InboundFixtureTarget::Service:
+			rule.wszLocalService = Text(L"FwDiagnoseTestService");
+			break;
+		case InboundFixtureTarget::None:
+			break;
+		}
+		fwRules.push_back(rule);
+		return fwRules.back();
+	}
+
+	//
+	// Normalize
+	//
+	// Parameters:
+	//   order [in] - the indexes of fwRules in the order to normalize them
+	//
+	// Returns:
+	//   The normalized rules in that order, with the rules in deletedRuleIds marked deleted earlier in the run.
+	//
+	std::vector<NormalizedFirewallRule>
+	Normalize(const std::vector<size_t>& order) const
+	{
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto index : order)
+		{
+			auto& rule = rules.emplace_back(&fwRules[index], FW_BINARY_VERSION_33);
+			rule.is_rule_deleted = std::find(deletedRuleIds.begin(), deletedRuleIds.end(), fwRules[index].wszRuleId) !=
+			                       deletedRuleIds.end();
+		}
+		return rules;
+	}
+
+	std::vector<size_t>
+	InputOrder() const
+	{
+		std::vector<size_t> order(fwRules.size());
+		std::iota(order.begin(), order.end(), size_t{0});
+		return order;
+	}
+};
+
+//
+// AddInboundFixture
+//
+// Adds the rules the console and JSON agreement and order tests use: every group, every target, Allow-bypass,
+// disabled rules, a rule targeting a local user, a rule with no name, several matches (one ignoring Local Subnet),
+// a rule equivalent only when Local Subnet is ignored, deleted rules, and rules that are not analyzed.
+//
+// Expected: 15 rules analyzed, 2 excluded; Private only {i01} {i02} {i19}; Domain {i03} {i04} {i16};
+// Public {i05} {i06} {i07} {i08} {i18}; Equivalent to Public {i09} {i10} {i11} {i17}, of which {i11} only when
+// Local Subnet is ignored.
+//
+static void
+AddInboundFixture(InboundFixtureRules& rules)
+{
+	constexpr DWORD privateProfile = FW_PROFILE_TYPE_PRIVATE;
+	constexpr DWORD domainProfile = FW_PROFILE_TYPE_DOMAIN;
+	constexpr DWORD publicProfile = FW_PROFILE_TYPE_PUBLIC;
+	rules.Add(L"{i01}", L"Private App", privateProfile, InboundFixtureTarget::Application, 8001).wszDescription =
+	    rules.Text(L"The description is listed");
+	auto& bypass = rules.Add(L"{i02}", L"private two", privateProfile, InboundFixtureTarget::None, 8002);
+	bypass.wFlags = 0;
+	bypass.Action = FW_RULE_ACTION_ALLOW_BYPASS;
+	rules.Add(L"{i03}", L"Domain System", domainProfile, InboundFixtureTarget::System, 8003)
+	    .wszLocalUserAuthorizationList = rules.Text(L"O:LSD:(A;;CC;;;S-1-5-18)");
+	rules.Add(L"{i04}", L"Domain Svc", domainProfile | privateProfile, InboundFixtureTarget::Service, 8004);
+	rules.Add(L"{i05}", L"Pub A", publicProfile, InboundFixtureTarget::None, 8010);
+	rules.Add(L"{i06}", L"pub b", publicProfile | privateProfile, InboundFixtureTarget::None, 8010).wFlags = 0;
+	rules.Add(L"{i07}", L"b", publicProfile, InboundFixtureTarget::None, 8010).LocalAddresses.dwV4AddressKeywords =
+	    FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	rules.Add(L"{i08}", L"Pub App", FW_PROFILE_TYPE_ALL, InboundFixtureTarget::Application, 8008);
+	rules.Add(L"{i09}", L"Eq Private", privateProfile, InboundFixtureTarget::None, 8010);
+	rules.Add(L"{i10}", L"Eq Domain", domainProfile, InboundFixtureTarget::None, 8010).wFlags = 0;
+	rules.Add(L"{i11}", L"Eq Subnet Only", privateProfile, InboundFixtureTarget::Application, 8008)
+	    .RemoteAddresses.dwV6AddressKeywords = FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	rules.Add(L"{i12}", L"Deleted Private", privateProfile, InboundFixtureTarget::None, 8012);
+	rules.Add(L"{i13}", L"Public Block", publicProfile, InboundFixtureTarget::None, 8010).Action = FW_RULE_ACTION_BLOCK;
+	rules.Add(L"{i14}", L"Deleted Public", publicProfile, InboundFixtureTarget::None, 8010);
+	rules.Add(L"{i15}", L"Outbound", privateProfile, InboundFixtureTarget::None, 8015).Direction = FW_DIR_OUT;
+	rules.Add(L"{i16}", nullptr, domainProfile, InboundFixtureTarget::None, 8016);
+	rules.Add(L"{i17}", L"Eq Service", domainProfile, InboundFixtureTarget::Service, 8017);
+	rules.Add(L"{i18}", L"Pub Service", publicProfile, InboundFixtureTarget::Service, 8017);
+	rules.Add(L"{i19}", L"private two", privateProfile, InboundFixtureTarget::None, 8019);
+	rules.deletedRuleIds = {L"{i12}", L"{i14}"};
+}
+
+static std::wstring
+LowercaseAscii(std::wstring_view text)
+{
+	std::wstring lowercase(text);
+	for (auto& character : lowercase)
+	{
+		character = static_cast<wchar_t>(std::towlower(character));
+	}
+	return lowercase;
+}
+
+//
+// RenderInboundConsoleFromJson
+//
+// Writes the console text documented for -analyze-inbound-rules from an inboundRuleAnalysis section alone, so
+// comparing it with PrintInboundProfileAnalysis checks that the console and JSON agree on every count, every
+// listed rule, every match, and every rule content line.
+//
+// Parameters:
+//   section [in] - the inboundRuleAnalysis section
+//   verbose [in] - whether to write the rule lists, which the section must then have
+//
+// Returns:
+//   The console text.
+//
+static std::wstring
+RenderInboundConsoleFromJson(const winrt::Windows::Data::Json::JsonObject& section, bool verbose)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::map<std::wstring, std::wstring, std::less<>> groupHeadings{
+	    {L"private_only", L"Private profile only"},
+	    {L"includes_domain", L"Domain profile (exclusive of the Public profile)"},
+	    {L"includes_public", L"Public profiles (in combination with any other profile)"},
+	    {L"equivalent_to_public", L"Equivalent to Public (Private or Domain rules that match a Public rule)"}};
+	const std::map<std::wstring, std::wstring, std::less<>> listHeadings{
+	    {L"application", L"Rules targeting specific applications"},
+	    {L"system", L"Rules targeting System (drivers)"},
+	    {L"service", L"Rules targeting an NT Service"},
+	    {L"no_application_or_service", L"Rules not targeting an application or service"}};
+	const std::pair<PCWSTR, PCWSTR> contentLabels[]{
+	    {L"description", L"Description"},
+	    {L"localService", L"Local Service"},
+	    {L"application", L"Application"},
+	    {L"packageFamilyName", L"Package Family Name"},
+	    {L"packageId", L"Package ID"},
+	    {L"user", L"User"},
+	    {L"localUserAuthorizationList", L"Local User Authorization List"},
+	    {L"localAddressConstraints", L"Local Addresses Constraints"},
+	    {L"remoteAddressConstraints", L"Remote Addresses Constraints"},
+	    {L"targetAddressConstraints", L"Target Address Constraints"},
+	    {L"protocol", L"Protocol"},
+	    {L"localPortConstraints", L"Local Port Constraints"},
+	    {L"remotePortConstraints", L"Remote Port Constraints"},
+	    {L"localPorts", L"Local Ports"},
+	    {L"remotePorts", L"Remote Ports"},
+	    {L"icmpTypeCodeConstraints", L"ICMP Type/Code Constraints"}};
+	const auto count = [](const JsonObject& object, PCWSTR key)
+	{
+		return static_cast<size_t>(object.GetNamedNumber(key));
+	};
+	const auto consoleName = [](const IJsonValue& name)
+	{
+		const auto text = name.ValueType() == JsonValueType::Null ? std::wstring{} : LowercaseAscii(name.GetString());
+		return text.empty() ? std::wstring(L"<empty>") : text;
+	};
+
+	std::wstring text = L"\nAnalysis of Firewall rules allowing inbound connectivity\n";
+	const auto total = count(section, L"totalRuleCount");
+	if (total > 0)
+	{
+		text +=
+		    L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to "
+		    L"Public\n"
+		    L"- Equivalent means the rules match on every setting except rule ID, name, description, schema "
+		    L"version,\n"
+		    L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with "
+		    L"the\n"
+		    L"  same target (application, System, NT Service, or neither) are compared\n"
+		    L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n"
+		    L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address "
+		    L"keyword\n"
+		    L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's "
+		    L"deployments)\n"
+		    L"\n";
+	}
+	text += std::format(L"Total Firewall rules allowing inbound connectivity: {}\n", total);
+	const auto excluded = count(section, L"excludedDeletedRuleCount");
+	if (excluded > 0)
+	{
+		text += std::format(L"  Not analyzed because they were deleted earlier in this run: {}\n", excluded);
+	}
+	if (total == 0)
+	{
+		return text;
+	}
+
+	const auto groups = section.GetNamedArray(L"groups");
+	Check(groups.Size() == 4, "The inbound analysis does not have four groups.");
+	for (const auto& value : groups)
+	{
+		const auto group = value.GetObject();
+		const auto classification = std::wstring(group.GetNamedString(L"classification"));
+		text += std::format(L"  {}: {}\n", groupHeadings.at(classification), count(group, L"ruleCount"));
+		if (classification == L"equivalent_to_public" && count(group, L"onlyMatchesIgnoredLocalSubnetCount") > 0)
+		{
+			text += std::format(
+			    L"   - Equivalent to Public only when the Local Subnet address keyword is ignored: {}\n",
+			    count(group, L"onlyMatchesIgnoredLocalSubnetCount"));
+		}
+	}
+
+	for (const auto& value : groups)
+	{
+		const auto group = value.GetObject();
+		const auto ruleCount = count(group, L"ruleCount");
+		if (ruleCount == 0)
+		{
+			continue;
+		}
+		const auto classification = std::wstring(group.GetNamedString(L"classification"));
+		text += std::format(L"\n{} inbound allow rules: {}\n", groupHeadings.at(classification), ruleCount);
+		text += std::format(L"  Enabled rule count: {}\n", count(group, L"enabledRuleCount"));
+		text += std::format(L"  Disabled rule count: {}\n", count(group, L"disabledRuleCount"));
+		text += std::format(L"  Allow rule count: {}\n", count(group, L"allowRuleCount"));
+		if (count(group, L"allowBypassRuleCount") > 0)
+		{
+			text += std::format(
+			    L"  Allow-bypass rule count: {} (takes precedence over matching block rules)\n",
+			    count(group, L"allowBypassRuleCount"));
+		}
+		text += std::format(L"   - Targeting specific applications: {}\n", count(group, L"applicationRuleCount"));
+		text += std::format(L"   - Targeting System (drivers): {}\n", count(group, L"systemRuleCount"));
+		text += std::format(L"   - Targeting an NT Service: {}\n", count(group, L"serviceRuleCount"));
+		if (count(group, L"noApplicationOrServiceRuleCount") > 0)
+		{
+			text += std::format(
+			    L"   - Targeting neither an application nor an NT Service: {}\n",
+			    count(group, L"noApplicationOrServiceRuleCount"));
+		}
+		if (count(group, L"localUserRuleCount") > 0)
+		{
+			text += std::format(L"   - Targeting an individual user: {}\n", count(group, L"localUserRuleCount"));
+		}
+		if (!verbose)
+		{
+			continue;
+		}
+
+		for (const auto& listValue : group.GetNamedArray(L"ruleLists"))
+		{
+			const auto list = listValue.GetObject();
+			text += L"    " + listHeadings.at(std::wstring(list.GetNamedString(L"target"))) + L":\n";
+			size_t counter = 0;
+			for (const auto& ruleValue : list.GetNamedArray(L"rules"))
+			{
+				const auto rule = ruleValue.GetObject();
+				text +=
+				    std::format(L"       {} : Rule Name: {}\n", ++counter, consoleName(rule.GetNamedValue(L"name")));
+				const auto contents = rule.GetNamedObject(L"contents");
+				uint32_t listedFields = 0;
+				for (const auto& [key, label] : contentLabels)
+				{
+					if (contents.HasKey(key))
+					{
+						text += std::format(L"           {}: {}\n", label, contents.GetNamedString(key));
+						++listedFields;
+					}
+				}
+				Check(
+				    listedFields == contents.Size(),
+				    "An inbound rule's contents have a field the console has no label for.");
+				text += rule.GetNamedString(L"action") == L"allow_bypass"
+				            ? L"           Action: Allow bypass (takes precedence over matching block rules)\n"
+				            : L"           Action: Allow (matching block rules take precedence)\n";
+				text += rule.GetNamedBoolean(L"enabled") ? L"           Status: Enabled\n"
+				                                         : L"           Status: Disabled\n";
+				if (!rule.HasKey(L"matchedPublicRules"))
+				{
+					continue;
+				}
+				const auto matches = rule.GetNamedArray(L"matchedPublicRules");
+				text += std::format(L"           Equivalent to Public rules: {}\n", matches.Size());
+				for (const auto& matchValue : matches)
+				{
+					const auto match = matchValue.GetObject();
+					text += std::format(
+					    L"             - Rule Name: {}, RuleId: {}, {}{}\n",
+					    consoleName(match.GetNamedValue(L"name")),
+					    match.GetNamedString(L"ruleId"),
+					    match.GetNamedBoolean(L"enabled") ? L"Enabled" : L"Disabled",
+					    match.GetNamedBoolean(L"matchIgnoredLocalSubnet")
+					        ? L", matches only when the Local Subnet address keyword is ignored"
+					        : L"");
+				}
+			}
+		}
+	}
+	return text;
+}
+
+//
+// CheckInboundListsAgreeWithCounts
+//
+// Checks that each group's verbose rule lists have the rules its counts count: the rule count, the enabled,
+// disabled, Allow, and Allow-bypass counts, the count of each target, the count of rules targeting a local user,
+// and, for Equivalent to Public, the count of rules whose every match ignored Local Subnet.
+//
+// Parameters:
+//   section [in] - a verbose inboundRuleAnalysis section
+//
+static void
+CheckInboundListsAgreeWithCounts(const winrt::Windows::Data::Json::JsonObject& section)
+{
+	const std::pair<PCWSTR, PCWSTR> targetCounts[]{
+	    {L"application", L"applicationRuleCount"},
+	    {L"system", L"systemRuleCount"},
+	    {L"service", L"serviceRuleCount"},
+	    {L"no_application_or_service", L"noApplicationOrServiceRuleCount"}};
+	size_t groupRules = 0;
+	for (const auto& value : section.GetNamedArray(L"groups"))
+	{
+		const auto group = value.GetObject();
+		const bool equivalent = group.GetNamedString(L"classification") == L"equivalent_to_public";
+		std::map<std::wstring, size_t> listed;
+		size_t rules = 0;
+		size_t enabled = 0;
+		size_t bypass = 0;
+		size_t localUser = 0;
+		size_t ignoredOnly = 0;
+		std::wstring previousTarget;
+		for (const auto& listValue : group.GetNamedArray(L"ruleLists"))
+		{
+			const auto list = listValue.GetObject();
+			const std::wstring target(list.GetNamedString(L"target"));
+			Check(
+			    !listed.contains(target) && list.GetNamedArray(L"rules").Size() > 0,
+			    "An inbound group lists a target twice or lists an empty target.");
+			listed[target] = list.GetNamedArray(L"rules").Size();
+			for (const auto& ruleValue : list.GetNamedArray(L"rules"))
+			{
+				const auto rule = ruleValue.GetObject();
+				++rules;
+				enabled += rule.GetNamedBoolean(L"enabled") ? 1 : 0;
+				bypass += rule.GetNamedString(L"action") == L"allow_bypass" ? 1 : 0;
+				localUser += rule.GetNamedBoolean(L"targetsLocalUser") ? 1 : 0;
+				Check(
+				    rule.HasKey(L"matchedPublicRules") == equivalent,
+				    "Only Equivalent to Public rules have matchedPublicRules.");
+				if (equivalent)
+				{
+					const auto matches = rule.GetNamedArray(L"matchedPublicRules");
+					Check(matches.Size() > 0, "An Equivalent to Public rule has no match.");
+					bool exact = false;
+					for (const auto& match : matches)
+					{
+						exact = exact || !match.GetObject().GetNamedBoolean(L"matchIgnoredLocalSubnet");
+					}
+					ignoredOnly += exact ? 0 : 1;
+				}
+			}
+		}
+		const auto count = [&](PCWSTR key)
+		{
+			return static_cast<size_t>(group.GetNamedNumber(key));
+		};
+		Check(
+		    count(L"ruleCount") == rules && count(L"enabledRuleCount") == enabled &&
+		        count(L"disabledRuleCount") == rules - enabled && count(L"allowBypassRuleCount") == bypass &&
+		        count(L"allowRuleCount") == rules - bypass && count(L"localUserRuleCount") == localUser,
+		    "An inbound group's counts do not count the rules it lists.");
+		for (const auto& [target, key] : targetCounts)
+		{
+			Check(
+			    count(key) == (listed.contains(target) ? listed[target] : 0),
+			    "An inbound group's target count does not count the rules listed for the target.");
+		}
+		Check(
+		    !equivalent || count(L"onlyMatchesIgnoredLocalSubnetCount") == ignoredOnly,
+		    "onlyMatchesIgnoredLocalSubnetCount does not count the rules with only Local Subnet matches.");
+		groupRules += rules;
+	}
+	Check(
+	    static_cast<size_t>(section.GetNamedNumber(L"totalRuleCount")) == groupRules,
+	    "totalRuleCount is not the number of rules listed.");
+}
+
+//
+// WriteInboundOutputs
+//
+// Analyzes the rules and returns everything the analysis writes: the console summary, the verbose console, and
+// the store record JSON without and with -verbose. Every returned text is complete before the rules can change.
+//
+// Parameters:
+//   rules [in] - the store's normalized rules
+//   store [in] - the store the record is for
+//
+// Returns:
+//   The four texts, in that order.
+//
+static std::array<std::wstring, 4>
+WriteInboundOutputs(const std::vector<NormalizedFirewallRule>& rules, const FirewallPolicyObjects& store)
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto analysis = AnalyzeInboundProfiles(rules);
+	std::array<std::wstring, 4> outputs{
+	    PrintInboundProfileAnalysis(analysis, AnalysisOutput::Summary),
+	    PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose)};
+	for (const bool verbose : {false, true})
+	{
+		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
+		WriteInboundProfileAnalysisJson(store, analysis, L"analyze_inbound_rules");
+		outputs[verbose ? 3 : 2] = PrettifyJson(FindJsonStoreObject(L"analyze_inbound_rules", store.store_type));
+	}
+	return outputs;
+}
+
+//
+// TestInboundConsoleAndJsonAgree
+//
+// Checks the fixture's counts, that the console and JSON written from the same analysis agree (with and without
+// -verbose), and that the verbose lists agree with the counts.
+//
+static void
+TestInboundConsoleAndJsonAgree(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	InboundFixtureRules fixture;
+	AddInboundFixture(fixture);
+	const auto rules = fixture.Normalize(fixture.InputOrder());
+	FirewallPolicyObjects store;
+	store.store_type = FW_STORE_TYPE_LOCAL;
+	store.store_type_string = "Local";
+	store.load_result = S_OK;
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	const auto outputs = WriteInboundOutputs(rules, store);
+	const auto summarySection = JsonObject::Parse(outputs[2]).GetNamedObject(L"inboundRuleAnalysis");
+	const auto verboseSection = JsonObject::Parse(outputs[3]).GetNamedObject(L"inboundRuleAnalysis");
+
+	const auto groupCount = [&](size_t index, PCWSTR key)
+	{
+		return static_cast<size_t>(verboseSection.GetNamedArray(L"groups")
+		                               .GetAt(static_cast<uint32_t>(index))
+		                               .GetObject()
+		                               .GetNamedNumber(key));
+	};
+	Check(
+	    verboseSection.GetNamedNumber(L"totalRuleCount") == 15 &&
+	        verboseSection.GetNamedNumber(L"excludedDeletedRuleCount") == 2 && groupCount(0, L"ruleCount") == 3 &&
+	        groupCount(1, L"ruleCount") == 3 && groupCount(2, L"ruleCount") == 5 && groupCount(3, L"ruleCount") == 4 &&
+	        groupCount(3, L"onlyMatchesIgnoredLocalSubnetCount") == 1,
+	    "The inbound fixture's group counts are not the expected ones.");
+	Check(
+	    outputs[3].find(L"\"ruleId\": \"{i12}\"") == std::wstring::npos &&
+	        outputs[3].find(L"\"ruleId\": \"{i13}\"") == std::wstring::npos &&
+	        outputs[3].find(L"\"ruleId\": \"{i14}\"") == std::wstring::npos &&
+	        outputs[3].find(L"\"ruleId\": \"{i15}\"") == std::wstring::npos,
+	    "A deleted, Block, or outbound rule is listed in the inbound JSON.");
+
+	const auto equivalentRules =
+	    verboseSection.GetNamedArray(L"groups").GetAt(3).GetObject().GetNamedArray(L"ruleLists");
+	std::wstring matches;
+	for (const auto& list : equivalentRules)
+	{
+		for (const auto& rule : list.GetObject().GetNamedArray(L"rules"))
+		{
+			matches += std::wstring(rule.GetObject().GetNamedString(L"ruleId")) + L":";
+			for (const auto& match : rule.GetObject().GetNamedArray(L"matchedPublicRules"))
+			{
+				matches += std::wstring(match.GetObject().GetNamedString(L"ruleId")) +
+				           (match.GetObject().GetNamedBoolean(L"matchIgnoredLocalSubnet") ? L"~" : L"") +
+				           (match.GetObject().GetNamedBoolean(L"enabled") ? L"" : L"(disabled)") + L",";
+			}
+			matches += L" ";
+		}
+	}
+	Check(
+	    matches == L"{i11}:{i08}~, {i17}:{i18}, {i10}:{i05},{i06}(disabled), {i09}:{i07}~,{i05},{i06}(disabled), ",
+	    "The inbound JSON matches are not every match, in order by target, name, and rule ID.");
+
+	Check(
+	    RenderInboundConsoleFromJson(summarySection, false) == outputs[0],
+	    "The console summary and the JSON without -verbose disagree.");
+	Check(
+	    RenderInboundConsoleFromJson(verboseSection, false) == outputs[0],
+	    "The console summary and the verbose JSON counts disagree.");
+	const auto rendered = RenderInboundConsoleFromJson(verboseSection, true);
+	if (rendered != outputs[1])
+	{
+		std::fprintf(stderr, "Rendered from JSON:\n%ls\nConsole:\n%ls\n", rendered.c_str(), outputs[1].c_str());
+	}
+	Check(rendered == outputs[1], "The verbose console and the verbose JSON disagree.");
+	CheckInboundListsAgreeWithCounts(verboseSection);
+
+	// the shape: rule lists only with -verbose, the Local Subnet count only on Equivalent to Public, documented
+	// key order
+	for (const auto& [section, verbose] : {std::pair{summarySection, false}, std::pair{verboseSection, true}})
+	{
+		for (const auto& value : section.GetNamedArray(L"groups"))
+		{
+			const auto group = value.GetObject();
+			Check(group.HasKey(L"ruleLists") == verbose, "Inbound rule lists are not exactly in verbose JSON.");
+			Check(
+			    group.HasKey(L"onlyMatchesIgnoredLocalSubnetCount") ==
+			        (group.GetNamedString(L"classification") == L"equivalent_to_public"),
+			    "onlyMatchesIgnoredLocalSubnetCount is not exactly on Equivalent to Public.");
+		}
+	}
+	Check(
+	    AppearsInOrder(
+	        outputs[3],
+	        {L"\"store\": \"local\"",
+	         L"\"inboundRuleAnalysis\"",
+	         L"\"status\": \"completed\"",
+	         L"\"comparisonPolicy\"",
+	         L"\"totalRuleCount\": 15",
+	         L"\"excludedDeletedRuleCount\": 2",
+	         L"\"groups\"",
+	         L"\"classification\": \"private_only\"",
+	         L"\"ruleCount\": 3",
+	         L"\"enabledRuleCount\"",
+	         L"\"disabledRuleCount\"",
+	         L"\"allowRuleCount\"",
+	         L"\"allowBypassRuleCount\"",
+	         L"\"applicationRuleCount\"",
+	         L"\"systemRuleCount\"",
+	         L"\"serviceRuleCount\"",
+	         L"\"noApplicationOrServiceRuleCount\"",
+	         L"\"localUserRuleCount\"",
+	         L"\"ruleLists\"",
+	         L"\"target\": \"application\"",
+	         L"\"rules\"",
+	         L"\"ruleId\": \"{i01}\"",
+	         L"\"name\": \"Private App\"",
+	         L"\"enabled\": true",
+	         L"\"action\": \"allow\"",
+	         L"\"targetsLocalUser\": false",
+	         L"\"contents\"",
+	         L"\"description\": \"The description is listed\"",
+	         L"\"localPorts\": \"8001\"",
+	         L"\"classification\": \"equivalent_to_public\"",
+	         L"\"onlyMatchesIgnoredLocalSubnetCount\": 1",
+	         L"\"ruleLists\"",
+	         L"\"matchedPublicRules\"",
+	         L"\"matchIgnoredLocalSubnet\": true",
+	         L"\"status\": \"completed\"",
+	         L"\"diagnostics\": []"}),
+	    "The verbose inbound store record is not in the documented order.");
+	const auto noName = outputs[3].find(L"\"ruleId\": \"{i16}\"");
+	Check(
+	    noName != std::wstring::npos &&
+	        outputs[3].find(L"\"name\": null", noName) < outputs[3].find(L"\"enabled\"", noName),
+	    "A rule with no name does not have a null name in the inbound JSON.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+}
+
+//
+// TestInboundOutputIsIndependentOfRuleOrder
+//
+// Checks that the console text and JSON are the same, byte for byte, whatever the order the store returns the
+// rules in: reversed, rotated, and shuffled with fixed seeds. Each order's outputs are written in full before the
+// next order is built.
+//
+static void
+TestInboundOutputIsIndependentOfRuleOrder(PCWSTR outputPath)
+{
+	InboundFixtureRules fixture;
+	AddInboundFixture(fixture);
+	FirewallPolicyObjects store;
+	store.store_type = FW_STORE_TYPE_LOCAL;
+	store.store_type_string = "Local";
+	store.load_result = S_OK;
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	const auto inputOrder = fixture.InputOrder();
+	std::array<std::wstring, 4> expected;
+	{
+		const auto rules = fixture.Normalize(inputOrder);
+		expected = WriteInboundOutputs(rules, store);
+	}
+
+	std::vector<std::vector<size_t>> orders;
+	orders.emplace_back(inputOrder.rbegin(), inputOrder.rend());
+	auto rotated = inputOrder;
+	std::rotate(rotated.begin(), rotated.begin() + 7, rotated.end());
+	orders.push_back(rotated);
+	for (const uint32_t seed : {1u, 2u, 3u, 5u, 8u, 13u})
+	{
+		auto shuffled = inputOrder;
+		std::shuffle(shuffled.begin(), shuffled.end(), std::mt19937(seed));
+		orders.push_back(shuffled);
+	}
+	PCSTR const names[]{"console summary", "verbose console", "JSON", "verbose JSON"};
+	for (const auto& order : orders)
+	{
+		std::array<std::wstring, 4> outputs;
+		{
+			const auto rules = fixture.Normalize(order);
+			outputs = WriteInboundOutputs(rules, store);
+		}
+		for (size_t index = 0; index < outputs.size(); ++index)
+		{
+			Check(
+			    outputs[index] == expected[index],
+			    std::format("The inbound {} depends on the order of the rules.", names[index]).c_str());
+		}
+	}
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+}
+
+//
+// TestInboundStoreRecords
+//
+// Checks the -analyze-inbound-rules result and store records: an absent store is not_present with a zero-count
+// analysis and no diagnostic and leaves the result completed; a store that could not be loaded is not analyzed;
+// an interruption is store_analysis_interrupted with operation analyze_inbound_rules; and -analyze-rules with
+// -analyze-inbound-rules writes two results.
+//
+static void
+TestInboundStoreRecords(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto readReport = [&]()
+	{
+		std::ifstream file(outputPath, std::ios::binary);
+		const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		return JsonObject::Parse(winrt::to_hstring(text));
+	};
+	const auto makeStore = [](FW_STORE_TYPE type, PCSTR name, HRESULT loadResult)
+	{
+		FirewallPolicyObjects store;
+		store.store_type = type;
+		store.store_type_string = name;
+		store.load_result = loadResult;
+		return store;
+	};
+	const auto local = makeStore(FW_STORE_TYPE_LOCAL, "Local", S_OK);
+	const auto gpo = makeStore(FW_STORE_TYPE_GPO, "Group Policy", S_OK);
+	const auto absentRsop =
+	    makeStore(FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	const std::vector<NormalizedFirewallRule> noRules;
+	const auto emptyAnalysis = AnalyzeInboundProfiles(noRules);
+	InboundFixtureRules fixture;
+	AddInboundFixture(fixture);
+	const auto rules = fixture.Normalize(fixture.InputOrder());
+	const auto analysis = AnalyzeInboundProfiles(rules);
+
+	// a store that is not present: zero counts, no diagnostic, and the result is completed
+	for (const bool verbose : {false, true})
+	{
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-inbound-rules", L"-verbose"}
+		            : std::vector<PCWSTR>{L"-analyze-inbound-rules"});
+		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
+		WriteInboundProfileAnalysisJson(local, analysis, L"analyze_inbound_rules");
+		WriteInboundProfileAnalysisJson(absentRsop, emptyAnalysis, L"analyze_inbound_rules");
+		FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+		const auto report = readReport();
+		const auto results = report.GetNamedArray(L"results");
+		Check(results.Size() == 1, "-analyze-inbound-rules did not write one result.");
+		const auto result = results.GetAt(0).GetObject();
+		const auto stores = result.GetNamedObject(L"data").GetNamedArray(L"stores");
+		Check(
+		    result.GetNamedString(L"command") == L"analyze_inbound_rules" &&
+		        result.GetNamedString(L"status") == L"completed" && result.GetNamedArray(L"diagnostics").Size() == 0 &&
+		        !result.GetNamedObject(L"data").HasKey(L"firewallProfiles") && stores.Size() == 2 &&
+		        report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed",
+		    "An -analyze-inbound-rules result with an absent store is not completed.");
+		const auto absent = stores.GetAt(1).GetObject();
+		const auto absentSection = absent.GetNamedObject(L"inboundRuleAnalysis");
+		Check(
+		    absent.GetNamedString(L"store") == L"group_policy_rsop" &&
+		        absent.GetNamedString(L"status") == L"not_present" &&
+		        absent.GetNamedArray(L"diagnostics").Size() == 0 &&
+		        absentSection.GetNamedString(L"status") == L"completed" &&
+		        absentSection.GetNamedNumber(L"totalRuleCount") == 0 &&
+		        absentSection.GetNamedNumber(L"excludedDeletedRuleCount") == 0 &&
+		        absentSection.GetNamedArray(L"groups").Size() == 4,
+		    "An absent store is not not_present with a zero-count inbound analysis.");
+		for (const auto& value : absentSection.GetNamedArray(L"groups"))
+		{
+			const auto group = value.GetObject();
+			for (const auto& entry : group)
+			{
+				Check(
+				    entry.Value().ValueType() != JsonValueType::Number || entry.Value().GetNumber() == 0,
+				    "An absent store's inbound group has a count that is not 0.");
+			}
+			Check(
+			    group.HasKey(L"ruleLists") == verbose && (!verbose || group.GetNamedArray(L"ruleLists").Size() == 0),
+			    "An absent store's verbose inbound groups do not have empty rule lists.");
+		}
+		Check(
+		    RenderInboundConsoleFromJson(absentSection, verbose) ==
+		        PrintInboundProfileAnalysis(emptyAnalysis, verbose ? AnalysisOutput::Verbose : AnalysisOutput::Summary),
+		    "The console and JSON disagree for an absent store.");
+		Check(
+		    stores.GetAt(0).GetObject().GetNamedString(L"status") == L"completed" &&
+		        stores.GetAt(0).GetObject().GetNamedObject(L"inboundRuleAnalysis").GetNamedNumber(L"totalRuleCount") ==
+		            15,
+		    "The local store's inbound record is not completed.");
+	}
+
+	// stores that could not be loaded are not analyzed
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules"});
+	WriteInboundProfileAnalysisJson(local, analysis, L"analyze_inbound_rules");
+	WriteInboundStoreUnavailableJson(
+	    makeStore(FW_STORE_TYPE_GPO, "Group Policy", E_ACCESSDENIED),
+	    L"analyze_inbound_rules");
+	WriteInboundStoreUnavailableJson(makeStore(FW_STORE_TYPE_MDM, "MDM", E_PENDING), L"analyze_inbound_rules");
+	const auto failedStore = FindJsonStoreObject(L"analyze_inbound_rules", FW_STORE_TYPE_GPO);
+	const auto pendingStore = FindJsonStoreObject(L"analyze_inbound_rules", FW_STORE_TYPE_MDM);
+	Check(
+	    failedStore.GetNamedString(L"status") == L"failed" && !failedStore.HasKey(L"inboundRuleAnalysis") &&
+	        failedStore.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
+	            L"firewall_store_collection_unavailable" &&
+	        pendingStore.GetNamedString(L"status") == L"not_collected" &&
+	        !pendingStore.HasKey(L"inboundRuleAnalysis") &&
+	        pendingStore.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
+	            L"firewall_store_collection_unavailable",
+	    "A store that could not be loaded is not failed or not_collected with no inbound analysis.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+	Check(
+	    readReport().GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+	    "A result with a store that could not be loaded is not partial.");
+
+	// an exception during the analysis of a store
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules"});
+	WriteInboundProfileAnalysisJson(local, analysis, L"analyze_inbound_rules");
+	WriteStoreInterruptedJson(
+	    local,
+	    L"analyze_inbound_rules",
+	    L"analyze_inbound_rules",
+	    E_OUTOFMEMORY,
+	    "bad allocation");
+	WriteStoreInterruptedJson(gpo, L"analyze_inbound_rules", L"analyze_inbound_rules", E_FAIL, nullptr);
+	for (const auto& [type, status, hasSection] :
+	     {std::tuple{FW_STORE_TYPE_LOCAL, L"partial", true}, std::tuple{FW_STORE_TYPE_GPO, L"failed", false}})
+	{
+		const auto interrupted = FindJsonStoreObject(L"analyze_inbound_rules", type);
+		const auto diagnostics = interrupted.GetNamedArray(L"diagnostics");
+		const auto diagnostic = diagnostics.GetAt(diagnostics.Size() - 1).GetObject();
+		Check(
+		    interrupted.GetNamedString(L"status") == status &&
+		        interrupted.HasKey(L"inboundRuleAnalysis") == hasSection &&
+		        diagnostic.GetNamedString(L"code") == L"store_analysis_interrupted" &&
+		        diagnostic.GetNamedString(L"operation") == L"analyze_inbound_rules",
+		    "An interrupted inbound analysis is not store_analysis_interrupted with operation analyze_inbound_rules.");
+	}
+	FinishProfileJsonReport(1, ReportRunOutcome::RanToEnd);
+	Check(
+	    readReport().GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+	    "A result with an interrupted store is not partial.");
+
+	// -analyze-rules with -analyze-inbound-rules: a separate result for each
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-analyze-inbound-rules"});
+	WriteFirewallRuleStatusJson(local, 0, {}, L"analyze_rules", RuleStatusAnalysis::Performed);
+	WriteInboundProfileAnalysisJson(local, analysis, L"analyze_inbound_rules");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+	const auto combined = readReport().GetNamedArray(L"results");
+	Check(
+	    combined.Size() == 2 && combined.GetAt(0).GetObject().GetNamedString(L"command") == L"analyze_rules" &&
+	        combined.GetAt(1).GetObject().GetNamedString(L"command") == L"analyze_inbound_rules",
+	    "-analyze-rules with -analyze-inbound-rules does not write two results.");
+	const auto analyzeRulesStore =
+	    combined.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
+	const auto inboundStore =
+	    combined.GetAt(1).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
+	Check(
+	    !analyzeRulesStore.HasKey(L"inboundRuleAnalysis") && inboundStore.HasKey(L"inboundRuleAnalysis") &&
+	        !inboundStore.HasKey(L"ruleDetails") &&
+	        combined.GetAt(0).GetObject().GetNamedObject(L"data").HasKey(L"firewallProfiles") &&
+	        !combined.GetAt(1).GetObject().GetNamedObject(L"data").HasKey(L"firewallProfiles"),
+	    "The inbound analysis is not only in the analyze_inbound_rules result.");
+}
+
+//
+// TestInboundRuleTextIsEscapedOnlyOnTheConsole
+//
+// Checks SDL-1 for -analyze-inbound-rules -verbose: rule text with CR, LF, and other control characters prints
+// escaped on the console, adding no console lines, while the JSON written from the same analysis holds the
+// original text.
+//
+static void
+TestInboundRuleTextIsEscapedOnlyOnTheConsole(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::wstring hostile = L"\r\nForged: line\n\x1b[2J\u2028\x85\tend";
+	const std::wstring escaped = L"\\r\\nForged: line\\n\\u001B[2J\\u2028\\u0085\\tend";
+	// the console prints rule names normalized to lowercase, then escaped
+	const std::wstring escapedLowercaseName = L"\\r\\nforged: line\\n\\u001B[2j\\u2028\\u0085\\tend";
+	InboundFixtureRules fixture;
+	auto& candidate = fixture.Add(
+	    (L"{e1}" + hostile).c_str(),
+	    (L"Evil" + hostile).c_str(),
+	    FW_PROFILE_TYPE_DOMAIN,
+	    InboundFixtureTarget::Application,
+	    8100);
+	candidate.wszDescription = fixture.Text((L"Description" + hostile).c_str());
+	candidate.wszLocalApplication = fixture.Text((L"C:\\evil\\app.exe" + hostile).c_str());
+	auto& publicRule = fixture.Add(
+	    (L"{e2}" + hostile).c_str(),
+	    (L"Evil Public" + hostile).c_str(),
+	    FW_PROFILE_TYPE_PUBLIC,
+	    InboundFixtureTarget::Application,
+	    8100);
+	publicRule.wszLocalApplication = fixture.fwRules[0].wszLocalApplication;
+	const auto rules = fixture.Normalize(fixture.InputOrder());
+	FirewallPolicyObjects store;
+	store.store_type = FW_STORE_TYPE_LOCAL;
+	store.store_type_string = "Local";
+	store.load_result = S_OK;
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	const auto outputs = WriteInboundOutputs(rules, store);
+	const auto& console = outputs[1];
+	Check(
+	    std::ranges::none_of(
+	        console,
+	        [](wchar_t ch)
+	        {
+		        return ch != L'\n' && (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F) || ch == 0x2028 || ch == 0x2029);
+	        }),
+	    "A control character in rule text reaches the inbound console.");
+	Check(
+	    console.find(L"Rule Name: evil public" + escapedLowercaseName + L", RuleId: {e2}" + escaped + L", Enabled\n") !=
+	        std::wstring::npos,
+	    "The matched Public rule's name and rule ID are not escaped on one console line.");
+	Check(
+	    console.find(L"           Description: Description" + escaped + L'\n') != std::wstring::npos &&
+	        console.find(L"           Application: C:\\evil\\app.exe" + escaped + L'\n') != std::wstring::npos,
+	    "The description and application are not escaped on the inbound console.");
+
+	const auto groups = JsonObject::Parse(outputs[3]).GetNamedObject(L"inboundRuleAnalysis").GetNamedArray(L"groups");
+	const auto equivalent = groups.GetAt(3).GetObject();
+	Check(
+	    equivalent.GetNamedString(L"classification") == L"equivalent_to_public" &&
+	        equivalent.GetNamedNumber(L"ruleCount") == 1,
+	    "The hostile Domain rule is not equivalent to the hostile Public rule.");
+	const auto rule = [&]()
+	{
+		for (const auto& list : equivalent.GetNamedArray(L"ruleLists"))
+		{
+			const auto listed = list.GetObject().GetNamedArray(L"rules");
+			if (listed.Size() > 0)
+			{
+				return listed.GetAt(0).GetObject();
+			}
+		}
+		throw std::runtime_error("The Equivalent to Public JSON lists no rule.");
+	}();
+	const auto contents = rule.GetNamedObject(L"contents");
+	const auto match = rule.GetNamedArray(L"matchedPublicRules").GetAt(0).GetObject();
+	Check(
+	    rule.GetNamedString(L"ruleId") == L"{e1}" + hostile && rule.GetNamedString(L"name") == L"Evil" + hostile &&
+	        contents.GetNamedString(L"description") == L"Description" + hostile &&
+	        contents.GetNamedString(L"application") == L"C:\\evil\\app.exe" + hostile &&
+	        match.GetNamedString(L"ruleId") == L"{e2}" + hostile &&
+	        match.GetNamedString(L"name") == L"Evil Public" + hostile,
+	    "The inbound JSON does not hold the original rule text.");
+	Check(
+	    outputs[3].find(escaped) == std::wstring::npos,
+	    "The inbound JSON holds the console escape instead of the JSON escape.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+}
+
+//
+// IsProfileJsonReportClosed
+//
+// Returns:
+//   true when no output file is open and no report objects are held.
+//
+static bool
+IsProfileJsonReportClosed() noexcept
+{
+	return !ProfileJsonReportEnabled() && !g_jsonReport && !g_jsonResults;
+}
+
+//
+// TestFailedInitializeLeavesNoReportOpen
+//
+// Checks that InitializeProfileJsonReport, when it cannot open the output or fails after opening it, throws and
+// leaves no report open, and that a later report on a valid path is written.
+//
+static void
+TestFailedInitializeLeavesNoReportOpen(PCWSTR outputPath)
+{
+	const auto initializeThrows = [](PCWSTR path)
+	{
+		try
+		{
+			InitializeProfileJsonReport(path, {L"-analyze-rules"});
+		}
+		catch (const wil::ResultException&)
+		{
+			return true;
+		}
+		return false;
+	};
+
+	// the output file is a file, not a folder, so a path under it can never be opened
+	Check(
+	    initializeThrows((std::wstring{outputPath} + L"\\report.json").c_str()),
+	    "An output path that cannot be opened did not throw.");
+	Check(IsProfileJsonReportClosed(), "An output path that cannot be opened left a report open.");
+
+	g_failCreateGuid = true;
+	const auto failedGuid = initializeThrows(outputPath);
+	g_failCreateGuid = false;
+	Check(failedGuid, "A failure after the output was opened did not throw.");
+	Check(IsProfileJsonReportClosed(), "A failure after the output was opened left a report open.");
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+	Check(IsProfileJsonReportClosed(), "A finished report was left open.");
+	std::ifstream file(outputPath, std::ios::binary);
+	const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	Check(
+	    winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(text)).GetNamedString(L"tool") == L"FwDiagnose",
+	    "The report after a failed initialization was not written.");
+}
+
+//
+// TestFailedFinishClosesReport
+//
+// Checks that FinishProfileJsonReport, when the output cannot be flushed (the NUL device does not support it),
+// throws and still closes the report.
+//
+static void
+TestFailedFinishClosesReport()
+{
+	InitializeProfileJsonReport(L"NUL", {L"-analyze-rules"});
+	bool threw = false;
+	try
+	{
+		FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+	}
+	catch (const wil::ResultException&)
+	{
+		threw = true;
+	}
+	Check(threw, "A report that could not be flushed did not throw.");
+	Check(IsProfileJsonReportClosed(), "A report that could not be written was left open.");
 }
 
 int
@@ -53,6 +1100,13 @@ try
 		    {
 			    DeleteFileW(temporaryPath);
 		    }
+	    });
+	// a failed check leaves the report open; close it before the temp file is deleted, and release its JSON
+	// objects before CoUninitialize unloads their DLL, so static destruction does not call into freed code
+	const auto closeReport = wil::scope_exit(
+	    []() noexcept
+	    {
+		    CloseProfileJsonReport();
 	    });
 	PCWSTR const outputPath = argc == 2 ? argv[1] : temporaryPath;
 
@@ -1128,7 +2182,10 @@ try
 	          record(L"{d2}", L"alpha copy", DeletionOutcome::Kept),
 	          record(L"{d3}", std::nullopt, DeletionOutcome::Failed, accessDenied)},
 	     .keptRuleIndex = 1,
-	     .keepChoice = DuplicateKeepRecord{.choices = {L"alpha", L"alpha copy"}, .answer = 2}});
+	     .keepChoice = DuplicateKeepRecord{
+	         .choices = {L"alpha", L"alpha copy"},
+	         .choiceRuleIds = {L"{d1}", L"{d2}"},
+	         .answer = 2}});
 	auto endedKeepChoice = CleanupAction{
 	    .reason = CleanupReason::Duplicate,
 	    .decision = CleanupDecision::Yes,
@@ -1136,7 +2193,10 @@ try
 	    .rules =
 	        {record(L"{d4}", L"beta", DeletionOutcome::NotAttempted),
 	         record(L"{d5}", L"gamma", DeletionOutcome::NotAttempted)},
-	    .keepChoice = DuplicateKeepRecord{.choices = {L"beta", L"gamma"}}};
+	    .keepChoice = DuplicateKeepRecord{
+	        .choices = {L"beta", L"gamma"},
+	        .choiceRuleIds = {std::nullopt, L"{d5}"},
+	        .answer = std::nullopt}};
 	for (auto& ruleRecord : endedKeepChoice.rules)
 	{
 		ruleRecord.application = L"";
@@ -1289,7 +2349,7 @@ try
 	         L"keptRule",
 	         L"outcome",
 	         L"rules"}) &&
-	        keysInOrder(PrettifyJson(keepChoice), {L"choices", L"result", L"answer"}) &&
+	        keysInOrder(PrettifyJson(keepChoice), {L"choices", L"choiceRuleIds", L"result", L"answer"}) &&
 	        keysInOrder(PrettifyJson(keptRule), {L"ruleId", L"name"}) &&
 	        keysInOrder(PrettifyJson(partialRules.GetAt(2).GetObject()), {L"ruleId", L"name", L"outcome", L"error"}),
 	    "Duplicate action fields out of order.");
@@ -1301,6 +2361,18 @@ try
 	        endedChoice.GetNamedArray(L"choices").Size() == 2 && isNull(ended, L"keptRule") &&
 	        isNull(ended, L"application") && ended.GetNamedString(L"outcome") == L"not_attempted",
 	    "A keep choice ended by the input must have a null answer and no kept rule.");
+
+	// choiceRuleIds is parallel to choices: the same length and order, with null where a rule ID is missing
+	const auto chosenIds = keepChoice.GetNamedArray(L"choiceRuleIds");
+	const auto endedIds = endedChoice.GetNamedArray(L"choiceRuleIds");
+	Check(
+	    chosenIds.Size() == choices.Size() && chosenIds.GetAt(0).GetString() == L"{d1}" &&
+	        chosenIds.GetAt(1).GetString() == L"{d2}",
+	    "The keep choice rule IDs are not in the order of the choices.");
+	Check(
+	    endedIds.Size() == endedChoice.GetNamedArray(L"choices").Size() &&
+	        endedIds.GetAt(0).ValueType() == JsonValueType::Null && endedIds.GetAt(1).GetString() == L"{d5}",
+	    "A keep choice whose rule ID is missing must have a null rule ID in its place.");
 
 	const auto declined = actions.GetAt(4).GetObject();
 	Check(
@@ -2019,13 +3091,25 @@ try
 	}
 	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
 
+	TestInboundConsoleAndJsonAgree(outputPath);
+	TestInboundOutputIsIndependentOfRuleOrder(outputPath);
+	TestInboundStoreRecords(outputPath);
+	TestInboundRuleTextIsEscapedOnlyOnTheConsole(outputPath);
+	TestFailedInitializeLeavesNoReportOpen(outputPath);
+	TestFailedFinishClosesReport();
+
 	std::printf(
 	    "Profile, rule-status, application-analysis, package-analysis, SID-owner-analysis, filter-ranking, "
-	    "duplicate-analysis, -clean-rules, package-identity, and result-status JSON tests passed.\n");
+	    "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, and result-status JSON tests passed.\n");
 	return 0;
 }
 catch (const std::exception& ex)
 {
 	std::fprintf(stderr, "%s\n", ex.what());
+	return 1;
+}
+catch (const winrt::hresult_error& ex)
+{
+	std::fprintf(stderr, "WinRT error 0x%08lx: %ls\n", static_cast<unsigned long>(ex.code()), ex.message().c_str());
 	return 1;
 }

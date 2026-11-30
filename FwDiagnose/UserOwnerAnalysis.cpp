@@ -115,7 +115,7 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 		{
 			text += std::format(
 			    L"     Unresolved SID:  '{}'  ({})  {}\n",
-			    FirewallRuleTextToString(finding.localUserOwnerSid),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.localUserOwnerSid)),
 			    Widen(finding.failureText),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
 		}
@@ -129,10 +129,10 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 			const bool hasDomain = finding.domain && finding.domain[0] != L'\0';
 			text += std::format(
 			    L"     SID:  '{}' ({}{}{})  {}\n",
-			    FirewallRuleTextToString(finding.localUserOwnerSid),
-			    hasDomain ? finding.domain : L"",
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.localUserOwnerSid)),
+			    hasDomain ? GetEscapedConsoleText(finding.domain) : std::wstring{},
 			    hasDomain ? L"\\" : L"",
-			    FirewallRuleTextToString(finding.user),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.user)),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
 		}
 	}
@@ -190,10 +190,10 @@ DeleteUnresolvedUserAccountRules(
 			rule_to_delete = wil::str_printf<std::wstring>(
 			    L"\n"
 			    L"  - Unresolved SID '%ls'  (%hs)  [%ls:  %ls]\n",
-			    rule.fw_rule->wszLocalUserOwner,
+			    GetEscapedConsoleText(rule.fw_rule->wszLocalUserOwner).c_str(),
 			    rule.resolve_name_failure_string.c_str(),
 			    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			    rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str());
+			    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
 		}
 
 		if (rule.successfully_resolved_user_name_with_local_profile.has_value())
@@ -205,11 +205,11 @@ DeleteUnresolvedUserAccountRules(
 				    L"\n"
 				    L"  - Valid SID but no local profile '%ls' (%ls\\%ls)\n"
 				    L"      [%ls:  %ls]\n",
-				    rule.fw_rule->wszLocalUserOwner,
-				    rule.local_user_domain_name.c_str(),
-				    rule.local_user_owner_name.c_str(),
+				    GetEscapedConsoleText(rule.fw_rule->wszLocalUserOwner).c_str(),
+				    GetEscapedConsoleText(rule.local_user_domain_name).c_str(),
+				    GetEscapedConsoleText(rule.local_user_owner_name).c_str(),
 				    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-				    rule.rule_name.value.empty() ? rule.fw_rule->wszRuleId : rule.rule_name.value.c_str());
+				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
 			}
 		}
 

@@ -101,6 +101,7 @@
   <ItemGroup>
     <ClCompile Include="ProfileJsonReportTests.cpp" />
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
+    <ClCompile Include="..\InboundProfileAnalysis.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ProfileJsonReport.h" />
@@ -110,6 +111,7 @@
     <ClInclude Include="..\UserOwnerAnalysis.h" />
     <ClInclude Include="..\FilterRanking.h" />
     <ClInclude Include="..\DuplicateAnalysis.h" />
+    <ClInclude Include="..\InboundProfileAnalysis.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

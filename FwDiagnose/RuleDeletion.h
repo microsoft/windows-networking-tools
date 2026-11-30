@@ -78,6 +78,8 @@ struct RuleDeletionRecord
 struct DuplicateKeepRecord
 {
 	std::vector<std::wstring> choices;
+	// parallel to choices: the rule ID of the rule each choice keeps; nullopt where the rule ID is null
+	std::vector<std::optional<std::wstring>> choiceRuleIds;
 	// the number entered, starting at 1; nullopt when the input ended, so every rule was kept
 	std::optional<size_t> answer;
 };

@@ -113,7 +113,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 		{
 			text += std::format(
 			    L"     WARNING: Application-exe:  '{}'  {}\n",
-			    FirewallRuleTextToString(finding.application),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
 		}
 	}
@@ -127,7 +127,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 		{
 			text += std::format(
 			    L"     Application-exe:  '{}'  ({}) {}\n",
-			    FirewallRuleTextToString(finding.application),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
 			    Widen(finding.failureText),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
 		}
@@ -140,7 +140,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 		{
 			text += std::format(
 			    L"     Application-exe:  '{}'{}  ({}) {}\n",
-			    FirewallRuleTextToString(finding.application),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
 			    finding.reason == ApplicationFindingReason::PerUserEnvironmentVariable ? PerUserVariableNote : L"",
 			    Widen(finding.failureText),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
@@ -218,10 +218,10 @@ DeleteMissingAppRules(
 		std::printf(
 		    "\n"
 		    "     Application-exe:  '%ls'%ls  [%ls:  %ls]\n",
-		    rule.fw_rule->wszLocalApplication,
+		    GetEscapedConsoleText(FirewallRuleTextToString(rule.fw_rule->wszLocalApplication)).c_str(),
 		    rule.local_application_uses_per_user_variable ? PerUserVariableNote : L"",
 		    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-		    rule.rule_name.value.empty() ? rule.rule_id.c_str() : rule.rule_name.value.c_str());
+		    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
 
 		if (delete_all_with_no_more_prompts)
 		{

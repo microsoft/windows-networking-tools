@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "WfpCounters.h"
+#include "NormalizedFirewallRule.h"
 
 #include "ctEtwReader.hpp"
 #include "ctEtwRecord.hpp"
@@ -301,7 +302,7 @@ SortCalloutsByFilterCounts()
 }
 
 void
-WriteWfpCallouts() noexcept
+WriteWfpCallouts()
 {
 	std::printf(
 	    "\n"
@@ -324,9 +325,9 @@ WriteWfpCallouts() noexcept
 		{
 			std::printf(
 			    "       %ls [callout id: %u] [%ls]\n",
-			    callout.name.empty() ? L"(no name)" : callout.name.c_str(),
+			    callout.name.empty() ? L"(no name)" : GetEscapedConsoleText(callout.name).c_str(),
 			    callout.callout_id,
-			    callout.driver_name.empty() ? L"(hidden)" : callout.driver_name.c_str());
+			    callout.driver_name.empty() ? L"(hidden)" : GetEscapedConsoleText(callout.driver_name).c_str());
 		}
 	}
 
@@ -341,7 +342,7 @@ WriteWfpCallouts() noexcept
 				std::printf("\n    %hs\n", callout.layer.c_str());
 			}
 
-			std::printf("      %ls\n", PrintCallout(callout).c_str());
+			std::printf("      %ls\n", GetEscapedConsoleText(PrintCallout(callout)).c_str());
 		}
 	}
 }
@@ -1054,13 +1055,26 @@ RestoreDeletedFilters() noexcept
 					for (UINT32 i = 0; i < num_sessions; ++i)
 					{
 						const auto& session = sessions[i];
-						std::printf(
-						    "   - Trying to restore the filters with this session %u: %hs mode, userName=%ls, "
-						    "displayName=%ls\n",
-						    i,
-						    !!session->kernelMode ? "kernel" : "user",
-						    session->username ? session->username : L"(no userName)",
-						    session->displayData.name ? session->displayData.name : L"(no displayName)");
+						// escaping allocates; a failure must not stop the restore, so print placeholders instead
+						try
+						{
+							std::printf(
+							    "   - Trying to restore the filters with this session %u: %hs mode, userName=%ls, "
+							    "displayName=%ls\n",
+							    i,
+							    !!session->kernelMode ? "kernel" : "user",
+							    session->username ? GetEscapedConsoleText(session->username).c_str() : L"(no userName)",
+							    session->displayData.name ? GetEscapedConsoleText(session->displayData.name).c_str()
+							                              : L"(no displayName)");
+						}
+						catch (...)
+						{
+							std::printf(
+							    "   - Trying to restore the filters with this session %u: %hs mode, "
+							    "userName=(not printed), displayName=(not printed)\n",
+							    i,
+							    !!session->kernelMode ? "kernel" : "user");
+						}
 
 						HANDLE engineHandleForSession{};
 						const auto delete_engine_handle = wil::scope_exit(
@@ -1205,10 +1219,10 @@ try
 	std::printf("The following 3rd party drivers were found - associated with the listed callouts\n");
 	for (const auto& callout_entry : callout_drivers)
 	{
-		std::printf("  * %ls\n", callout_entry.driver_name.value.c_str());
+		std::printf("  * %ls\n", GetEscapedConsoleText(callout_entry.driver_name.value).c_str());
 		for (const auto& callout_name : callout_entry.callout_names)
 		{
-			std::printf("      - %ls\n", callout_name.value.c_str());
+			std::printf("      - %ls\n", GetEscapedConsoleText(callout_name.value).c_str());
 		}
 	}
 	std::printf("\n");
@@ -1233,7 +1247,7 @@ try
 		{
 			const auto deletionPrompt = wil::str_printf<std::wstring>(
 			    L"Temporarily delete all filters referencing the callout driver '%ls'",
-			    callout_entry.driver_name.value.c_str());
+			    GetEscapedConsoleText(callout_entry.driver_name.value).c_str());
 			constexpr bool onlyAllowYesOrNo = true;
 			if (PromptForDeletion(deletionPrompt.c_str(), onlyAllowYesOrNo) == PromptResponse::No)
 			{
@@ -1263,8 +1277,8 @@ try
 			    "    * Temporarily deleting the filters for WFP callout %ls - registered with driver %ls\n"
 			    "       Callout id %u\n"
 			    "       Filter count for this callout id for this driver: %llu\n",
-			    callout.name.c_str(),
-			    callout.driver_name.c_str(),
+			    GetEscapedConsoleText(callout.name).c_str(),
+			    GetEscapedConsoleText(callout.driver_name).c_str(),
 			    callout.callout_id,
 			    callout.referenced_by_filter_count_enabled + callout.referenced_by_filter_count_disabled);
 
@@ -1275,7 +1289,7 @@ try
 					std::printf(
 					    "         Temporarily deleting filter id %llu : [filter name: %ls] [layer: %hs]\n",
 					    current_fwpm_filter.filterId,
-					    current_fwpm_filter.name.value.c_str(),
+					    GetEscapedConsoleText(current_fwpm_filter.name.value).c_str(),
 					    FwpmLayerToString(current_fwpm_filter.layerKey).c_str());
 
 					// held until this filter is recorded, so the console control handler can restore it

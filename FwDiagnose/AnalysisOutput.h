@@ -17,7 +17,8 @@ enum class AnalysisOutput : uint8_t
 	Verbose
 };
 
-// "[Rule Name:  name]", or "[(no Rule Name) RuleId:  id]" when the rule has no name
+// "[Rule Name:  name]", or "[(no Rule Name) RuleId:  id]" when the rule has no name; control characters in the
+// name or ID print escaped (GetEscapedConsoleText)
 inline std::wstring
 RuleConsoleLabel(PCWSTR displayName, PCWSTR ruleId)
 {
@@ -25,5 +26,5 @@ RuleConsoleLabel(PCWSTR displayName, PCWSTR ruleId)
 	return std::format(
 	    L"[{}:  {}]",
 	    hasName ? L"Rule Name" : L"(no Rule Name) RuleId",
-	    hasName ? std::wstring{displayName} : FirewallRuleTextToString(ruleId));
+	    GetEscapedConsoleText(hasName ? std::wstring{displayName} : FirewallRuleTextToString(ruleId)));
 }

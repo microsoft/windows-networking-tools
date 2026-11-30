@@ -15,6 +15,7 @@
 
 #include "AppContainers.h"
 #include "NormalizedString.h"
+#include "NormalizedFirewallRule.h"
 
 static std::vector<AppContainerPackage> g_app_packages;
 static HRESULT g_app_packages_load_result{E_PENDING};
@@ -89,7 +90,7 @@ PrintAllAppPackages()
 	for (auto& package : g_app_packages)
 	{
 		std::wprintf(L"\n");
-		std::wprintf(L"Package: %ws\n", package.name.value.c_str());
+		std::wprintf(L"Package: %ws\n", GetEscapedConsoleText(package.name.value).c_str());
 		std::wprintf(
 		    L"  Version: %hu.%hu.%hu.%hu\n",
 		    package.version.major,
@@ -97,12 +98,12 @@ PrintAllAppPackages()
 		    package.version.build,
 		    package.version.revision);
 		std::wprintf(L"  Architecture: %ws\n", package.architecture.c_str());
-		std::wprintf(L"  ResourceId: %ws\n", package.resource_id.value.c_str());
-		std::wprintf(L"  Publisher: %ws\n", package.publisher.value.c_str());
-		std::wprintf(L"  PublisherId: %ws\n", package.publisher_id.value.c_str());
-		std::wprintf(L"  FullName: %ws\n", package.full_name.value.c_str());
+		std::wprintf(L"  ResourceId: %ws\n", GetEscapedConsoleText(package.resource_id.value).c_str());
+		std::wprintf(L"  Publisher: %ws\n", GetEscapedConsoleText(package.publisher.value).c_str());
+		std::wprintf(L"  PublisherId: %ws\n", GetEscapedConsoleText(package.publisher_id.value).c_str());
+		std::wprintf(L"  FullName: %ws\n", GetEscapedConsoleText(package.full_name.value).c_str());
 		std::wprintf(L"   - FullName SID: %ws\n", package.full_name_sid.c_str());
-		std::wprintf(L"  FamilyName: %ws\n", package.family_name.value.c_str());
+		std::wprintf(L"  FamilyName: %ws\n", GetEscapedConsoleText(package.family_name.value).c_str());
 		std::wprintf(L"   - FamilyName SID: %ws\n", package.family_name_sid.c_str());
 	}
 }

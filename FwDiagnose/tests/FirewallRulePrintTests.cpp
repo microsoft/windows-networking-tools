@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <deque>
 #include <format>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -29,6 +31,7 @@
 #include "..\UserOwnerAnalysis.h"
 #include "..\FilterRanking.h"
 #include "..\DuplicateAnalysis.h"
+#include "..\InboundProfileAnalysis.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -2073,6 +2076,60 @@ TestDuplicateDeletionWording()
 	    "duplicates: the prompt asks about all duplicates of the rule");
 }
 
+wchar_t g_line_feed_name[] = L"Line\nBreak";
+wchar_t g_backslash_n_name[] = L"Line\\nBreak";
+wchar_t g_line_feed_id[] = L"{lf}";
+wchar_t g_backslash_n_id[] = L"{bs}";
+
+//
+// TestDuplicateKeepPromptShowsRuleIds
+//
+// Checks that the keep-name prompt prints each choice with its rule ID, so two names that escape to the same
+// console text (a real line feed and a literal backslash-n) can be told apart, and that the record keeps the
+// unescaped names with their rule IDs.
+//
+void
+TestDuplicateKeepPromptShowsRuleIds()
+{
+	std::vector<FW_RULE> fw_rules;
+	for (const auto& [name, rule_id] :
+	     {std::pair{g_backslash_n_name, g_backslash_n_id}, std::pair{g_line_feed_name, g_line_feed_id}})
+	{
+		auto fw_rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fw_rule.wszName = name;
+		fw_rule.wszRuleId = rule_id;
+		fw_rules.push_back(fw_rule);
+	}
+	auto rules = NormalizeRules(fw_rules);
+	const auto analysis = AnalyzeDuplicateRules(rules);
+	std::wistringstream input(L"y\n1\n");
+	std::string text;
+	StoreCleanup cleanup;
+	{
+		CaptureStdout capture;
+		DeleteDuplicateRules(
+		    analysis,
+		    input,
+		    [](PCWSTR) -> DWORD
+		    {
+			    return ERROR_SUCCESS;
+		    },
+		    cleanup);
+		text = capture.Finish();
+	}
+
+	// the choices are sorted, and a line feed sorts before a backslash
+	Check(
+	    text.find("       1. line\\nbreak [rule id: {lf}]\n") != std::string::npos &&
+	        text.find("       2. line\\nbreak [rule id: {bs}]\n") != std::string::npos,
+	    "keep choice: names that print the same are told apart by their rule IDs");
+	Check(
+	    cleanup.actions.size() == 1 && cleanup.actions[0].keepChoice &&
+	        cleanup.actions[0].keepChoice->choices == std::vector<std::wstring>{L"line\nbreak", L"line\\nbreak"} &&
+	        cleanup.actions[0].keepChoice->choiceRuleIds == std::vector<std::optional<std::wstring>>{L"{lf}", L"{bs}"},
+	    "keep choice: the record keeps the unescaped names and the rule ID of each");
+}
+
 //
 // TestSingleRuleDeletionWording
 //
@@ -2496,6 +2553,10 @@ TestCleanupActionsForDuplicates()
 		    keepChoice.choices == std::vector<std::wstring>{L"another", L"beta-long-name"} && keepChoice.answer == 2u &&
 		        chosen.actions[1].keptRuleIndex == 1,
 		    "duplicates: the keep choice records the names offered and the number entered");
+		Check(
+		    keepChoice.choiceRuleIds ==
+		        std::vector<std::optional<std::wstring>>{g_duplicate_rule_ids[2], g_duplicate_rule_ids[3]},
+		    "duplicates: the keep choice records the rule ID each choice keeps, in the order of the choices");
 	}
 	else
 	{
@@ -3124,6 +3185,1243 @@ TestPackageAnalysisWithSidFailures()
 	                                                                 L"     'Bad.Full_1.0.0.0_x64__x'  (0x80070057)\n",
 	    "verbose output lists family-name failures before full-name failures");
 }
+
+// what a synthetic inbound rule targets
+enum class InboundTestTarget : uint8_t
+{
+	Application,
+	System,
+	Service,
+	None
+};
+
+FW_PORT_RANGE g_inbound_other_port[]{{7999, 7999}};
+FW_PORT_RANGE g_inbound_remote_port[]{{443, 443}};
+wchar_t g_inbound_application[] = L"C:\\FwDiagnoseTest-inbound\\app.exe";
+wchar_t g_inbound_other_application[] = L"C:\\FwDiagnoseTest-inbound\\other.exe";
+wchar_t g_inbound_description[] = L"a description the comparison ignores";
+
+// owns the text and port ranges synthetic inbound rules point to; add every rule before normalizing
+struct InboundTestRules
+{
+	std::deque<std::wstring> text;
+	std::deque<FW_PORT_RANGE> ports;
+	std::vector<FW_RULE> fw_rules;
+
+	PWSTR
+	Text(PCWSTR value)
+	{
+		return text.emplace_back(value).data();
+	}
+
+	//
+	// Add
+	//
+	// Adds an enabled inbound TCP Allow rule for one local port.
+	//
+	// Parameters:
+	//   rule_id    [in] - the rule ID
+	//   name       [in] - the rule name, or nullptr
+	//   profiles   [in] - the rule's FW_PROFILE_TYPE flags
+	//   target     [in] - what the rule targets
+	//   local_port [in] - the rule's only local port
+	//
+	// Returns:
+	//   The rule, valid until the next Add.
+	//
+	FW_RULE&
+	Add(PCWSTR rule_id, PCWSTR name, DWORD profiles, InboundTestTarget target, WORD local_port)
+	{
+		FW_RULE rule{};
+		rule.wSchemaVersion = FW_BINARY_VERSION_33;
+		rule.wszRuleId = Text(rule_id);
+		rule.wszName = name ? Text(name) : nullptr;
+		rule.Direction = FW_DIR_IN;
+		rule.Action = FW_RULE_ACTION_ALLOW;
+		rule.wIpProtocol = IPPROTO_TCP;
+		rule.dwProfiles = profiles;
+		rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+		rule.LocalPorts.Ports = {1, &ports.emplace_back(FW_PORT_RANGE{local_port, local_port})};
+		switch (target)
+		{
+		case InboundTestTarget::Application:
+			rule.wszLocalApplication = g_inbound_application;
+			break;
+		case InboundTestTarget::System:
+			rule.wszLocalApplication = Text(L"System");
+			break;
+		case InboundTestTarget::Service:
+			rule.wszLocalService = Text(L"FwDiagnoseTestService");
+			break;
+		case InboundTestTarget::None:
+			break;
+		}
+		fw_rules.push_back(rule);
+		return fw_rules.back();
+	}
+
+	std::vector<NormalizedFirewallRule>
+	Normalize() const
+	{
+		return NormalizeRules(fw_rules);
+	}
+};
+
+//
+// DescribeInboundRule
+//
+// Parameters:
+//   analysis [in] - the result of AnalyzeInboundProfiles
+//   rule_id  [in] - the rule to describe
+//
+// Returns:
+//   The JSON classification of the group listing the rule, then ";<rule ID>" for each matched Public rule
+//   in order, with "~" after a match that ignored Local Subnet; "(not analyzed)" when no group lists it.
+//
+std::wstring
+DescribeInboundRule(const InboundProfileAnalysis& analysis, std::wstring_view rule_id)
+{
+	for (const auto& group : analysis.groups)
+	{
+		for (const auto& entry : group.rules)
+		{
+			if (entry.rule->rule_id != rule_id)
+			{
+				continue;
+			}
+			std::wstring text = InboundClassificationJsonName(group.classification);
+			for (const auto& match : entry.matchedPublicRules)
+			{
+				text += L';' + match.publicRule->rule_id + (match.matchIgnoredLocalSubnet ? L"~" : L"");
+			}
+			return text;
+		}
+	}
+	return L"(not analyzed)";
+}
+
+//
+// InboundGroupRuleIds
+//
+// Returns:
+//   The rule IDs of a group in order, each followed by ';'.
+//
+std::wstring
+InboundGroupRuleIds(const InboundProfileAnalysis& analysis, InboundProfileClassification classification)
+{
+	std::wstring ids;
+	for (const auto& entry : analysis.Group(classification).rules)
+	{
+		ids += entry.rule->rule_id + L';';
+	}
+	return ids;
+}
+
+//
+// AppearsInOrder
+//
+// Returns:
+//   true when every piece is in text, each after the end of the one before.
+//
+bool
+AppearsInOrder(const std::wstring& text, std::initializer_list<std::wstring> pieces)
+{
+	size_t next = 0;
+	for (const auto& piece : pieces)
+	{
+		const auto position = text.find(piece, next);
+		if (position == std::wstring::npos)
+		{
+			return false;
+		}
+		next = position + piece.size();
+	}
+	return true;
+}
+
+//
+// ClassifyInboundPair
+//
+// Analyzes a candidate rule and one Public rule that start with the same content.
+//
+// Parameters:
+//   candidate_profiles [in] - the candidate's profiles
+//   change_candidate   [in] - changes the candidate before it is analyzed
+//   change_public      [in] - changes the Public rule before it is analyzed
+//
+// Returns:
+//   DescribeInboundRule for the candidate, whose ID is {c}; the Public rule's ID is {p}.
+//
+std::wstring
+ClassifyInboundPair(DWORD candidate_profiles, void (*change_candidate)(FW_RULE&), void (*change_public)(FW_RULE&))
+{
+	InboundTestRules rules;
+	change_candidate(rules.Add(L"{c}", L"Candidate", candidate_profiles, InboundTestTarget::None, 7000));
+	change_public(rules.Add(L"{p}", L"Public", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000));
+	const auto normalized = rules.Normalize();
+	return DescribeInboundRule(AnalyzeInboundProfiles(normalized), L"{c}");
+}
+
+void
+Unchanged(FW_RULE&)
+{
+}
+
+//
+// TestInboundClassification
+//
+// Checks which rules the inbound analysis counts, the profile group of each profile combination
+// (Public takes precedence, and Domain|Private is a Domain rule), the target precedence, and the JSON names.
+//
+void
+TestInboundClassification()
+{
+	InboundTestRules rules;
+	rules.Add(L"{allow}", L"allow", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1);
+	rules.Add(L"{bypass}", L"bypass", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1).Action =
+	    FW_RULE_ACTION_ALLOW_BYPASS;
+	rules.Add(L"{block}", L"block", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1).Action = FW_RULE_ACTION_BLOCK;
+	rules.Add(L"{out}", L"out", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1).Direction = FW_DIR_OUT;
+	const std::pair<DWORD, InboundProfileClassification> profiles[]{
+	    {FW_PROFILE_TYPE_PRIVATE, InboundProfileClassification::PrivateOnly},
+	    {FW_PROFILE_TYPE_DOMAIN, InboundProfileClassification::IncludesDomain},
+	    {FW_PROFILE_TYPE_DOMAIN | FW_PROFILE_TYPE_PRIVATE, InboundProfileClassification::IncludesDomain},
+	    {FW_PROFILE_TYPE_PUBLIC, InboundProfileClassification::IncludesPublic},
+	    {FW_PROFILE_TYPE_PUBLIC | FW_PROFILE_TYPE_PRIVATE, InboundProfileClassification::IncludesPublic},
+	    {FW_PROFILE_TYPE_PUBLIC | FW_PROFILE_TYPE_DOMAIN, InboundProfileClassification::IncludesPublic},
+	    {FW_PROFILE_TYPE_ALL, InboundProfileClassification::IncludesPublic}};
+	for (const auto& [profile, classification] : profiles)
+	{
+		rules.Add(L"{profile}", L"profile", profile, InboundTestTarget::None, 1);
+	}
+	auto& service_and_application = rules.Add(L"{svc}", L"svc", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::Service, 1);
+	service_and_application.wszLocalApplication = rules.Text(L"System");
+	rules.Add(L"{system}", L"system", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1).wszLocalApplication =
+	    rules.Text(L"SYSTEM");
+	rules.Add(L"{app}", L"app", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::Application, 1);
+	rules.Add(L"{pfn}", L"pfn", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1).wszPackageFamilyName =
+	    rules.Text(L"Contoso.Inbound_8wekyb3d8bbwe");
+	rules.Add(L"{none}", L"none", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 1);
+	const auto normalized = rules.Normalize();
+
+	Check(IsInboundAllowRule(normalized[0]), "an inbound Allow rule is analyzed");
+	Check(IsInboundAllowRule(normalized[1]), "an inbound Allow-bypass rule is analyzed");
+	Check(!IsInboundAllowRule(normalized[2]), "an inbound Block rule is not analyzed");
+	Check(!IsInboundAllowRule(normalized[3]), "an outbound Allow rule is not analyzed");
+	for (size_t index = 0; index < std::size(profiles); ++index)
+	{
+		Check(
+		    ReturnInboundProfileCategory(normalized[4 + index]) == profiles[index].second,
+		    std::format("profiles 0x{:x} are in the expected group", profiles[index].first).c_str());
+	}
+	const auto first_target = 4 + std::size(profiles);
+	Check(
+	    ReturnInboundRuleTarget(normalized[first_target]) == InboundRuleTarget::Service,
+	    "an NT service takes precedence over the System application");
+	Check(
+	    ReturnInboundRuleTarget(normalized[first_target + 1]) == InboundRuleTarget::System,
+	    "the System application is matched without regard to case");
+	Check(
+	    ReturnInboundRuleTarget(normalized[first_target + 2]) == InboundRuleTarget::Application,
+	    "an application path targets an application");
+	Check(
+	    ReturnInboundRuleTarget(normalized[first_target + 3]) == InboundRuleTarget::Application,
+	    "a package family name targets an application");
+	Check(
+	    ReturnInboundRuleTarget(normalized[first_target + 4]) == InboundRuleTarget::NoApplicationOrService,
+	    "a rule with no application or service targets neither");
+
+	const auto analysis = AnalyzeInboundProfiles(normalized);
+	Check(
+	    DescribeInboundRule(analysis, L"{block}") == L"(not analyzed)" &&
+	        DescribeInboundRule(analysis, L"{out}") == L"(not analyzed)" &&
+	        analysis.totalRuleCount == normalized.size() - 2 && analysis.excludedDeletedRuleCount == 0,
+	    "Block and outbound rules are neither analyzed nor counted as excluded");
+
+	Check(
+	    std::wstring_view(InboundClassificationJsonName(InboundProfileClassification::PrivateOnly)) ==
+	            L"private_only" &&
+	        std::wstring_view(InboundClassificationJsonName(InboundProfileClassification::IncludesDomain)) ==
+	            L"includes_domain" &&
+	        std::wstring_view(InboundClassificationJsonName(InboundProfileClassification::IncludesPublic)) ==
+	            L"includes_public" &&
+	        std::wstring_view(InboundClassificationJsonName(InboundProfileClassification::EquivalentToPublic)) ==
+	            L"equivalent_to_public",
+	    "the JSON classification names are the documented ones");
+	Check(
+	    std::wstring_view(InboundRuleTargetJsonName(InboundRuleTarget::Application)) == L"application" &&
+	        std::wstring_view(InboundRuleTargetJsonName(InboundRuleTarget::System)) == L"system" &&
+	        std::wstring_view(InboundRuleTargetJsonName(InboundRuleTarget::Service)) == L"service" &&
+	        std::wstring_view(InboundRuleTargetJsonName(InboundRuleTarget::NoApplicationOrService)) ==
+	            L"no_application_or_service",
+	    "the JSON target names are the documented ones");
+}
+
+//
+// TestInboundEquivalence
+//
+// Checks which Private-only and Domain rules are equivalent to a Public rule: rule ID, name, description,
+// profiles, and the enabled state of either rule are ignored; Private-only rules also ignore the Local Subnet
+// keyword on each local and remote IPv4 and IPv6 keyword field, and Domain rules do not; action, protocol,
+// ports, and application must match.
+//
+void
+TestInboundEquivalence()
+{
+	constexpr DWORD domain = FW_PROFILE_TYPE_DOMAIN;
+	constexpr DWORD domain_private = FW_PROFILE_TYPE_DOMAIN | FW_PROFILE_TYPE_PRIVATE;
+	constexpr DWORD private_only = FW_PROFILE_TYPE_PRIVATE;
+	const std::wstring exact = L"equivalent_to_public;{p}";
+	const std::wstring ignored_subnet = L"equivalent_to_public;{p}~";
+
+	Check(ClassifyInboundPair(domain, Unchanged, Unchanged) == exact, "a Domain rule matches an equal Public rule");
+	Check(
+	    ClassifyInboundPair(domain_private, Unchanged, Unchanged) == exact,
+	    "a Domain|Private rule matches an equal Public rule");
+	Check(
+	    ClassifyInboundPair(private_only, Unchanged, Unchanged) == exact,
+	    "a Private-only rule matches an equal Public rule exactly");
+	Check(
+	    ClassifyInboundPair(FW_PROFILE_TYPE_PUBLIC | FW_PROFILE_TYPE_PRIVATE, Unchanged, Unchanged) ==
+	        L"includes_public",
+	    "a rule that includes Public is never moved to Equivalent to Public");
+	Check(
+	    ClassifyInboundPair(
+	        domain,
+	        [](FW_RULE& rule)
+	        {
+		        rule.wszDescription = g_inbound_description;
+	        },
+	        Unchanged) == exact,
+	    "the description is ignored");
+
+	using Change = void (*)(FW_RULE&);
+	const std::pair<const char*, Change> disabled[]{
+	    {"the candidate disabled",
+	     [](FW_RULE& rule)
+	     {
+		     rule.wFlags = 0;
+	     }},
+	    {"enabled", Unchanged}};
+	for (const auto& [candidate_name, change_candidate] : disabled)
+	{
+		for (const auto profiles : {domain, private_only})
+		{
+			Check(
+			    ClassifyInboundPair(
+			        profiles,
+			        change_candidate,
+			        [](FW_RULE& rule)
+			        {
+				        rule.wFlags = 0;
+			        }) == exact,
+			    std::format("a disabled Public rule is a match ({})", candidate_name).c_str());
+		}
+		Check(
+		    ClassifyInboundPair(domain, change_candidate, Unchanged) == exact,
+		    std::format("an enabled Public rule is a match ({})", candidate_name).c_str());
+	}
+
+	const std::pair<const char*, Change> subnet_fields[]{
+	    {"local IPv4",
+	     [](FW_RULE& rule)
+	     {
+		     rule.LocalAddresses.dwV4AddressKeywords |= FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	     }},
+	    {"local IPv6",
+	     [](FW_RULE& rule)
+	     {
+		     rule.LocalAddresses.dwV6AddressKeywords |= FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	     }},
+	    {"remote IPv4",
+	     [](FW_RULE& rule)
+	     {
+		     rule.RemoteAddresses.dwV4AddressKeywords |= FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	     }},
+	    {"remote IPv6",
+	     [](FW_RULE& rule)
+	     {
+		     rule.RemoteAddresses.dwV6AddressKeywords |= FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	     }}};
+	for (const auto& [field, set_subnet] : subnet_fields)
+	{
+		Check(
+		    ClassifyInboundPair(private_only, set_subnet, Unchanged) == ignored_subnet,
+		    std::format("a Private-only rule with Local Subnet ({}) matches only by ignoring it", field).c_str());
+		Check(
+		    ClassifyInboundPair(private_only, Unchanged, set_subnet) == ignored_subnet,
+		    std::format("a Public rule with Local Subnet ({}) matches a Private-only rule by ignoring it", field)
+		        .c_str());
+		Check(
+		    ClassifyInboundPair(private_only, set_subnet, set_subnet) == exact,
+		    std::format("Local Subnet ({}) on both rules is an exact match", field).c_str());
+		for (const auto profiles : {domain, domain_private})
+		{
+			Check(
+			    ClassifyInboundPair(profiles, set_subnet, Unchanged) == L"includes_domain",
+			    std::format("a Domain rule does not ignore Local Subnet ({}) on itself", field).c_str());
+			Check(
+			    ClassifyInboundPair(profiles, Unchanged, set_subnet) == L"includes_domain",
+			    std::format("a Domain rule does not ignore Local Subnet ({}) on the Public rule", field).c_str());
+			Check(
+			    ClassifyInboundPair(profiles, set_subnet, set_subnet) == exact,
+			    std::format("Local Subnet ({}) on a Domain rule and the Public rule is an exact match", field).c_str());
+		}
+	}
+	Check(
+	    ClassifyInboundPair(
+	        private_only,
+	        [](FW_RULE& rule)
+	        {
+		        rule.LocalAddresses.dwV4AddressKeywords = FW_ADDRESS_KEYWORD_DNS;
+	        },
+	        Unchanged) == L"private_only",
+	    "a Private-only rule does not ignore address keywords other than Local Subnet");
+	Check(
+	    ClassifyInboundPair(
+	        private_only,
+	        [](FW_RULE& rule)
+	        {
+		        rule.LocalAddresses.dwV4AddressKeywords = FW_ADDRESS_KEYWORD_DNS | FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	        },
+	        [](FW_RULE& rule)
+	        {
+		        rule.LocalAddresses.dwV4AddressKeywords = FW_ADDRESS_KEYWORD_DNS;
+	        }) == ignored_subnet,
+	    "a Private-only rule ignores only the Local Subnet bit of a keyword field");
+
+	const std::pair<const char*, Change> differences[]{
+	    {"action",
+	     [](FW_RULE& rule)
+	     {
+		     rule.Action = FW_RULE_ACTION_ALLOW_BYPASS;
+	     }},
+	    {"protocol",
+	     [](FW_RULE& rule)
+	     {
+		     rule.wIpProtocol = IPPROTO_UDP;
+	     }},
+	    {"local port",
+	     [](FW_RULE& rule)
+	     {
+		     rule.LocalPorts.Ports = {1, g_inbound_other_port};
+	     }},
+	    {"remote port",
+	     [](FW_RULE& rule)
+	     {
+		     rule.RemotePorts.Ports = {1, g_inbound_remote_port};
+	     }},
+	    {"remote port keyword",
+	     [](FW_RULE& rule)
+	     {
+		     rule.RemotePorts.wPortKeywords = FW_PORT_KEYWORD_DYNAMIC_RPC_PORTS;
+	     }},
+	    {"application",
+	     [](FW_RULE& rule)
+	     {
+		     rule.wszLocalApplication = g_inbound_other_application;
+	     }}};
+	const auto application = [](FW_RULE& rule)
+	{
+		rule.wszLocalApplication = g_inbound_application;
+	};
+	for (const auto& [setting, change] : differences)
+	{
+		for (const auto profiles : {domain, private_only})
+		{
+			const std::wstring expected = profiles == domain ? L"includes_domain" : L"private_only";
+			Check(
+			    ClassifyInboundPair(profiles, change, application) == expected ||
+			        std::string_view(setting) != "application",
+			    std::format("rules with different {} are not equivalent", setting).c_str());
+			if (std::string_view(setting) != "application")
+			{
+				Check(
+				    ClassifyInboundPair(profiles, change, Unchanged) == expected,
+				    std::format("rules with different {} are not equivalent", setting).c_str());
+				Check(
+				    ClassifyInboundPair(profiles, Unchanged, change) == expected,
+				    std::format("rules with different {} are not equivalent (changed on Public)", setting).c_str());
+			}
+		}
+	}
+	Check(
+	    ClassifyInboundPair(domain, application, application) == exact,
+	    "rules with the same application are equivalent");
+}
+
+//
+// TestInboundMatchesAreAllRecordedAndSorted
+//
+// Checks that every matching Public rule is recorded, including a disabled one, in alphabetical order of
+// name (not shorter names first) and then rule ID, and that the rule lists are ordered by target, then name,
+// then rule ID; the console lists the matches in the same order.
+//
+void
+TestInboundMatchesAreAllRecordedAndSorted()
+{
+	InboundTestRules rules;
+	rules.Add(L"{p2}", L"ZZ", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000);
+	rules.Add(L"{c}", L"Candidate", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::None, 7000);
+	rules.Add(L"{p5}", L"b", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000);
+	rules.Add(L"{p0}", L"a", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7001);
+	rules.Add(L"{c2}", L"Q", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7100);
+	rules.Add(L"{p1}", L"zz", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000);
+	rules.Add(L"{c3}", L"b", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7101);
+	rules.Add(L"{p4}", L"Ab", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000).wFlags = 0;
+	rules.Add(L"{c1}", L"q", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7102);
+	rules.Add(L"{p3}", L"AA", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7000);
+	rules.Add(L"{c4}", L"AA", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7103);
+	rules.Add(L"{p6}", L"zzz", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::Service, 7000);
+	const auto normalized = rules.Normalize();
+	const auto analysis = AnalyzeInboundProfiles(normalized);
+
+	Check(
+	    DescribeInboundRule(analysis, L"{c}") == L"equivalent_to_public;{p3};{p4};{p5};{p1};{p2}",
+	    "every match is recorded, including a disabled one, alphabetically by name and then by rule ID");
+	Check(
+	    analysis.Group(InboundProfileClassification::EquivalentToPublic).RuleCount() == 1 &&
+	        analysis.Group(InboundProfileClassification::IncludesDomain).RuleCount() == 0 &&
+	        analysis.totalRuleCount == normalized.size(),
+	    "a rule with several matches is counted once");
+	Check(
+	    InboundGroupRuleIds(analysis, InboundProfileClassification::IncludesPublic) ==
+	        L"{p6};{p0};{p3};{p4};{p5};{p1};{p2};",
+	    "the Public list is ordered by target, then alphabetically by name, then by rule ID");
+	Check(
+	    InboundGroupRuleIds(analysis, InboundProfileClassification::PrivateOnly) == L"{c4};{c3};{c1};{c2};",
+	    "the Private list is ordered alphabetically by name, then by rule ID");
+
+	Check(
+	    PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose)
+	            .find(
+	                L"           Equivalent to Public rules: 5\n"
+	                L"             - Rule Name: aa, RuleId: {p3}, Enabled\n"
+	                L"             - Rule Name: ab, RuleId: {p4}, Disabled\n"
+	                L"             - Rule Name: b, RuleId: {p5}, Enabled\n"
+	                L"             - Rule Name: zz, RuleId: {p1}, Enabled\n"
+	                L"             - Rule Name: zz, RuleId: {p2}, Enabled\n") != std::wstring::npos,
+	    "the console lists every match in the same order, with its enabled state");
+}
+
+//
+// TestInboundLocalSubnetCount
+//
+// Checks decision A: a rule counts as equivalent only when Local Subnet is ignored when none of its matches is
+// exact. A rule with an exact match and a match that ignored Local Subnet does not count, whatever the order
+// of the rules (the old analysis counted it when the first match it found ignored Local Subnet).
+//
+void
+TestInboundLocalSubnetCount()
+{
+	InboundTestRules rules;
+	const auto set_subnet = [](FW_RULE& rule)
+	{
+		rule.LocalAddresses.dwV4AddressKeywords = FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	};
+	set_subnet(rules.Add(L"{c1}", L"Mixed", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7001));
+	set_subnet(rules.Add(L"{p1a}", L"Exact twin", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7001));
+	rules.Add(L"{p1b}", L"Without subnet", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7001);
+	set_subnet(rules.Add(L"{c2}", L"Ignored only", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7002));
+	rules.Add(L"{p2}", L"Public 2", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7002);
+	rules.Add(L"{c3}", L"Exact only", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7003);
+	rules.Add(L"{p3}", L"Public 3", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7003);
+
+	std::vector<size_t> order(rules.fw_rules.size());
+	std::iota(order.begin(), order.end(), size_t{0});
+	size_t permutations = 0;
+	size_t failures = 0;
+	do
+	{
+		std::vector<NormalizedFirewallRule> normalized;
+		for (const auto index : order)
+		{
+			normalized.emplace_back(&rules.fw_rules[index], FW_BINARY_VERSION_33);
+		}
+		const auto analysis = AnalyzeInboundProfiles(normalized);
+		const auto& equivalent = analysis.Group(InboundProfileClassification::EquivalentToPublic);
+		const bool expected =
+		    equivalent.onlyMatchesIgnoredLocalSubnetCount == 1 && equivalent.RuleCount() == 3 &&
+		    DescribeInboundRule(analysis, L"{c1}") == L"equivalent_to_public;{p1a};{p1b}~" &&
+		    DescribeInboundRule(analysis, L"{c2}") == L"equivalent_to_public;{p2}~" &&
+		    DescribeInboundRule(analysis, L"{c3}") == L"equivalent_to_public;{p3}" &&
+		    PrintInboundProfileAnalysis(analysis, AnalysisOutput::Summary)
+		            .find(
+		                L"  Equivalent to Public (Private or Domain rules that match a Public rule): 3\n"
+		                L"   - Equivalent to Public only when the Local Subnet address keyword is ignored: 1\n") !=
+		        std::wstring::npos;
+		failures += expected ? 0 : 1;
+		++permutations;
+	} while (std::next_permutation(order.begin(), order.end()));
+	Check(
+	    permutations == 5040 && failures == 0,
+	    "in every input order, only the rule without an exact match is counted as equivalent only when Local "
+	    "Subnet is ignored");
+}
+
+//
+// TestInboundDeletedRules
+//
+// Checks decision C: rules deleted earlier in the run are not analyzed, not matched as Public rules, and
+// counted (inbound Allow and Allow-bypass rules only); the console prints the count only when it is not 0.
+//
+void
+TestInboundDeletedRules()
+{
+	InboundTestRules rules;
+	rules.Add(L"{d1}", L"Deleted private", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7001);
+	rules.Add(L"{p1}", L"Deleted public", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7002);
+	rules.Add(L"{c1}", L"Candidate 1", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::None, 7002);
+	rules.Add(L"{p2}", L"Kept public", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7003).wFlags = 0;
+	rules.Add(L"{p3}", L"Deleted twin", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7003);
+	rules.Add(L"{c2}", L"Candidate 2", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::None, 7003);
+	rules.Add(L"{d2}", L"Deleted bypass", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::None, 7004).Action =
+	    FW_RULE_ACTION_ALLOW_BYPASS;
+	rules.Add(L"{b1}", L"Deleted block", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7003).Action =
+	    FW_RULE_ACTION_BLOCK;
+	rules.Add(L"{o1}", L"Deleted outbound", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7003).Direction =
+	    FW_DIR_OUT;
+	auto normalized = rules.Normalize();
+	for (auto& rule : normalized)
+	{
+		rule.is_rule_deleted = rule.rule_id.starts_with(L"{d") || rule.rule_id == L"{p1}" || rule.rule_id == L"{p3}" ||
+		                       rule.rule_id == L"{b1}" || rule.rule_id == L"{o1}";
+	}
+	const auto analysis = AnalyzeInboundProfiles(normalized);
+	Check(
+	    analysis.excludedDeletedRuleCount == 4 && analysis.totalRuleCount == 3,
+	    "deleted inbound Allow and Allow-bypass rules are counted as excluded; deleted Block and outbound rules "
+	    "are not");
+	Check(
+	    DescribeInboundRule(analysis, L"{d1}") == L"(not analyzed)" &&
+	        DescribeInboundRule(analysis, L"{p1}") == L"(not analyzed)" &&
+	        DescribeInboundRule(analysis, L"{d2}") == L"(not analyzed)",
+	    "deleted rules are not analyzed");
+	Check(
+	    DescribeInboundRule(analysis, L"{c1}") == L"includes_domain",
+	    "a rule whose only match was deleted is not equivalent to Public");
+	Check(
+	    DescribeInboundRule(analysis, L"{c2}") == L"equivalent_to_public;{p2}",
+	    "a deleted Public rule is not recorded as a match");
+	const auto summary = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Summary);
+	Check(
+	    summary.find(
+	        L"Total Firewall rules allowing inbound connectivity: 3\n"
+	        L"  Not analyzed because they were deleted earlier in this run: 4\n"
+	        L"  Private profile only: 0\n") != std::wstring::npos,
+	    "the console prints the excluded count after the total");
+	Check(
+	    PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose).find(L"deleted public") == std::wstring::npos,
+	    "the verbose console does not list deleted rules");
+
+	for (auto& rule : normalized)
+	{
+		rule.is_rule_deleted = false;
+	}
+	const auto kept = AnalyzeInboundProfiles(normalized);
+	Check(
+	    kept.excludedDeletedRuleCount == 0 &&
+	        PrintInboundProfileAnalysis(kept, AnalysisOutput::Summary).find(L"Not analyzed") == std::wstring::npos,
+	    "the console does not print the excluded count when it is 0");
+
+	std::vector<NormalizedFirewallRule> only_deleted;
+	only_deleted.emplace_back(&rules.fw_rules[0], FW_BINARY_VERSION_33);
+	only_deleted[0].is_rule_deleted = true;
+	Check(
+	    PrintInboundProfileAnalysis(AnalyzeInboundProfiles(only_deleted), AnalysisOutput::Verbose) ==
+	        L"\nAnalysis of Firewall rules allowing inbound connectivity\n"
+	        L"Total Firewall rules allowing inbound connectivity: 0\n"
+	        L"  Not analyzed because they were deleted earlier in this run: 1\n",
+	    "a store whose inbound rules were all deleted prints the total and the excluded count");
+}
+
+//
+// TestInboundConsoleText
+//
+// Checks the console text against JSON-OUTPUT-PLAN.md Review 10: the heading, note, summary, and group counts
+// without -verbose (no Block count, no debug lines, zero counts left out where documented), the lists by
+// target with -verbose, and that the not-installed line is never printed.
+//
+void
+TestInboundConsoleText()
+{
+	const std::wstring heading = L"\nAnalysis of Firewall rules allowing inbound connectivity\n";
+	const std::vector<NormalizedFirewallRule> no_rules;
+	const auto empty = PrintInboundProfileAnalysis(AnalyzeInboundProfiles(no_rules), AnalysisOutput::Verbose);
+	Check(
+	    empty == heading + L"Total Firewall rules allowing inbound connectivity: 0\n",
+	    "a store with no inbound allow rules prints only the heading and the total");
+
+	InboundTestRules rules;
+	rules.Add(L"{r1}", L"Private App", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::Application, 7001);
+	auto& domain_system = rules.Add(L"{r2}", L"Domain System", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::System, 7002);
+	domain_system.wFlags = 0;
+	domain_system.Action = FW_RULE_ACTION_ALLOW_BYPASS;
+	domain_system.wszLocalUserAuthorizationList = rules.Text(L"O:LSD:(A;;CC;;;S-1-5-18)");
+	rules.Add(L"{r3}", L"Public Service", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::Service, 7003);
+	rules.Add(L"{r4}", L"Public None", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 7004).wFlags = 0;
+	rules.Add(
+	    L"{r5}",
+	    L"Domain Private None",
+	    FW_PROFILE_TYPE_DOMAIN | FW_PROFILE_TYPE_PRIVATE,
+	    InboundTestTarget::None,
+	    7004);
+	rules.Add(L"{r6}", L"Private Subnet", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 7004)
+	    .LocalAddresses.dwV6AddressKeywords = FW_ADDRESS_KEYWORD_LOCAL_SUBNET;
+	auto normalized = rules.Normalize();
+	// an earlier -analyze-rules phase may have marked the package missing; the inbound lists never say so
+	normalized[0].missing_package_family_name = true;
+	normalized[0].missing_package_id = true;
+	const auto analysis = AnalyzeInboundProfiles(normalized);
+	const auto summary = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Summary);
+
+	const std::wstring expected_summary =
+	    heading +
+	    L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public\n"
+	    L"- Equivalent means the rules match on every setting except rule ID, name, description, schema version,\n"
+	    L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with the\n"
+	    L"  same target (application, System, NT Service, or neither) are compared\n"
+	    L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n"
+	    L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword\n"
+	    L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's "
+	    L"deployments)\n"
+	    L"\n"
+	    L"Total Firewall rules allowing inbound connectivity: 6\n"
+	    L"  Private profile only: 1\n"
+	    L"  Domain profile (exclusive of the Public profile): 1\n"
+	    L"  Public profiles (in combination with any other profile): 2\n"
+	    L"  Equivalent to Public (Private or Domain rules that match a Public rule): 2\n"
+	    L"   - Equivalent to Public only when the Local Subnet address keyword is ignored: 1\n"
+	    L"\n"
+	    L"Private profile only inbound allow rules: 1\n"
+	    L"  Enabled rule count: 1\n"
+	    L"  Disabled rule count: 0\n"
+	    L"  Allow rule count: 1\n"
+	    L"   - Targeting specific applications: 1\n"
+	    L"   - Targeting System (drivers): 0\n"
+	    L"   - Targeting an NT Service: 0\n"
+	    L"\n"
+	    L"Domain profile (exclusive of the Public profile) inbound allow rules: 1\n"
+	    L"  Enabled rule count: 0\n"
+	    L"  Disabled rule count: 1\n"
+	    L"  Allow rule count: 0\n"
+	    L"  Allow-bypass rule count: 1 (takes precedence over matching block rules)\n"
+	    L"   - Targeting specific applications: 0\n"
+	    L"   - Targeting System (drivers): 1\n"
+	    L"   - Targeting an NT Service: 0\n"
+	    L"   - Targeting an individual user: 1\n"
+	    L"\n"
+	    L"Public profiles (in combination with any other profile) inbound allow rules: 2\n"
+	    L"  Enabled rule count: 1\n"
+	    L"  Disabled rule count: 1\n"
+	    L"  Allow rule count: 2\n"
+	    L"   - Targeting specific applications: 0\n"
+	    L"   - Targeting System (drivers): 0\n"
+	    L"   - Targeting an NT Service: 1\n"
+	    L"   - Targeting neither an application nor an NT Service: 1\n"
+	    L"\n"
+	    L"Equivalent to Public (Private or Domain rules that match a Public rule) inbound allow rules: 2\n"
+	    L"  Enabled rule count: 2\n"
+	    L"  Disabled rule count: 0\n"
+	    L"  Allow rule count: 2\n"
+	    L"   - Targeting specific applications: 0\n"
+	    L"   - Targeting System (drivers): 0\n"
+	    L"   - Targeting an NT Service: 0\n"
+	    L"   - Targeting neither an application nor an NT Service: 2\n";
+	Check(summary == expected_summary, "the console summary is the documented layout and counts");
+	if (summary != expected_summary)
+	{
+		std::printf("Expected:\n%ls\nActual:\n%ls\n", expected_summary.c_str(), summary.c_str());
+	}
+
+	const auto verbose = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose);
+	for (const auto& text : {summary, verbose})
+	{
+		Check(
+		    text.find(L"Block") == std::wstring::npos && text.find(L"block rule count") == std::wstring::npos,
+		    "the console has no Block count");
+		Check(text.find(L"<<-->>") == std::wstring::npos, "the console has no debug lines");
+		Check(text.find(L"Analysis if") == std::wstring::npos, "the heading says Analysis of");
+		Check(
+		    text.find(L"not installed") == std::wstring::npos,
+		    "the inbound output never prints the not-installed line");
+		Check(
+		    text.find(L"matched a Public rule") == std::wstring::npos,
+		    "the fourth group is Equivalent to Public, not the old name");
+	}
+	Check(summary.find(L"Rule Name:") == std::wstring::npos, "the console summary lists no rules");
+
+	// removing the verbose lines from the verbose text leaves the summary
+	std::wstring verbose_without_lists;
+	size_t line_start = 0;
+	while (line_start < verbose.size())
+	{
+		const auto line_end = verbose.find(L'\n', line_start);
+		const auto line = verbose.substr(line_start, line_end + 1 - line_start);
+		line_start = line_end + 1;
+		const bool rule_line = line.starts_with(L"       ") && line.find(L" : Rule Name: ") != std::wstring::npos;
+		if (!line.starts_with(L"    Rules ") && !rule_line && !line.starts_with(L"           "))
+		{
+			verbose_without_lists += line;
+		}
+	}
+	Check(verbose_without_lists == summary, "the verbose console adds only the rule lists to the summary");
+
+	const auto block = [&](size_t index, size_t counter)
+	{
+		const auto& rule = normalized[index];
+		return FormatRuleContents(rule, counter, ReturnRuleContentFields(rule), MissingPackageNotice::Omit);
+	};
+	const std::wstring allow = L"           Action: Allow (matching block rules take precedence)\n";
+	Check(
+	    AppearsInOrder(
+	        verbose,
+	        {L"\nPrivate profile only inbound allow rules: 1\n",
+	         L"\n    Rules targeting specific applications:\n" + block(0, 1) + allow + L"           Status: Enabled\n",
+	         L"\nDomain profile (exclusive of the Public profile) inbound allow rules: 1\n",
+	         L"\n    Rules targeting System (drivers):\n" + block(1, 1) +
+	             L"           Action: Allow bypass (takes precedence over matching block rules)\n"
+	             L"           Status: Disabled\n",
+	         L"\nPublic profiles (in combination with any other profile) inbound allow rules: 2\n",
+	         L"\n    Rules targeting an NT Service:\n" + block(2, 1) + allow + L"           Status: Enabled\n" +
+	             L"    Rules not targeting an application or service:\n" + block(3, 1) + allow +
+	             L"           Status: Disabled\n",
+	         L"\nEquivalent to Public (Private or Domain rules that match a Public rule) inbound allow rules: 2\n",
+	         L"\n    Rules not targeting an application or service:\n" + block(4, 1) + allow +
+	             L"           Status: Enabled\n"
+	             L"           Equivalent to Public rules: 1\n"
+	             L"             - Rule Name: public none, RuleId: {r4}, Disabled\n" +
+	             block(5, 2) + allow +
+	             L"           Status: Enabled\n"
+	             L"           Equivalent to Public rules: 1\n"
+	             L"             - Rule Name: public none, RuleId: {r4}, Disabled, matches only when the Local Subnet "
+	             L"address keyword is ignored\n"}) &&
+	        verbose.ends_with(L"address keyword is ignored\n"),
+	    "the verbose console lists each group's rules by target, numbered from 1 in each list, with the action, "
+	    "status, and matches");
+	Check(
+	    block(4, 1).starts_with(L"       1 : Rule Name: domain private none\n           Description: ") &&
+	        block(4, 1).find(L"\n           Protocol: TCP\n") != std::wstring::npos &&
+	        block(4, 1).find(L"\n           Local Ports: 7004\n") != std::wstring::npos,
+	    "the verbose rule lines are the -analyze-rules rule lines");
+}
+
+//
+// TestEscapedConsoleText
+//
+// Checks GetEscapedConsoleText against the escape set in JSON-OUTPUT-PLAN.md, "Console and JSON agreement": line
+// feed, carriage return, and tab print as \n, \r, and \t; other C0 controls, U+007F-U+009F, and U+2028/U+2029 print
+// as \uXXXX with uppercase hex; backslashes, non-ASCII text, and Unicode format characters print unchanged.
+//
+void
+TestEscapedConsoleText()
+{
+	Check(GetEscapedConsoleText(L"").empty(), "empty text escapes to empty text");
+
+	const std::wstring_view unchanged[]{
+	    L"Core Networking - DNS (UDP-Out)",
+	    L"C:\\Program Files\\Contoso\\app.exe",
+	    L"%SystemRoot%\\System32\\svchost.exe",
+	    L"\\\\server\\share\\app.exe",
+	    L"a literal \\n, \\r, \\t, and \\u000A are not control characters",
+	    L"~ printable ASCII ends at the tilde",
+	    L"\u00a0no-break space, \u00e9t\u00e9, \u03a9, \u4e2d\u6587, \U0001F600",
+	    L"\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069 bidirectional marks",
+	    L"\u200b\u200c\u200d\ufeff\u00ad\u061c format characters",
+	    L"\u2027 and \u202a are next to the separators",
+	    L"@FirewallAPI.dll,-25427"};
+	for (size_t index = 0; index < std::size(unchanged); ++index)
+	{
+		Check(
+		    GetEscapedConsoleText(unchanged[index]) == unchanged[index],
+		    std::format("text with nothing to escape prints unchanged (case {})", index).c_str());
+	}
+
+	const std::pair<std::wstring_view, std::wstring_view> escaped[]{
+	    {L"\n", L"\\n"},
+	    {L"\r", L"\\r"},
+	    {L"\t", L"\\t"},
+	    {L"Rule\r\nForged line", L"Rule\\r\\nForged line"},
+	    {L"\x01", L"\\u0001"},
+	    {L"\x08", L"\\u0008"},
+	    {L"\x0b", L"\\u000B"},
+	    {L"\x0c", L"\\u000C"},
+	    {L"\x1b[2J", L"\\u001B[2J"},
+	    {L"\x1f", L"\\u001F"},
+	    {L"\x7f", L"\\u007F"},
+	    {L"\x80", L"\\u0080"},
+	    {L"\x85", L"\\u0085"},
+	    {L"\x9b", L"\\u009B"},
+	    {L"\x9f", L"\\u009F"},
+	    {L"\u2028", L"\\u2028"},
+	    {L"\u2029", L"\\u2029"},
+	    {L"C:\\a\tb\\c.exe", L"C:\\a\\tb\\c.exe"},
+	    {L"\u202e\x1b\u4e2d\n", L"\u202e\\u001B\u4e2d\\n"}};
+	for (const auto& [text, expected] : escaped)
+	{
+		const auto actual = GetEscapedConsoleText(text);
+		Check(actual == expected, "a control character prints as its documented escape");
+		if (actual != expected)
+		{
+			std::printf("  expected '%ls', got '%ls'\n", std::wstring{expected}.c_str(), actual.c_str());
+		}
+	}
+
+	constexpr wchar_t embedded_null[]{L'a', L'\0', L'b'};
+	Check(
+	    GetEscapedConsoleText(std::wstring_view{embedded_null, std::size(embedded_null)}) == L"a\\u0000b",
+	    "a NUL inside the text prints as \\u0000 and the text after it still prints");
+	constexpr wchar_t trailing_null[]{L'a', L'b', L'\0'};
+	Check(
+	    GetEscapedConsoleText(std::wstring_view{trailing_null, std::size(trailing_null)}) == L"ab\\u0000",
+	    "a NUL at the end of the view prints as \\u0000");
+	Check(
+	    GetEscapedConsoleText(std::wstring_view{embedded_null, 1}) == L"a",
+	    "only the characters in the view are printed");
+
+	// every UTF-16 code unit: each documented character prints as its escape, and every other one is unchanged
+	constexpr std::wstring_view hex_digits = L"0123456789ABCDEF";
+	size_t wrong_characters = 0;
+	for (uint32_t code = 0; code <= 0xFFFF; ++code)
+	{
+		const auto ch = static_cast<wchar_t>(code);
+		const bool control = code < 0x20 || (code >= 0x7F && code <= 0x9F) || code == 0x2028 || code == 0x2029;
+		std::wstring expected{ch};
+		if (code == L'\n' || code == L'\r' || code == L'\t')
+		{
+			expected = code == L'\n' ? L"\\n" : code == L'\r' ? L"\\r" : L"\\t";
+		}
+		else if (control)
+		{
+			expected = L"\\u";
+			for (const auto shift : {12u, 8u, 4u, 0u})
+			{
+				expected += hex_digits[(code >> shift) & 0xF];
+			}
+		}
+		if (GetEscapedConsoleText(std::wstring_view{&ch, 1}) != expected)
+		{
+			++wrong_characters;
+			if (wrong_characters <= 5)
+			{
+				std::printf(
+				    "  U+%04X prints as '%ls'\n",
+				    code,
+				    GetEscapedConsoleText(std::wstring_view{&ch, 1}).c_str());
+			}
+		}
+	}
+	Check(wrong_characters == 0, "exactly the documented characters are escaped, each in its documented form");
+}
+
+// whether a test rule's text holds console control characters
+enum class RuleTextKind : uint8_t
+{
+	Hostile,
+	Benign
+};
+
+// the control characters a hostile rule adds; lowercase so normalized (lowercase) names print it the same way
+constexpr std::wstring_view HostileSuffix = L"\r\nforged: line\n\x1b[2j\u2028\x85\x7f\tend";
+constexpr std::wstring_view EscapedHostileSuffix = L"\\r\\nforged: line\\n\\u001B[2j\\u2028\\u0085\\u007F\\tend";
+// the same text with each control character replaced by a space, so the printed fields have the same shape
+constexpr std::wstring_view BenignSuffix = L"  forged: line  [2j    end";
+
+//
+// GetRuleText
+//
+// Parameters:
+//   base [in] - the start of the text
+//   kind [in] - whether to add control characters
+//
+// Returns:
+//   base followed by HostileSuffix or BenignSuffix.
+//
+std::wstring
+GetRuleText(std::wstring_view base, RuleTextKind kind)
+{
+	return std::wstring{base} + std::wstring{kind == RuleTextKind::Hostile ? HostileSuffix : BenignSuffix};
+}
+
+//
+// GetLineCount
+//
+// Returns:
+//   The number of line feeds in text: the number of console lines it prints.
+//
+size_t
+GetLineCount(std::wstring_view text)
+{
+	return static_cast<size_t>(std::ranges::count(text, L'\n'));
+}
+
+//
+// GetUnescapedControlCount
+//
+// Returns:
+//   The number of characters in text, other than line feed, that GetEscapedConsoleText must escape.
+//
+size_t
+GetUnescapedControlCount(std::wstring_view text)
+{
+	return static_cast<size_t>(std::ranges::count_if(
+	    text,
+	    [](wchar_t ch)
+	    {
+		    return ch != L'\n' && (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F) || ch == 0x2028 || ch == 0x2029);
+	    }));
+}
+
+//
+// GetSubstringCount
+//
+// Returns:
+//   The number of times piece appears in text, not overlapping.
+//
+size_t
+GetSubstringCount(std::wstring_view text, std::wstring_view piece)
+{
+	size_t count = 0;
+	for (auto position = text.find(piece); position != std::wstring_view::npos;
+	     position = text.find(piece, position + piece.size()))
+	{
+		++count;
+	}
+	return count;
+}
+
+//
+// CheckNoForgedLines
+//
+// Checks that console text printed from hostile rules has the same lines as the text printed from the matching
+// benign rules, no control character other than the line feeds the printer writes, and at least min_escapes
+// escaped copies of the hostile text.
+//
+// Parameters:
+//   printer     [in] - the printer the texts are from, for the failure messages
+//   hostile     [in] - the text printed from the hostile rules
+//   benign      [in] - the text printed from the benign rules
+//   min_escapes [in] - the fewest escaped copies of HostileSuffix the hostile text must hold
+//
+void
+CheckNoForgedLines(
+    std::string_view printer, const std::wstring& hostile, const std::wstring& benign, size_t min_escapes)
+{
+	Check(
+	    GetLineCount(hostile) == GetLineCount(benign),
+	    std::format("{}: control characters in rule text add no console lines", printer).c_str());
+	Check(
+	    GetUnescapedControlCount(hostile) == 0,
+	    std::format("{}: no control character in rule text reaches the console", printer).c_str());
+	Check(
+	    GetSubstringCount(hostile, EscapedHostileSuffix) >= min_escapes,
+	    std::format("{}: the rule text prints with its control characters escaped", printer).c_str());
+	if (GetLineCount(hostile) != GetLineCount(benign) || GetUnescapedControlCount(hostile) != 0)
+	{
+		std::printf("  %.*s printed:\n%ls\n", static_cast<int>(printer.size()), printer.data(), hostile.c_str());
+	}
+}
+
+//
+// TestRuleTextCannotForgeConsoleLines
+//
+// Checks SDL-1 end to end: a rule whose name, rule ID, description, or application path holds CR, LF, and other
+// control characters prints no extra console lines from PrintRule, FormatRuleContents, RuleConsoleLabel, or the
+// rule label in the application, user-owner, and duplicate analyses.
+//
+void
+TestRuleTextCannotForgeConsoleLines()
+{
+	std::array<std::wstring, 2> texts[4];
+	for (const auto kind : {RuleTextKind::Hostile, RuleTextKind::Benign})
+	{
+		const auto index = static_cast<size_t>(kind);
+		texts[0][index] = GetRuleText(L"Evil Name", kind);
+		texts[1][index] = GetRuleText(L"{evil-id}", kind);
+		texts[2][index] = GetRuleText(L"Evil Description", kind);
+		texts[3][index] = GetRuleText(L"C:\\evil\\app.exe", kind);
+	}
+	const auto text_of = [&](size_t field, RuleTextKind kind)
+	{
+		return texts[field][static_cast<size_t>(kind)].data();
+	};
+	constexpr auto hostile = RuleTextKind::Hostile;
+	constexpr auto benign = RuleTextKind::Benign;
+
+	// PrintRule and FormatRuleContents
+	{
+		std::array<FW_RULE, 2> fw_rules{};
+		std::array<std::wstring, 2> printed;
+		std::array<std::wstring, 2> contents;
+		for (const auto kind : {hostile, benign})
+		{
+			const auto index = static_cast<size_t>(kind);
+			fw_rules[index] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+			fw_rules[index].wszName = text_of(0, kind);
+			fw_rules[index].wszRuleId = text_of(1, kind);
+			fw_rules[index].wszDescription = text_of(2, kind);
+			fw_rules[index].wszLocalApplication = text_of(3, kind);
+			const NormalizedFirewallRule rule{&fw_rules[index], FW_BINARY_VERSION_33};
+			printed[index] = rule.PrintRule();
+			contents[index] = FormatRuleContents(rule, 1, ReturnRuleContentFields(rule), MissingPackageNotice::Omit);
+		}
+		CheckNoForgedLines("PrintRule", printed[0], printed[1], 4);
+		const auto fields = ParsePrintedRule(printed[0]);
+		Check(
+		    ValueOf(fields, L"Rule Name") == std::wstring{L"Evil Name"} + std::wstring{EscapedHostileSuffix} &&
+		        ValueOf(fields, L"Rule ID") == std::wstring{L"{evil-id}"} + std::wstring{EscapedHostileSuffix} &&
+		        ValueOf(fields, L"Description") ==
+		            std::wstring{L"Evil Description"} + std::wstring{EscapedHostileSuffix},
+		    "PrintRule prints the escaped name, rule ID, and description on their own lines");
+		CheckNoForgedLines("FormatRuleContents", contents[0], contents[1], 3);
+		Check(
+		    contents[0].starts_with(
+		        std::wstring{L"       1 : Rule Name: evil name"} + std::wstring{EscapedHostileSuffix} + L'\n'),
+		    "FormatRuleContents prints the escaped rule name on the rule's first line");
+	}
+
+	// RuleConsoleLabel, with a name and with only a rule ID
+	CheckNoForgedLines(
+	    "RuleConsoleLabel",
+	    RuleConsoleLabel(text_of(0, hostile), text_of(1, hostile)) + RuleConsoleLabel(L"", text_of(1, hostile)),
+	    RuleConsoleLabel(text_of(0, benign), text_of(1, benign)) + RuleConsoleLabel(L"", text_of(1, benign)),
+	    2);
+	Check(
+	    RuleConsoleLabel(text_of(0, hostile), text_of(1, hostile)) ==
+	        std::wstring{L"[Rule Name:  Evil Name"} + std::wstring{EscapedHostileSuffix} + L']',
+	    "RuleConsoleLabel prints the escaped name");
+	Check(
+	    RuleConsoleLabel(nullptr, text_of(1, hostile)) ==
+	        std::wstring{L"[(no Rule Name) RuleId:  {evil-id}"} + std::wstring{EscapedHostileSuffix} + L']',
+	    "RuleConsoleLabel prints the escaped rule ID when the rule has no name");
+
+	// the application analysis: every list that prints an application path and a rule label
+	{
+		std::array<std::wstring, 2> printed;
+		for (const auto kind : {hostile, benign})
+		{
+			const ApplicationRuleFinding named{
+			    .ruleId = text_of(1, kind),
+			    .name = text_of(0, kind),
+			    .application = text_of(3, kind),
+			    .reason = ApplicationFindingReason::FileLookupFailed,
+			    .error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
+			    .displayName = text_of(0, kind),
+			    .failureText = "Failed to find the file (0x80070003)",
+			    .packageIdentity = std::nullopt};
+			auto unnamed = named;
+			unnamed.name = nullptr;
+			unnamed.displayName = L"";
+			ApplicationAnalysis analysis;
+			analysis.applicationRuleCount = 6;
+			analysis.missingApplicationRules = {named, unnamed};
+			analysis.serviceProfileVariableRules = {named, unnamed};
+			analysis.uncheckedApplicationRules = {named, unnamed};
+			printed[static_cast<size_t>(kind)] = PrintApplicationAnalysis(analysis, AnalysisOutput::Verbose);
+		}
+		CheckNoForgedLines("PrintApplicationAnalysis", printed[0], printed[1], 12);
+	}
+
+	// the user-owner analysis: the owner SID, the domain and user, and the rule label
+	{
+		std::array<std::wstring, 2> printed;
+		for (const auto kind : {hostile, benign})
+		{
+			UserOwnerAnalysis analysis;
+			analysis.localProfileCheck = LocalProfileCheck::Completed;
+			analysis.localUserOwnerRuleCount = 2;
+			analysis.unresolvedSidRules.push_back(
+			    {.ruleId = text_of(1, kind),
+			     .name = text_of(0, kind),
+			     .localUserOwnerSid = text_of(2, kind),
+			     .reason = UserOwnerResolveFailure::InvalidSidString,
+			     .error = HRESULT_FROM_WIN32(ERROR_INVALID_SID),
+			     .displayName = text_of(0, kind),
+			     .failureText = "ConvertStringSidToSid failed (0x80070539)",
+			     .packageIdentity = std::nullopt});
+			analysis.missingLocalProfileRules.push_back(
+			    {.ruleId = text_of(1, kind),
+			     .name = nullptr,
+			     .localUserOwnerSid = text_of(2, kind),
+			     .domain = text_of(3, kind),
+			     .user = text_of(0, kind),
+			     .displayName = L"",
+			     .packageIdentity = std::nullopt});
+			printed[static_cast<size_t>(kind)] = PrintUserOwnerAnalysis(analysis, AnalysisOutput::Verbose);
+		}
+		CheckNoForgedLines("PrintUserOwnerAnalysis", printed[0], printed[1], 6);
+	}
+
+	// the duplicate analysis: the first rule's name and application path
+	{
+		std::array<std::wstring, 2> printed;
+		wchar_t rule_ids[2][8]{L"{dup-1}", L"{dup-2}"};
+		for (const auto kind : {hostile, benign})
+		{
+			std::vector<FW_RULE> fw_rules;
+			for (auto& rule_id : rule_ids)
+			{
+				auto fw_rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+				fw_rule.wszName = text_of(0, kind);
+				fw_rule.wszRuleId = rule_id;
+				fw_rule.wszLocalApplication = text_of(3, kind);
+				fw_rules.push_back(fw_rule);
+			}
+			auto rules = NormalizeRules(fw_rules);
+			const auto analysis = AnalyzeDuplicateRules(rules);
+			Check(analysis.duplicateSets.size() == 1, "rules that differ only in rule ID are duplicates");
+			printed[static_cast<size_t>(kind)] = PrintDuplicateAnalysis(analysis, AnalysisOutput::Verbose);
+		}
+		CheckNoForgedLines("PrintDuplicateAnalysis", printed[0], printed[1], 2);
+	}
+}
+
+//
+// TestInboundRuleTextCannotForgeConsoleLines
+//
+// Checks SDL-1 for -analyze-inbound-rules -verbose: a rule's name, description, and application path, and the
+// name and rule ID of each Public rule it matches, print escaped, so a hostile rule adds no console lines.
+//
+void
+TestInboundRuleTextCannotForgeConsoleLines()
+{
+	std::array<std::wstring, 2> printed;
+	for (const auto kind : {RuleTextKind::Hostile, RuleTextKind::Benign})
+	{
+		InboundTestRules rules;
+		const auto application = rules.Text(GetRuleText(L"C:\\evil\\app.exe", kind).c_str());
+		auto& candidate = rules.Add(
+		    GetRuleText(L"{candidate}", kind).c_str(),
+		    GetRuleText(L"Candidate", kind).c_str(),
+		    FW_PROFILE_TYPE_DOMAIN,
+		    InboundTestTarget::Application,
+		    7000);
+		candidate.wszDescription = rules.Text(GetRuleText(L"Candidate description", kind).c_str());
+		candidate.wszLocalApplication = application;
+		auto& public_rule = rules.Add(
+		    GetRuleText(L"{public}", kind).c_str(),
+		    GetRuleText(L"Public", kind).c_str(),
+		    FW_PROFILE_TYPE_PUBLIC,
+		    InboundTestTarget::Application,
+		    7000);
+		public_rule.wszLocalApplication = application;
+		const auto normalized = rules.Normalize();
+		const auto analysis = AnalyzeInboundProfiles(normalized);
+		Check(
+		    analysis.Group(InboundProfileClassification::EquivalentToPublic).RuleCount() == 1 &&
+		        analysis.Group(InboundProfileClassification::EquivalentToPublic).rules[0].matchedPublicRules.size() ==
+		            1,
+		    "the hostile Domain rule matches the hostile Public rule");
+		printed[static_cast<size_t>(kind)] = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose);
+	}
+	// each rule's name and application, the candidate's description, and the matched Public rule's name and ID
+	CheckNoForgedLines("PrintInboundProfileAnalysis", printed[0], printed[1], 7);
+	Check(
+	    printed[0].find(
+	        std::wstring{L"             - Rule Name: public"} + std::wstring{EscapedHostileSuffix} +
+	        L", RuleId: {public}" + std::wstring{EscapedHostileSuffix} + L", Enabled\n") != std::wstring::npos,
+	    "the matched Public rule's name and rule ID print escaped on one line");
+}
 } // namespace
 int
 wmain()
@@ -3158,6 +4456,7 @@ wmain()
 	TestDeleteCleanupRules();
 	TestCleanupPhasesSkipRulesDeletedEarlier();
 	TestDuplicateDeletionWording();
+	TestDuplicateKeepPromptShowsRuleIds();
 	TestSingleRuleDeletionWording();
 	TestUnresolvedOwnerSkipWording();
 	TestCleanupActionsForSingleRules();
@@ -3172,6 +4471,15 @@ wmain()
 	TestFindingsKeepPackageIdentity();
 	TestApplicationAnalysisWithUncheckedApplication();
 	TestPackageAnalysisWithSidFailures();
+	TestInboundClassification();
+	TestInboundEquivalence();
+	TestInboundMatchesAreAllRecordedAndSorted();
+	TestInboundLocalSubnetCount();
+	TestInboundDeletedRules();
+	TestInboundConsoleText();
+	TestEscapedConsoleText();
+	TestRuleTextCannotForgeConsoleLines();
+	TestInboundRuleTextCannotForgeConsoleLines();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

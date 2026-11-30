@@ -93,9 +93,9 @@ PrintPackageAnalysis(const PackageAnalysis& analysis, AnalysisOutput output)
 			if (failure.kind == kind)
 			{
 				text += std::format(
-					L"     '{}'  (0x{:08X})\n",
-					failure.packageName,
-					static_cast<uint32_t>(failure.error));
+				    L"     '{}'  (0x{:08X})\n",
+				    GetEscapedConsoleText(failure.packageName),
+				    static_cast<uint32_t>(failure.error));
 			}
 		}
 	};
@@ -128,7 +128,7 @@ PrintPackageAnalysis(const PackageAnalysis& analysis, AnalysisOutput output)
 			text += std::format(
 			    L"     {}:  '{}'  {}\n",
 			    finding.reference == PackageReference::PackageId ? L"Package-ID" : L"Package-Family-Name",
-			    FirewallRuleTextToString(finding.package),
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.package)),
 			    RuleConsoleLabel(finding.displayName, finding.ruleId));
 		}
 	}

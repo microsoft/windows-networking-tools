@@ -12,6 +12,7 @@
 #include <fwpmu.h>
 
 #include "WfpCounters.h"
+#include "NormalizedFirewallRule.h"
 
 #include <wil/stl.h>
 #include <wil/resource.h>
@@ -204,7 +205,9 @@ try
 				{
 					std::printf(
 					    "   Filter %ls in unknown sublayer %ls\n",
-					    current_fwpm_filter->displayData.name ? current_fwpm_filter->displayData.name : L"(no name)",
+					    current_fwpm_filter->displayData.name
+					        ? GetEscapedConsoleText(current_fwpm_filter->displayData.name).c_str()
+					        : L"(no name)",
 					    GuidToString(current_fwpm_filter->subLayerKey).c_str());
 				}
 			}
@@ -232,8 +235,9 @@ try
 
 						std::printf(
 						    "   Filter %ls has unknown provider %ls\n",
-						    current_fwpm_filter->displayData.name ? current_fwpm_filter->displayData.name
-						                                          : L"(no name)",
+						    current_fwpm_filter->displayData.name
+						        ? GetEscapedConsoleText(current_fwpm_filter->displayData.name).c_str()
+						        : L"(no name)",
 						    GuidToString(*current_fwpm_filter->providerKey).c_str());
 					}
 				}
@@ -278,10 +282,20 @@ UpdateCalloutsByFilterCounts() noexcept
 			    });
 			if (found_callout == ReadWfpCallouts().end())
 			{
-				std::printf(
-				    "  ** WARNING: Filter %ls references a callout that is not present on the system: %ls\n",
-				    current_fwpm_filter.name.value.c_str(),
-				    GuidToString(current_fwpm_filter.action_type.calloutKey).c_str());
+				// the strings allocate, and the WFP load thread has no handler; a failure must not stop the counting
+				try
+				{
+					std::printf(
+					    "  ** WARNING: Filter %ls references a callout that is not present on the system: %ls\n",
+					    GetEscapedConsoleText(current_fwpm_filter.name.value).c_str(),
+					    GuidToString(current_fwpm_filter.action_type.calloutKey).c_str());
+				}
+				catch (...)
+				{
+					std::printf(
+					    "  ** WARNING: Filter id %llu references a callout that is not present on the system\n",
+					    current_fwpm_filter.filterId);
+				}
 			}
 			else
 			{

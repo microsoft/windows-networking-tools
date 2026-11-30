@@ -135,7 +135,7 @@ LoadWfpCallouts() noexcept;
 std::vector<CalloutDetails>&
 ReadWfpCallouts() noexcept;
 void
-WriteWfpCallouts() noexcept;
+WriteWfpCallouts();
 void
 WriteThirdPartyCalloutDetails() noexcept;
 
@@ -170,7 +170,7 @@ LoadWfpSubLayers() noexcept;
 const std::vector<SubLayerDetails>&
 ReadWfpSubLayers() noexcept;
 void
-WriteWfpSubLayers() noexcept;
+WriteWfpSubLayers();
 void
 ResetSubLayerFilterCounts() noexcept;
 
@@ -200,7 +200,7 @@ LoadWfpProviders() noexcept;
 const std::vector<ProviderDetails>&
 ReadWfpProviders() noexcept;
 void
-WriteWfpProviders() noexcept;
+WriteWfpProviders();
 void
 ResetProviderFilterCounts() noexcept;
 

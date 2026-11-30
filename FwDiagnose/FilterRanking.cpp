@@ -96,7 +96,7 @@ PrintRanking(
 		    L"    [{} {}] '{}'",
 		    ruleName.*count,
 		    unit,
-		    FirewallRuleTextToString(ruleName.ruleName.c_str()));
+		    GetEscapedConsoleText(FirewallRuleTextToString(ruleName.ruleName.c_str())));
 		if (ruleName.ruleCount > 1)
 		{
 			text += std::format(L"  [{} rules match this name]", ruleName.ruleCount);

@@ -55,4 +55,4 @@ Use the published binaries in `LatestBuilds\` to run the tool, and a fresh build
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `6ca81b1`. They were written by reading the code; the tool was not run to produce them.
+These documents describe the source at commit `d1201f7`, plus the uncommitted Review 10 changes to `-analyze-inbound-rules` (JSON export and console cleanup) and the console escaping of rule, WFP, and package text. They were written by reading the code; the Review 10 output examples come from running the tool.

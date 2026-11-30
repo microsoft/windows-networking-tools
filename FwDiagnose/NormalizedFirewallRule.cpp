@@ -335,7 +335,10 @@ ExpandString(const std::wstring& original_filename, HRESULT& error)
 			error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
 			if (VerboseOutputEnabled())
 			{
-				std::printf("Failed to ExpandEnvironmentStrings(%ls) (0x%lx)\n", original_filename.c_str(), error);
+				std::printf(
+				    "Failed to ExpandEnvironmentStrings(%ls) (0x%lx)\n",
+				    GetEscapedConsoleText(original_filename).c_str(),
+				    error);
 			}
 			expanded_string = {};
 			break;
@@ -401,7 +404,10 @@ ProcessForStringResource(std::wstring& string_value)
 	{
 		if (VerboseOutputEnabled())
 		{
-			std::printf("Failed to expand the file name '%ls' (0x%lx)\n", file_name.c_str(), expand_error);
+			std::printf(
+			    "Failed to expand the file name '%ls' (0x%lx)\n",
+			    GetEscapedConsoleText(file_name).c_str(),
+			    expand_error);
 		}
 		return;
 	}
@@ -413,7 +419,10 @@ ProcessForStringResource(std::wstring& string_value)
 		const auto gle = GetLastError();
 		if (VerboseOutputEnabled())
 		{
-			std::printf("Failed to LoadLibraryExW(%ls) (0x%lx)\n", expanded_file_name.c_str(), HRESULT_FROM_WIN32(gle));
+			std::printf(
+			    "Failed to LoadLibraryExW(%ls) (0x%lx)\n",
+			    GetEscapedConsoleText(expanded_file_name).c_str(),
+			    HRESULT_FROM_WIN32(gle));
 		}
 		return;
 	}
@@ -435,7 +444,7 @@ ProcessForStringResource(std::wstring& string_value)
 		{
 			std::printf(
 			    "Failed to convert string index '%ls' to a number: 0x%lx\n",
-			    string_index.c_str(),
+			    GetEscapedConsoleText(string_index).c_str(),
 			    conversion_error); // NOLINT(clang-diagnostic-format)
 		}
 		return;
@@ -452,7 +461,7 @@ ProcessForStringResource(std::wstring& string_value)
 		{
 			std::printf(
 			    "Failed to LoadStringW(%ls, %u) (0x%lx)\n",
-			    expanded_file_name.c_str(),
+			    GetEscapedConsoleText(expanded_file_name).c_str(),
 			    converted_value,
 			    HRESULT_FROM_WIN32(gle));
 		}
@@ -913,6 +922,64 @@ FirewallRuleTextToString(PCWSTR value)
 	return value;
 }
 
+//
+// GetEscapedConsoleText
+//
+// Makes text read from a firewall rule safe to print on the console, so a rule cannot start a new line, overwrite
+// the current one, or send a terminal escape sequence. Every console printer of rule text calls this; the JSON report
+// escapes the same characters itself. Control characters (U+0000-U+001F, U+007F-U+009F) and the line and paragraph
+// separators (U+2028, U+2029) print as \n, \r, \t, or \uXXXX. A backslash prints unchanged, as rule paths are full of
+// them, so a rule that holds the two characters \n prints the same as one that holds a line feed; the JSON report
+// tells them apart. Other format characters, such as bidirectional marks in localized names, print unchanged.
+//
+// Parameters:
+//   text [in] - rule text
+//
+// Returns:
+//   The text, unchanged when it has no control characters.
+//
+std::wstring
+GetEscapedConsoleText(std::wstring_view text)
+{
+	const auto needs_escape = [](wchar_t ch) noexcept
+	{
+		return ch < L'\x20' || (ch >= L'\x7F' && ch <= L'\x9F') || ch == L'\x2028' || ch == L'\x2029';
+	};
+	if (std::ranges::none_of(text, needs_escape))
+	{
+		return std::wstring{text};
+	}
+
+	std::wstring result;
+	result.reserve(text.size() + 16);
+	for (const auto ch : text)
+	{
+		switch (ch)
+		{
+		case L'\n':
+			result += L"\\n";
+			break;
+		case L'\r':
+			result += L"\\r";
+			break;
+		case L'\t':
+			result += L"\\t";
+			break;
+		default:
+			if (needs_escape(ch))
+			{
+				result += std::format(L"\\u{:04X}", static_cast<uint32_t>(ch));
+			}
+			else
+			{
+				result += ch;
+			}
+			break;
+		}
+	}
+	return result;
+}
+
 std::wstring
 NormalizedFirewallRule::FieldNotAvailableText() const
 {
@@ -938,7 +1005,7 @@ NormalizedFirewallRule::PrintRule() const
 	{
 		result.append(label);
 		result.append(L": ");
-		result.append(value);
+		result.append(GetEscapedConsoleText(value));
 		result += L'\n';
 	};
 
@@ -1157,8 +1224,8 @@ NormalizedFirewallRule::ReportListWithNoEntries(PCSTR list_description) const
 	    "  ** Firewall rule has a %hs with an entry count > 0 but no entries - treating it as empty. Rule Name: %ls, "
 	    "RuleId: %ls\n",
 	    list_description,
-	    rule_name.value.c_str(),
-	    rule_id.c_str());
+	    GetEscapedConsoleText(rule_name.value).c_str(),
+	    GetEscapedConsoleText(rule_id).c_str());
 }
 
 void
@@ -1224,7 +1291,10 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 		const auto gle = GetLastError();
 		if (DebugOutputEnabled())
 		{
-			std::printf("Failed to FindFirstFileExW(%ls) (0x%lx)\n", expanded_string.c_str(), HRESULT_FROM_WIN32(gle));
+			std::printf(
+			    "Failed to FindFirstFileExW(%ls) (0x%lx)\n",
+			    GetEscapedConsoleText(expanded_string).c_str(),
+			    HRESULT_FROM_WIN32(gle));
 		}
 
 		local_application_exists = false;
@@ -1257,7 +1327,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 		{
 			std::printf(
 			    "Failed to ConvertStringSidToSid(%ls) (0x%lx)\n",
-			    fw_rule->wszLocalUserOwner,
+			    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
 			    HRESULT_FROM_WIN32(gle));
 		}
 		successfully_resolved_user_name = false;
@@ -1299,7 +1369,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 				{
 					std::printf(
 					    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
-					    fw_rule->wszLocalUserOwner,
+					    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
 					    HRESULT_FROM_WIN32(gle));
 				}
 
@@ -1322,16 +1392,16 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 				{
 					std::printf(
 					    "Successfully converted LocalUserOwner SID %ls to %ls\n",
-					    fw_rule->wszLocalUserOwner,
-					    local_user_owner_name.c_str());
+					    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
+					    GetEscapedConsoleText(local_user_owner_name).c_str());
 				}
 				else
 				{
 					std::printf(
 					    "Successfully converted LocalUserOwner SID %ls to %ls\\%ls\n",
-					    fw_rule->wszLocalUserOwner,
-					    local_user_domain_name.c_str(),
-					    local_user_owner_name.c_str());
+					    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
+					    GetEscapedConsoleText(local_user_domain_name).c_str(),
+					    GetEscapedConsoleText(local_user_owner_name).c_str());
 				}
 			}
 		}
@@ -1342,7 +1412,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 			{
 				std::printf(
 				    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
-				    fw_rule->wszLocalUserOwner,
+				    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
 				    HRESULT_FROM_WIN32(gle));
 			}
 
@@ -1919,43 +1989,53 @@ PortKeywordToString(DWORD keyword)
 	return result;
 }
 
-// Prints the same lines for every rule: fields that are empty print a placeholder, fields the rule's schema version
-// cannot carry print NormalizedFirewallRule::FieldNotAvailableText(), and fields the IP protocol does not use print a
-// not-applicable placeholder (ports and ICMP type/codes share a union in FW_RULE, so only one of them is valid).
-std::wstring
-PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
+//
+// ReturnRuleContentFields
+//
+// Returns the fields PrintRuleContents prints for a rule, so the console and the JSON report can be
+// written from the same values. Every rule has the same fields: fields that are empty have a placeholder,
+// fields the rule's schema version cannot carry have NormalizedFirewallRule::FieldNotAvailableText(), and
+// fields the IP protocol does not use have a not-applicable placeholder (ports and ICMP type/codes share a
+// union in FW_RULE, so only one of them is valid).
+//
+// Parameters:
+//   rule_details [in] - the rule to describe
+//
+// Returns:
+//   The fields in console order, starting with the description; the rule name is not included.
+//
+std::vector<RuleContentField>
+ReturnRuleContentFields(const NormalizedFirewallRule& rule_details)
 {
 	const auto* fw_rule = rule_details.fw_rule;
-	std::wstring return_string = std::format(
-	    L"       {} : Rule Name: {}\n",
-	    counter,
-	    rule_details.rule_name.value.empty() ? L"<empty>" : rule_details.rule_name.value);
-	const auto append_line = [&](std::wstring_view label, std::wstring_view value)
+	std::vector<RuleContentField> fields;
+	const auto append_line = [&](PCWSTR json_key, PCWSTR label, std::wstring value)
 	{
-		return_string.append(std::format(L"           {}: {}\n", label, value));
+		fields.push_back({json_key, label, std::move(value)});
 	};
 
 	append_line(
+	    L"description",
 	    L"Description",
 	    rule_details.rule_description.empty() ? std::wstring{FirewallRuleNoValueText} : rule_details.rule_description);
 
-	if (rule_details.missing_package_family_name || rule_details.missing_package_id)
-	{
-		return_string.append(L"           Inbound rule targeting an application that is not installed\n");
-	}
-
-	append_line(L"Local Service", details::ConditionTextToString(fw_rule->wszLocalService, L"any service"));
-	append_line(L"Application", details::ConditionTextToString(fw_rule->wszLocalApplication, L"any application"));
 	append_line(
-	    L"Package Family Name",
+	    L"localService", L"Local Service", details::ConditionTextToString(fw_rule->wszLocalService, L"any service"));
+	append_line(
+	    L"application",
+	    L"Application",
+	    details::ConditionTextToString(fw_rule->wszLocalApplication, L"any application"));
+	append_line(
+	    L"packageFamilyName", L"Package Family Name",
 	    rule_details.SupportsFieldsFromVersion(FW_BINARY_VERSION_33)
 	        ? details::ConditionTextToString(fw_rule->wszPackageFamilyName, L"any package family")
 	        : rule_details.FieldNotAvailableText());
-	append_line(L"Package ID", details::ConditionTextToString(fw_rule->wszPackageId, L"any package"));
+	append_line(L"packageId", L"Package ID", details::ConditionTextToString(fw_rule->wszPackageId, L"any package"));
 
 	if (rule_details.successfully_resolved_user_name.value_or(false))
 	{
 		append_line(
+		    L"user",
 		    L"User",
 		    std::format(
 		        L"{}\\{}",
@@ -1964,14 +2044,14 @@ PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 	}
 	else if (!fw_rule->wszLocalUserOwner || fw_rule->wszLocalUserOwner[0] == L'\0')
 	{
-		append_line(L"User", details::NotRestrictedText(L"all users"));
+		append_line(L"user", L"User", details::NotRestrictedText(L"all users"));
 	}
 	else
 	{
-		append_line(L"User", std::format(L"{} (not resolved)", fw_rule->wszLocalUserOwner));
+		append_line(L"user", L"User", std::format(L"{} (not resolved)", fw_rule->wszLocalUserOwner));
 	}
 	append_line(
-	    L"Local User Authorization List",
+	    L"localUserAuthorizationList", L"Local User Authorization List",
 	    details::ConditionTextToString(fw_rule->wszLocalUserAuthorizationList, L"any local user"));
 
 	// keywords are the restriction when a side has no subnets or ranges; otherwise both apply
@@ -1990,12 +2070,15 @@ PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 	const DWORD dynamic_keyword_address_count = rule_details.SupportsFieldsFromVersion(FW_BINARY_VERSION_31)
 	                                                ? fw_rule->RemoteDynamicKeywordAddresses.dwNumIds
 	                                                : 0;
-	append_line(L"Local Addresses Constraints", address_constraints_to_string(fw_rule->LocalAddresses, 0));
 	append_line(
-	    L"Remote Addresses Constraints",
+	    L"localAddressConstraints",
+	    L"Local Addresses Constraints",
+	    address_constraints_to_string(fw_rule->LocalAddresses, 0));
+	append_line(
+	    L"remoteAddressConstraints", L"Remote Addresses Constraints",
 	    address_constraints_to_string(fw_rule->RemoteAddresses, dynamic_keyword_address_count));
 	append_line(
-	    L"Target Address Constraints",
+	    L"targetAddressConstraints", L"Target Address Constraints",
 	    IsAnyAddressSpecified(fw_rule) ? L"address subnets or ranges are specified"
 	                                   : L"(not restricted by address subnets or ranges)");
 
@@ -2026,16 +2109,20 @@ PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 	const auto not_applicable = std::format(L"(not applicable to {})", protocol_string);
 
 	append_line(
-	    L"Protocol",
+	    L"protocol", L"Protocol",
 	    protocol == FW_IP_PROTOCOL_ANY ? details::NotRestrictedText(L"any protocol") : protocol_string);
 	append_line(
-	    L"Local Port Constraints",
+	    L"localPortConstraints", L"Local Port Constraints",
 	    uses_ports ? PortKeywordToString(fw_rule->LocalPorts.wPortKeywords) : not_applicable);
 	append_line(
-	    L"Remote Port Constraints",
+	    L"remotePortConstraints", L"Remote Port Constraints",
 	    uses_ports ? PortKeywordToString(fw_rule->RemotePorts.wPortKeywords) : not_applicable);
-	append_line(L"Local Ports", uses_ports ? details::PortConditionToString(fw_rule->LocalPorts) : not_applicable);
-	append_line(L"Remote Ports", uses_ports ? details::PortConditionToString(fw_rule->RemotePorts) : not_applicable);
+	append_line(
+	    L"localPorts", L"Local Ports", uses_ports ? details::PortConditionToString(fw_rule->LocalPorts) : not_applicable);
+	append_line(
+	    L"remotePorts",
+	    L"Remote Ports",
+	    uses_ports ? details::PortConditionToString(fw_rule->RemotePorts) : not_applicable);
 
 	const auto any_icmp_type_code = details::NotRestrictedText(L"any ICMP type and code");
 	std::wstring icmp_type_codes = not_applicable;
@@ -2047,9 +2134,69 @@ PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 	{
 		icmp_type_codes = details::IcmpTypeCodesToString(fw_rule->V6TypeCodeList, any_icmp_type_code.c_str());
 	}
-	append_line(L"ICMP Type/Code Constraints", icmp_type_codes);
+	append_line(L"icmpTypeCodeConstraints", L"ICMP Type/Code Constraints", icmp_type_codes);
 
+	return fields;
+}
+
+//
+// FormatRuleContents
+//
+// Formats one numbered rule for the console: the normalized rule name, then one line per field.
+//
+// Parameters:
+//   rule_details [in] - the rule the fields describe
+//   counter      [in] - the rule's number in its list
+//   fields       [in] - the rule's fields, from ReturnRuleContentFields
+//   notice       [in] - whether to print the line saying the rule's app package is not installed, when an earlier
+//                       analysis marked the package missing
+//
+// Returns:
+//   The text, each line ending with a newline.
+//
+std::wstring
+FormatRuleContents(
+    const NormalizedFirewallRule& rule_details,
+    size_t counter,
+    const std::vector<RuleContentField>& fields,
+    MissingPackageNotice notice)
+{
+	std::wstring return_string = std::format(
+	    L"       {} : Rule Name: {}\n",
+	    counter,
+	    rule_details.rule_name.value.empty() ? L"<empty>" : GetEscapedConsoleText(rule_details.rule_name.value));
+	for (size_t index = 0; index < fields.size(); ++index)
+	{
+		return_string.append(
+		    std::format(L"           {}: {}\n", fields[index].label, GetEscapedConsoleText(fields[index].value)));
+		// the notice follows the description
+		if (index == 0 && notice == MissingPackageNotice::Print &&
+		    (rule_details.missing_package_family_name || rule_details.missing_package_id))
+		{
+			return_string.append(L"           Inbound rule targeting an application that is not installed\n");
+		}
+	}
 	return return_string;
+}
+
+//
+// PrintRuleContents
+//
+// Formats one numbered rule with the same labels for every schema version and protocol, including the
+// not-installed notice when an earlier analysis marked the rule's app package missing.
+//
+// Parameters:
+//   rule_details [in] - the rule to print
+//   counter      [in] - the rule's number in its list
+//
+// Returns:
+//   The text, each line ending with a newline.
+//
+std::wstring
+PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
+{
+	return FormatRuleContents(
+	    rule_details, counter, ReturnRuleContentFields(rule_details), MissingPackageNotice::Print);
 }
 
 //

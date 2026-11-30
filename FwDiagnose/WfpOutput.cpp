@@ -1,4 +1,4 @@
-﻿// Copyright (c) Microsoft Corporation.
+// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
 #include <algorithm>
@@ -95,8 +95,8 @@ OutputWfpDetails()
 			    callout.callout_id,
 			    callout.referenced_by_filter_count_enabled,
 			    callout.referenced_by_filter_count_disabled,
-			    internal_string.empty() ? callout.name.c_str() : internal_string.c_str(),
-			    callout.driver_name.empty() ? L"(hidden)" : callout.driver_name.c_str());
+			    GetEscapedConsoleText(internal_string.empty() ? callout.name : internal_string).c_str(),
+			    callout.driver_name.empty() ? L"(hidden)" : GetEscapedConsoleText(callout.driver_name).c_str());
 
 			for (const auto& current_fwpm_filter : filter_details)
 			{
@@ -116,9 +116,9 @@ OutputWfpDetails()
 					std::printf(
 					    "        - filter id %llu : [filter name: %ls] [layer: %hs] [sublayer: %ls]\n",
 					    current_fwpm_filter.filterId,
-					    current_fwpm_filter.name.value.c_str(),
+					    GetEscapedConsoleText(current_fwpm_filter.name.value).c_str(),
 					    FwpmLayerToString(current_fwpm_filter.layerKey).c_str(),
-					    filter_sublayer.c_str());
+					    GetEscapedConsoleText(filter_sublayer).c_str());
 				}
 			}
 		}
@@ -137,7 +137,7 @@ OutputWfpDetails()
 				    GuidToString(callout.callout_key).c_str(),
 				    callout.referenced_by_filter_count_enabled,
 				    callout.referenced_by_filter_count_disabled,
-				    internal_string.empty() ? callout.name.c_str() : internal_string.c_str());
+				    GetEscapedConsoleText(internal_string.empty() ? callout.name : internal_string).c_str());
 			}
 		}
 	}

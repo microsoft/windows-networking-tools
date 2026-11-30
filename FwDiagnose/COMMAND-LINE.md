@@ -20,16 +20,19 @@ Option names are case-insensitive and use a single leading `-`. With no argument
 
 On 64-bit Windows, the 32-bit build skips the check for missing application files and says so, because redirection would make existing files look missing. Use the 64-bit build for that check.
 
-Prompts accept `y` (delete this one), `n` (keep it), `s` (skip the rest of this category in this store), and `a` (delete the rest of this category in this store without asking). For duplicates, `y` deletes all but one. If the duplicates have different names, a second prompt asks which name to keep; rules without a name are listed by the rule ID of the first of them. Every prompt asks again until it gets a valid answer. At the console that includes the end of input (Ctrl+Z): it is not an answer, so the question is asked again. When input is redirected from a file, a pipe, or `NUL` and runs out, no answer can come, so nothing further is deleted: that prompt counts as `s`, or leaves that group of duplicates alone. `-remove-callouts` prompts the same way, and redirected input that runs out answers `n`.
+Prompts accept `y` (delete this one), `n` (keep it), `s` (skip the rest of this category in this store), and `a` (delete the rest of this category in this store without asking). For duplicates, `y` deletes all but one. If the duplicates have different names, a second prompt asks which name to keep; rules without a name are listed by the rule ID of the first of them. Each choice is followed by `[rule id: <ID>]`, the rule ID of the rule that choice keeps, so names that print alike on the console can be told apart. Every prompt asks again until it gets a valid answer. At the console that includes the end of input (Ctrl+Z): it is not an answer, so the question is asked again. When input is redirected from a file, a pipe, or `NUL` and runs out, no answer can come, so nothing further is deleted: that prompt counts as `s`, or leaves that group of duplicates alone. `-remove-callouts` prompts the same way, and redirected input that runs out answers `n`.
 
 Under `-clean-rules`, the SID-owner analysis leaves out rules the missing-application phase already deleted, so it reports what is prompted next. Filter rankings come from the WFP filters read once before any deletion, so they still include rules deleted earlier in the run.
 
 `-analyze-inbound-rules` details:
 
-- Despite the help text saying "active", it includes disabled rules and counts them separately.
+- It covers inbound Allow and Allow-bypass rules, enabled and disabled, and counts them separately.
 - Rules are grouped as Private only, Domain (without Public), or Public (with any other profile).
-- A Private or Domain rule equivalent to a Public rule moves to a fourth group, because it is effectively open on Public too. Equivalence ignores profile and enabled state. For Private rules it also ignores the Local Subnet keyword.
+- A Private or Domain rule equivalent to a Public rule moves to a fourth group, "Equivalent to Public". Equivalence compares rule content between rules with the same target (application, System, NT Service, or neither): it ignores rule ID, name, description, schema version, profiles, and enabled state, compares text without regard to case, and for Private rules also ignores the Local Subnet keyword. Because enabled state is ignored, the matching Public rule may be disabled, so the rule is not necessarily open on Public networks.
+- `-verbose` lists the rules by target, sorted by name and then rule ID, and lists every Public rule each Equivalent to Public rule matches.
+- Rules deleted earlier in the same run by `-clean-rules` are left out, and the console says how many.
 - This is an analysis classification; the rules are not changed.
+- The output does not depend on the order the rules were read in, or on `-analyze-rules` or `-clean-rules` running first. Review 10 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) has examples of both outputs.
 
 ### Shields Up
 
@@ -99,11 +102,12 @@ If restoration fails, the tool prints a recommendation to reboot. See [Known iss
 
 `-json` rules:
 
-- It may appear only with `-analyze-rules`, `-clean-rules`, Shields Up commands, and `-verbose`, and needs at least one of the first three. Anything else fails before any work is done.
+- It may appear only with `-analyze-rules`, `-clean-rules`, `-analyze-inbound-rules`, Shields Up commands, and `-verbose`, and needs at least one of the first four. Anything else fails before any work is done.
 - The path is the next argument and cannot begin with `-`. `-json` may appear only once.
-- `-analyze-rules` and `-clean-rules` are fully exported: firewall-profile configuration, and per store the rule status, application, app-package, and SID-owner analyses, filter rankings, duplicate analysis, and, for `-clean-rules`, the deletion history (`cleanup`) and a `cleanupSummary`. Rule entries include the rule's package (`packageId`, `packageIdSource`, `packageFamilyName`). A Shields Up change exports only the firewall-profile configuration; its result has a `json_export_incomplete` warning, and the console prints a NOTE.
-- Each result's `status` is `completed` when every profile, store, and store section completed, `failed` when the firewall profiles could not be collected, and `partial` otherwise. `run.status` is `completed` when the run reached the end with exit code `0` and every result completed, `partial` if it reached the end otherwise, and `failed` if it stopped early.
+- `-analyze-rules` and `-clean-rules` are fully exported: firewall-profile configuration, and per store the rule status, application, app-package, and SID-owner analyses, filter rankings, duplicate analysis, and, for `-clean-rules`, the deletion history (`cleanup`) and a `cleanupSummary`. Rule entries include the rule's package (`packageId`, `packageIdSource`, `packageFamilyName`). `-analyze-inbound-rules` is fully exported as its own result (`analyze_inbound_rules`), with an `inboundRuleAnalysis` section per store. A Shields Up change exports only the firewall-profile configuration; its result has a `json_export_incomplete` warning, and the console prints a NOTE.
+- Each result's `status` is `completed` when every profile and store section completed and every store completed, was not present, or was skipped, `failed` when the firewall profiles could not be collected, and `partial` otherwise. `run.status` is `completed` when the run reached the end with exit code `0` and every result completed, `partial` if it reached the end otherwise, and `failed` if it stopped early.
 - The debug trace (`g_debugOutputEnabled`, which no switch enables) is console-only. The errors it prints are in the JSON report.
+- The JSON report and the console output come from the same results and never report different or contrary data. The JSON may add detail the console does not print, such as rule IDs, raw codes, and diagnostics. Rule names print normalized (lowercase) in the console; the `ruleId` and `name` of JSON rule entries keep their original spelling, while some JSON fields, such as `filterRankings.ruleName`, carry the normalized name the console prints.
 - Each profile and store record has its own `status` and `diagnostics`, separate from the findings. Store status is `completed`, `not_present`, `not_collected`, `failed`, or `skipped` (a read-only store with rules, under `-clean-rules`).
 - The file is created and truncated at startup, held open exclusively, and written only at the end. If the process dies, the file is empty.
 - `-jsonl` appears in the plan but is not implemented.
@@ -170,8 +174,8 @@ FwDiagnose.exe -analyze-rules -verbose
 # Rule analysis with a JSON report
 FwDiagnose.exe -analyze-rules -json .\report.json
 
-# Inbound exposure (run separately: -json rejects this command)
-FwDiagnose.exe -analyze-inbound-rules
+# Inbound exposure, with a JSON report
+FwDiagnose.exe -analyze-inbound-rules -json .\inbound.json
 
 # Lock down the Public profile
 FwDiagnose.exe -enable-shields-up:public

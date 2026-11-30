@@ -9,6 +9,7 @@
 #include <fwpmu.h>
 
 #include "WfpCounters.h"
+#include "NormalizedFirewallRule.h"
 
 #include <wil/stl.h>
 #include <wil/resource.h>
@@ -284,7 +285,7 @@ ResetSubLayerFilterCounts() noexcept
 }
 
 void
-WriteWfpSubLayers() noexcept
+WriteWfpSubLayers()
 {
 	std::printf(
 	    "\n"
@@ -307,7 +308,8 @@ WriteWfpSubLayers() noexcept
 		{
 			std::printf(
 			    "      %ls [weight %hu]\n",
-			    sublayer.displayName.empty() ? L"(no display name)" : sublayer.displayName.c_str(),
+			    sublayer.displayName.empty() ? L"(no display name)"
+			                                 : GetEscapedConsoleText(sublayer.displayName).c_str(),
 			    sublayer.weight);
 		}
 	}
@@ -316,7 +318,7 @@ WriteWfpSubLayers() noexcept
 	{
 		for (const auto& sublayer : g_all_sublayers)
 		{
-			std::printf("    %ls\n", SublayerToString(sublayer).c_str());
+			std::printf("    %ls\n", GetEscapedConsoleText(SublayerToString(sublayer)).c_str());
 		}
 		std::printf("\n");
 	}
@@ -438,7 +440,7 @@ PrintSublayerFilterDetails()
 			    "    %ls : [filter count: %zu] %ls (disabled: %zu, persistent: %zu)\n",
 			    GuidToString(sublayer.subLayerKey).c_str(),
 			    sublayer.filterCount,
-			    sublayer.displayName.c_str(),
+			    GetEscapedConsoleText(sublayer.displayName).c_str(),
 			    sublayer.disabledFilterCount,
 			    sublayer.persistentFilterCount);
 		}

@@ -9,6 +9,7 @@
 #include <fwpmu.h>
 
 #include "WfpCounters.h"
+#include "NormalizedFirewallRule.h"
 
 #include <wil/stl.h>
 #include <wil/resource.h>
@@ -149,7 +150,7 @@ ResetProviderFilterCounts() noexcept
 }
 
 void
-WriteWfpProviders() noexcept
+WriteWfpProviders()
 {
 	std::printf(
 	    "\n"
@@ -172,7 +173,8 @@ WriteWfpProviders() noexcept
 		{
 			std::printf(
 			    "      %ls\n",
-			    provider.displayName.empty() ? L"(no display name)" : provider.displayName.c_str());
+			    provider.displayName.empty() ? L"(no display name)"
+			                                 : GetEscapedConsoleText(provider.displayName).c_str());
 		}
 	}
 
@@ -180,7 +182,7 @@ WriteWfpProviders() noexcept
 	{
 		for (const auto& provider : g_all_providers)
 		{
-			std::printf("    %ls\n", ProviderToString(provider).c_str());
+			std::printf("    %ls\n", GetEscapedConsoleText(ProviderToString(provider)).c_str());
 		}
 	}
 }
@@ -308,7 +310,7 @@ PrintProviderFilterDetails()
 			continue;
 		}
 
-		const auto built_in_provider_string = ProviderToString(provider);
+		const auto built_in_provider_string = GetEscapedConsoleText(ProviderToString(provider));
 		std::printf(
 		    "    %ls : [filter count: %zu] %ls (disabled filters: %zu, persistent filters: %zu)\n",
 		    GuidToString(provider.providerKey).c_str(),

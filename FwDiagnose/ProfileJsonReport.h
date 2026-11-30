@@ -14,6 +14,7 @@
 #include "UserOwnerAnalysis.h"
 #include "FilterRanking.h"
 #include "DuplicateAnalysis.h"
+#include "InboundProfileAnalysis.h"
 #include "RuleDeletion.h"
 
 struct FirewallPolicyObjects;
@@ -82,6 +83,9 @@ bool
 ProfileJsonReportHasIncompleteCommand();
 void
 FinishProfileJsonReport(int exitCode, ReportRunOutcome outcome);
+// releases the report without writing it; call before COM is uninitialized, since the report holds WinRT objects
+void
+CloseProfileJsonReport() noexcept;
 void
 WriteFirewallProfileJson(const FirewallProfileData& profile, PCWSTR command);
 void
@@ -126,3 +130,12 @@ WriteCleanupSkippedStoreJson(const FirewallPolicyObjects& policy, PCWSTR command
 void
 WriteStoreInterruptedJson(
     const FirewallPolicyObjects& policy, PCWSTR command, PCWSTR step, HRESULT error, PCSTR detail);
+
+// writes the store record of a store whose rules could not be loaded, which -analyze-inbound-rules does not analyze
+void
+WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, PCWSTR command);
+
+// writes the store record with its inboundRuleAnalysis; a store that is not present is not_present with zero counts
+void
+WriteInboundProfileAnalysisJson(
+    const FirewallPolicyObjects& policy, const InboundProfileAnalysis& analysis, PCWSTR command);

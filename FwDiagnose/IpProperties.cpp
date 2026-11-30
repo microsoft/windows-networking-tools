@@ -7,6 +7,7 @@
 #include <wil/resource.h>
 
 #include "FwDiagnose.h"
+#include "NormalizedFirewallRule.h"
 
 namespace
 {
@@ -264,8 +265,8 @@ try
 		return_string.insert(return_string.size(), space_count, L' ');
 		return_string += wil::str_printf<std::wstring>(
 		    L"Interface: %ls (%ls)\n",
-		    found_interface.l2_interface_row->Alias,
-		    found_interface.l2_interface_row->Description);
+		    GetEscapedConsoleText(found_interface.l2_interface_row->Alias).c_str(),
+		    GetEscapedConsoleText(found_interface.l2_interface_row->Description).c_str());
 
 		return_string.insert(return_string.size(), space_count, L' ');
 		return_string += wil::str_printf<std::wstring>(
@@ -328,8 +329,8 @@ try
 		return_string.insert(return_string.size(), space_count, L' ');
 		return_string += wil::str_printf<std::wstring>(
 		    L"Interface: %ls (%ls)\n",
-		    found_interface.l2_interface_row->Alias,
-		    found_interface.l2_interface_row->Description);
+		    GetEscapedConsoleText(found_interface.l2_interface_row->Alias).c_str(),
+		    GetEscapedConsoleText(found_interface.l2_interface_row->Description).c_str());
 
 		return_string.insert(return_string.size(), space_count, L' ');
 		return_string += wil::str_printf<std::wstring>(
