@@ -28,6 +28,7 @@ Last updated 2026-11-30, on branch `khorton/FirewallRuleAnalysis`. Review 10 (`-
    - `WriteWfpFilters` is still `noexcept` (`WfpFilters.cpp` and `WfpCounters.h`), but with `-verbose` it calls `PrintSublayerFilterDetails` and `PrintProviderFilterDetails`, which allocate. Remove `noexcept` as was done for the other three `Write*` functions. Its only caller, `OutputWfpDetails`, runs inside the `wmain` handlers.
    - `RestoreDeletedFilters` (`WfpCallouts.cpp`) still calls `GuidToString(filter->providerContextKey)` without a guard in the `FWP_E_PROVIDER_CONTEXT_NOT_FOUND` prints. If that allocation throws, the restore stops partway through. Guard it the same way as the session-name print.
    - Add synthetic WFP event and object tests with CR, LF, and terminal escape sequences, so the WFP printers' escaping is tested directly.
+   - Not yet checked (noticed 2026-11-30): the `-analyze-inbound-rules` console total line may count only the last store analyzed. Confirm it from the source before changing anything.
 6. **Restrict string-resource loading to local paths** (Review 11 round, finding SR-1, Low; the behavior predates Review 11). FwDiagnose usually runs elevated, and `LoadStringResourceModule` (`NormalizedFirewallRule.cpp`) passes the expanded path from a rule's name or description to `LoadLibraryExW` without checking it. A UNC path would make the process connect and authenticate to a remote host (an NTLM relay risk). Writing such a rule normally needs administrator rights. As a separate hardening change, reject UNC and other remote paths before loading, report them with a stable failure code, and test with the injected loader. Consider adding `LOAD_LIBRARY_AS_IMAGE_RESOURCE` only after checking that language and MUI resolution are unchanged.
 7. **Later:** `-jsonl` for `-wfp-events` and `-tcpip-events` (sections 4-6), and formal JSON Schema files (section 7, step 1).
 
@@ -36,10 +37,10 @@ Last updated 2026-11-30, on branch `khorton/FirewallRuleAnalysis`. Review 10 (`-
 1. Propose the console and JSON design (a worked example like Reviews 1-7), and get the user's approval before coding.
 2. Put the analysis in its own module that returns a result. Write both the console text and the JSON from that result, never by querying again. The two outputs must agree (see [Console and JSON agreement](#console-and-json-agreement)).
 3. Add console tests to `tests\FirewallRulePrintTests.cpp` and JSON tests to `tests\ProfileJsonReportTests.cpp`. Use synthetic rules only; never change the machine's firewall state. Check that the console and the JSON written from the same result report the same counts, classifications, and rules.
-4. Build the solution, run the three test executables, and compare live read-only output (`.\x64\Debug\FwDiagnose.exe -analyze-rules [-verbose] -json <path>`) before and after the change.
+4. Build the solution, run the three test executables, and compare live read-only output before and after the change. Run every baseline command in README.md, [Resuming development](README.md#resuming-development), plus the command the review changes, each with and without `-verbose`, and save the output under a git-ignored folder such as `x64\Debug\review-<short hash>\`. The independent build-and-test check in the review round runs the same list of commands. Commands that change firewall or WFP state (`-clean-rules`, Shields Up, callout removal) run only on a test machine, with the user's approval.
 5. Add a Review section to [JSON-REVIEWS.md](JSON-REVIEWS.md) and update COMMAND-LINE.md, ARCHITECTURE.md, and TESTING-PLAN.md.
 6. In the review commit, update "Where we left off" and "What to do next" above and the TESTING-PLAN.md status, so the next session does not start from stale status. A commit cannot contain its own hash, so record the new commit hash (in "Where we left off" and in the README.md "Documentation" paragraph) in a docs-only follow-up commit right after it.
-7. Commit and push only when the user asks.
+7. Commit only when the user asks. The user pushes.
 
 ### Squad agents for each step
 
@@ -47,12 +48,13 @@ Every round that changes code ends with an independent review by **vault** and *
 
 | Step | Agents |
 |---|---|
-| Resume | No agent: build the solution, run the three test executables, and save a read-only `-analyze-rules -json` baseline. |
+| Resume | No agent: run every command in README.md, [Resuming development](README.md#resuming-development): the build, the three test executables, and the read-only baseline commands with and without `-verbose`. |
 | Deletion bug (done) | **forge** fixed it; **tester** wrote the duplicate-phase tests; reviewed by vault, bug-hunter, and security-sdl. |
 | Testable deletions (done) | **forge** added the parameters and moved the functions; **tester** wrote the scripted-answer tests; reviewed by vault, bug-hunter, sal-contracts, and security-sdl. |
 | Review 8 (done) | **cipher** proposed the design; **forge** implemented it; **tester** wrote the tests; reviewed by vault, bug-hunter, and security-sdl. |
 | Review 9 | **forge** audited for unexported output and implemented the design; **tester** wrote the tests; reviewed by code-review and security-review. |
-| 1. Other commands | **forge** and **tester** for each; for callout removal, **sal-contracts** also checks the filter lock and the `TerminateProcess` exit path. |
+| Review 11 (done) | **cipher** proposed the design; **forge** implemented it; **tester** wrote the tests; reviewed by vault, bug-hunter, and security-sdl. |
+| 3. Other commands | **forge** and **tester** for each; for callout removal, **sal-contracts** also checks the filter lock and the `TerminateProcess` exit path. |
 | Later | **sal-contracts** for thread-safe `-jsonl` event recording; **vm-deployer**, only with approval, for the firewall-changing tests (TESTING-PLAN Phases 3-4). |
 
 Follow `.github/copilot-instructions.md`: tabs, CRLF, no BOM; format only the changed lines with clang-format; `.has_value()`; `enum class` rather than bool parameters; `NormalizedString::AlphabeticalCompare` for any sort a user sees. Every new function gets a comment banner with its purpose, its `[in]`/`[out]` parameters, and its return value, and unusual C++ constructs are explained. A function whose purpose is to return a value is named with the `Get` prefix, not `Return` (for example `GetInboundProfileCategory`, not `ReturnInboundProfileCategory`; added 2026-11-29 at the user's request). Existing `Return` names are renamed in a separate cleanup (What to do next, item 4). Source files, tests and documentation are plain ASCII (added 2026-11-29 at the user's request): non-ASCII test data is written as `\uXXXX` escapes, and prose uses ASCII punctuation (no em dashes or curly quotes).
@@ -483,4 +485,4 @@ This document is a plan, not an implementation of the feature. The design uses s
 
 ## 9. Worked output reviews
 
-The worked examples for Reviews 1-10 (console output, JSON, and the decisions each review settled) are in [JSON-REVIEWS.md](JSON-REVIEWS.md). References to "Review N" in this plan point there.
+The worked examples for Reviews 1-11 (console output, JSON, and the decisions each review settled) are in [JSON-REVIEWS.md](JSON-REVIEWS.md). References to "Review N" in this plan point there.
