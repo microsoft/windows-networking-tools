@@ -32,7 +32,7 @@ Under `-clean-rules`, the SID-owner analysis leaves out rules the missing-applic
 - `-verbose` lists the rules by target, sorted by name and then rule ID, and lists every Public rule each Equivalent to Public rule matches.
 - Rules deleted earlier in the same run by `-clean-rules` are left out, and the console says how many.
 - This is an analysis classification; the rules are not changed.
-- The output does not depend on the order the rules were read in, or on `-analyze-rules` or `-clean-rules` running first. Review 10 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) has examples of both outputs.
+- The output does not depend on the order the rules were read in, or on `-analyze-rules` or `-clean-rules` running first. Review 10 in [JSON-REVIEWS.md](JSON-REVIEWS.md) has examples of both outputs.
 
 ### Shields Up
 
