@@ -2,7 +2,7 @@
 
 ## Current status and next steps
 
-Last updated 2026-11-29, on branch `khorton/FirewallRuleAnalysis`. Review 9 is at commit `d1201f7` (pushed). Review 10 (`-analyze-inbound-rules`, section 9) is implemented and tested on top of it and not yet committed.
+Last updated 2026-11-29, on branch `khorton/FirewallRuleAnalysis`. Review 9 is at commit `d1201f7` and Review 10 (`-analyze-inbound-rules`, section 9) at commit `c1d4855`, both pushed.
 
 ### Where we left off
 
@@ -14,12 +14,12 @@ Last updated 2026-11-29, on branch `khorton/FirewallRuleAnalysis`. Review 9 is a
 - **Fixed after resuming:** under `-clean-rules`, duplicate deletion could delete rules the user chose to keep. The missing-application and unresolved-SID phases never set `is_rule_deleted`, and duplicate analysis did not check it; copies of a duplicate share every setting, so the duplicate phase could keep a copy an earlier phase had deleted and delete the copies the user kept. Now all three phases mark the rules they delete, and `AnalyzeDuplicateRules` leaves deleted rules out of the sets (a set with one rule left is not a duplicate). `TestDuplicateAnalysisSkipsDeletedRules` and `TestDeleteDuplicateRulesSkipsDeletedRules` cover the duplicate part; `-analyze-rules` output is unchanged.
 - Review 8 (`19e22a3`): `-clean-rules` reports one action per rule or set of duplicates it proposed, with the decision, approval, and outcome, per-store and total counts, and the read-only stores it skipped. The SID-owner analysis now leaves out rules deleted earlier in the run; filter rankings stay a before-cleanup snapshot.
 - Review 9 (`d1201f7`): computed result and run status, interrupted stores, package identity on every rule entry, path-expansion failures, installed-package SID failures, and `missingLocalProfileRulesRecreated` (section 9).
-- Review 10 (not yet committed): `-analyze-inbound-rules` is fully exported. The analysis moved to the `InboundProfileAnalysis` module, records every matching Public rule, sorts its lists, and leaves out rules deleted earlier in the run. Six console tests in `FirewallRulePrintTests` and three JSON tests in `ProfileJsonReportTests` cover it.
-- Review 10 security fix (not yet committed): every command escapes control characters in firewall-rule, WFP, app-package, and other externally supplied text it prints to the console, through `GetEscapedConsoleText` (see [Console and JSON agreement](#console-and-json-agreement)). Normal text prints unchanged. Tests: `TestEscapedConsoleText`, `TestRuleTextCannotForgeConsoleLines`, `TestInboundRuleTextCannotForgeConsoleLines`, and `TestInboundRuleTextIsEscapedOnlyOnTheConsole`.
+- Review 10 (`c1d4855`): `-analyze-inbound-rules` is fully exported. The analysis moved to the `InboundProfileAnalysis` module, records every matching Public rule, sorts its lists, and leaves out rules deleted earlier in the run. Six console tests in `FirewallRulePrintTests` and three JSON tests in `ProfileJsonReportTests` cover it.
+- Review 10 security fix (`c1d4855`): every command escapes control characters in firewall-rule, WFP, app-package, and other externally supplied text it prints to the console, through `GetEscapedConsoleText` (see [Console and JSON agreement](#console-and-json-agreement)). Normal text prints unchanged. Tests: `TestEscapedConsoleText`, `TestRuleTextCannotForgeConsoleLines`, `TestInboundRuleTextCannotForgeConsoleLines`, and `TestInboundRuleTextIsEscapedOnlyOnTheConsole`.
 
 ### What to do next, in order
 
-1. **Review 10 commit**: review round 3 passed on 2026-11-29 and the work is ready to commit.
+1. **Review 10 commit** (done): committed and pushed as `c1d4855` on 2026-11-29 after review round 3 passed.
 2. **Resolved rule names in the JSON** (requested 2026-11-29; bug-hunter BH-1 in the Review 10 round). Many built-in rules store their name as an indirect string such as `@FirewallAPI.dll,-28502`: a DLL path and a string-table resource ID. `ProcessForStringResource` (`NormalizedFirewallRule.cpp`) already resolves it when the rule is loaded. It expands the path, loads the DLL as a data file, and loads that string ID. The console prints the resolved text, lowercased. The JSON writes the raw `wszName` in every command (`ProfileJsonReport.cpp` rule entries, matched Public rules, and `record.name` in `NormalizedFirewallRule.cpp`), so the name the console shows is missing from the JSON. `NormalizedFirewallRule::PrintRule` also prints the raw string.
    - Decided 2026-11-29: a later commit, not Review 10. JSON rule entries keep the raw `name` and add `resolvedName` with the resolved text in its original case. Until then, the JSON rule `name` of an indirect name is the raw string, and the console shows the resolved text. This is a known exception to [Console and JSON agreement](#console-and-json-agreement).
    - When resolution fails (missing DLL, bad ID), say so in both outputs instead of silently falling back to the raw string.
@@ -1127,7 +1127,7 @@ FwDiagnose derives an app-container SID from each installed package's family nam
 
 ### Review 10: `-analyze-inbound-rules`
 
-Status: implemented and tested 2026-11-29 on top of `d1201f7`, not yet committed (TESTING-PLAN.md). The command line is `-analyze-inbound-rules [-verbose] [-json <path>]`.
+Status: implemented and tested 2026-11-29 on top of `d1201f7`, committed as `c1d4855` (TESTING-PLAN.md). The command line is `-analyze-inbound-rules [-verbose] [-json <path>]`.
 
 The analysis is `AnalyzeInboundProfiles` in `InboundProfileAnalysis.cpp`, which returns one `InboundProfileAnalysis` result. `PrintInboundProfileAnalysis` writes the console text from it and `WriteInboundProfileAnalysisJson` (`ProfileJsonReport.cpp`) writes the JSON from it. `ProcessInboundRules` in `FirewallRules.cpp` only loops over the stores.
 
