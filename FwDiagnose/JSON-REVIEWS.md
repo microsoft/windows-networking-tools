@@ -889,7 +889,7 @@ Both outputs are written from the one `InboundProfileAnalysis` result, use the s
 
 ## Review 11: resolved rule names
 
-Status: implemented 2026-11-29 on top of `07ff146`, with the tester's regression tests (TESTING-PLAN.md) and the review round done; pending the commit. Requested as bug-hunter BH-1 in the Review 10 round.
+Status: implemented and tested 2026-11-29 on top of `07ff146`, committed as `95acc5b` on 2026-11-30 (TESTING-PLAN.md). Requested as bug-hunter BH-1 in the Review 10 round.
 
 Many built-in rules store their name or description as an indirect string such as `@FirewallAPI.dll,-28502`: a module path and a string-table resource ID. FwDiagnose already resolved these for the console, but silently kept the raw text when the resolution failed, and the JSON wrote only the raw text.
 
