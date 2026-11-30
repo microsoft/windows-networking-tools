@@ -558,7 +558,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				    GetEscapedConsoleText(rule.local_user_domain_name).c_str(),
 				    GetEscapedConsoleText(rule.local_user_owner_name).c_str(),
 				    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
+				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+				        .c_str());
 			}
 		}
 	}
@@ -590,6 +591,24 @@ SortRulesByName(std::vector<NormalizedFirewallRule>& normalized_rules)
 	    });
 }
 
+//
+// ReportRuleTextResolutionFailures
+//
+// Prints and writes to the JSON report the store's rule names and descriptions whose string resource could not
+// be resolved. Reported with and without -verbose; the console prints nothing when there are none.
+//
+// Parameters:
+//   policy  [in] - the store, whose record in the JSON report must already be written
+//   command [in] - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//
+static void
+ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, PCWSTR command)
+{
+	const auto failures = GetRuleTextResolutionFailures(policy.normalizedRules);
+	std::printf("%ls", PrintRuleTextResolutionFailures(failures).c_str());
+	WriteRuleTextResolutionFailuresJson(policy, failures, command);
+}
+
 static void
 CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 {
@@ -617,7 +636,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			    wil::str_printf<std::wstring>(
 			        L"A rule has some fields that were not understood and ignored:  %ls:  %ls\n",
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_IGNORED) == FW_RULE_STATUS_IGNORED)
 		{
@@ -626,7 +646,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			    wil::str_printf<std::wstring>(
 			        L"A rule was completely ignored:  %ls:  %ls\n",
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_PARSING_ERROR) == FW_RULE_STATUS_PARSING_ERROR)
 		{
@@ -636,7 +657,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has parsing error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_SEMANTIC_ERROR) == FW_RULE_STATUS_SEMANTIC_ERROR)
 		{
@@ -646,7 +668,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has semantic error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 		else if ((rule.fw_rule->Status & FW_RULE_STATUS_RUNTIME_ERROR) == FW_RULE_STATUS_RUNTIME_ERROR)
 		{
@@ -656,7 +679,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"A rule has runtime error (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 		else
 		{
@@ -666,7 +690,8 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 			        L"    A rule has unknown error status (0x%08X):  %ls:  %ls\n",
 			        rule.fw_rule->Status,
 			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str()));
+			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			            .c_str()));
 		}
 	}
 
@@ -1352,6 +1377,10 @@ ProcessFirewallRules()
 			details::CheckForRulesWithErrorStatus(policy);
 			timer.end();
 
+			details::ReportRuleTextResolutionFailures(
+			    policy,
+			    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+
 			if (VerboseOutputEnabled())
 			{
 				std::printf("\n");
@@ -1525,6 +1554,7 @@ ProcessInboundRules()
 			timer.end();
 
 			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, L"analyze_inbound_rules");
+			details::ReportRuleTextResolutionFailures(policy, L"analyze_inbound_rules");
 		}
 		catch (const wil::ResultException& ex)
 		{

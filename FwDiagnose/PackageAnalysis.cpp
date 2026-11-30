@@ -38,8 +38,9 @@ AnalyzePackageRules(
 				     rule.fw_rule->wszName,
 				     PackageReference::PackageId,
 				     package_id,
-				     rule.rule_name.value.c_str(),
-				     rule.package_identity});
+				     rule.GetRuleNameForConsole(),
+				     rule.package_identity,
+				     rule.rule_text});
 			}
 		}
 
@@ -56,8 +57,9 @@ AnalyzePackageRules(
 				     rule.fw_rule->wszName,
 				     PackageReference::PackageFamilyName,
 				     package_family_name,
-				     rule.rule_name.value.c_str(),
-				     rule.package_identity});
+				     rule.GetRuleNameForConsole(),
+				     rule.package_identity,
+				     rule.rule_text});
 			}
 		}
 	}
@@ -129,7 +131,7 @@ PrintPackageAnalysis(const PackageAnalysis& analysis, AnalysisOutput output)
 			    L"     {}:  '{}'  {}\n",
 			    finding.reference == PackageReference::PackageId ? L"Package-ID" : L"Package-Family-Name",
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.package)),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 	}
 	return text;

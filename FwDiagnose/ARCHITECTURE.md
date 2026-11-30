@@ -190,7 +190,6 @@ Found by reading the code; none were reproduced by running the tool. The rows we
 
 | Issue | Location | Effect |
 |---|---|---|
-| JSON rule names are not resolved | `ProfileJsonReport.cpp` rule entries, `record.name` in `NormalizedFirewallRule.cpp` | For a rule whose name is an indirect string such as `@FirewallAPI.dll,-28502`, the JSON `name` is the raw string while the console shows the resolved text. A known exception to console and JSON agreement; the planned fix adds `resolvedName` ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "What to do next", item 2). |
 
 ### Lower impact
 

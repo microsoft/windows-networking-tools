@@ -40,12 +40,14 @@ struct UnresolvedSidFinding
 	PCWSTR localUserOwnerSid{};
 	UserOwnerResolveFailure reason{UserOwnerResolveFailure::None};
 	HRESULT error{S_OK};
-	// the name with string resources resolved, for the console; empty when the rule has no name
-	PCWSTR displayName{L""};
+	// the console name (NormalizedFirewallRule::GetRuleNameForConsole), copied; empty when the rule has no name
+	std::wstring displayName;
 	// ASCII
 	PCSTR failureText{""};
 	// copied, because the rules are reordered before some findings are written
 	std::optional<RulePackageIdentity> packageIdentity;
+	// copied: the raw and resolved name and description
+	RuleText ruleText;
 };
 
 struct MissingLocalProfileFinding
@@ -55,8 +57,9 @@ struct MissingLocalProfileFinding
 	PCWSTR localUserOwnerSid{};
 	PCWSTR domain{L""};
 	PCWSTR user{L""};
-	PCWSTR displayName{L""};
+	std::wstring displayName;
 	std::optional<RulePackageIdentity> packageIdentity;
+	RuleText ruleText;
 };
 
 struct UserOwnerAnalysis

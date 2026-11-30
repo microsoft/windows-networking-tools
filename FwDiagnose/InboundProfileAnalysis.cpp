@@ -186,7 +186,7 @@ PrintPublicMatches(const InboundRuleEntry& entry)
 		const auto& rule = *match.publicRule;
 		text += std::format(
 		    L"             - Rule Name: {}, RuleId: {}, {}{}\n",
-		    rule.rule_name.value.empty() ? L"<empty>" : GetEscapedConsoleText(rule.rule_name.value),
+		    rule.rule_name.value.empty() ? L"<empty>" : GetEscapedConsoleText(rule.GetRuleNameForConsole()),
 		    GetEscapedConsoleText(FirewallRuleTextToString(rule.fw_rule->wszRuleId)),
 		    rule.is_rule_enabled ? L"Enabled" : L"Disabled",
 		    match.matchIgnoredLocalSubnet ? L", matches only when the Local Subnet address keyword is ignored" : L"");

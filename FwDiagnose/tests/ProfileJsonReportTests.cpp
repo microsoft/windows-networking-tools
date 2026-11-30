@@ -998,6 +998,442 @@ TestInboundRuleTextIsEscapedOnlyOnTheConsole(PCWSTR outputPath)
 }
 
 //
+// GetFakeStringResourceLoader
+//
+// Returns:
+//   A StringResourceLoader over one synthetic module, C:\Fake\res.dll, so string resource references resolve
+//   without loading a DLL. A path containing "%FAIL%" fails to expand and "%DIR%" expands to "C:\Fake"; any other
+//   module fails to load; an ID the module has no string for is not found.
+//
+static const StringResourceLoader&
+GetFakeStringResourceLoader()
+{
+	static int module{};
+	static const std::map<UINT, std::wstring> strings{
+	    {100, L"Mixed\r\nCase Name"},
+	    {121, L"Mixed\r\nCase Description"}};
+	static const StringResourceLoader loader{
+	    .expandPath = [](const std::wstring& path, std::wstring& expanded) -> HRESULT
+	    {
+		    if (path.find(L"%FAIL%") != std::wstring::npos)
+		    {
+			    return HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND);
+		    }
+		    expanded = path;
+		    if (const auto dir = expanded.find(L"%DIR%"); dir != std::wstring::npos)
+		    {
+			    expanded.replace(dir, 5, L"C:\\Fake");
+		    }
+		    return S_OK;
+	    },
+	    .loadModuleAsDataFile = [](const std::wstring& expanded, StringResourceModule& loaded) -> HRESULT
+	    {
+		    if (expanded != L"C:\\Fake\\res.dll")
+		    {
+			    return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+		    }
+		    loaded = StringResourceModule{&module, [](void*) noexcept {}};
+		    return S_OK;
+	    },
+	    .loadString = [](HMODULE, UINT id, std::wstring& text) -> HRESULT
+	    {
+		    const auto found = strings.find(id);
+		    if (found == strings.end())
+		    {
+			    return HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND);
+		    }
+		    text = found->second;
+		    return S_OK;
+	    }};
+	return loader;
+}
+
+// a rule text failure's expected diagnostic
+struct ExpectedRuleTextDiagnostic
+{
+	PCWSTR code{};
+	PCWSTR operation{};
+	// nullptr when the diagnostic has no error
+	PCWSTR hex{};
+};
+
+// a rule's expected JSON rule text; a nullptr text is JSON null
+struct ExpectedRuleTextJson
+{
+	PCWSTR ruleId{};
+	PCWSTR name{};
+	PCWSTR resolvedName{};
+	PCWSTR description{};
+	PCWSTR resolvedDescription{};
+	std::optional<ExpectedRuleTextDiagnostic> nameFailure;
+	std::optional<ExpectedRuleTextDiagnostic> descriptionFailure;
+};
+
+//
+// RuleTextDiagnosticIs
+//
+// Returns:
+//   true when the diagnostic is the warning expected for the property.
+//
+static bool
+RuleTextDiagnosticIs(
+    const winrt::Windows::Data::Json::JsonObject& diagnostic, PCWSTR property, const ExpectedRuleTextDiagnostic& expected)
+{
+	const bool errorIs = expected.hex == nullptr
+	                         ? !diagnostic.HasKey(L"error")
+	                         : diagnostic.HasKey(L"error") &&
+	                               diagnostic.GetNamedObject(L"error").GetNamedString(L"domain") == L"hresult" &&
+	                               diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == expected.hex &&
+	                               std::format(
+	                                   L"0x{:08X}",
+	                                   static_cast<uint32_t>(
+	                                       diagnostic.GetNamedObject(L"error").GetNamedNumber(L"code"))) == expected.hex;
+	return diagnostic.GetNamedString(L"severity") == L"warning" &&
+	       diagnostic.GetNamedString(L"code") == expected.code &&
+	       diagnostic.GetNamedString(L"operation") == expected.operation &&
+	       !diagnostic.GetNamedString(L"message").empty() &&
+	       diagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == property && errorIs;
+}
+
+//
+// RuleTextJsonIs
+//
+// Returns:
+//   true when the rule's JSON entry has the expected raw name and description, resolved text, and failures.
+//
+static bool
+RuleTextJsonIs(const winrt::Windows::Data::Json::JsonObject& entry, const ExpectedRuleTextJson& expected)
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto textIs = [&entry](PCWSTR key, PCWSTR value)
+	{
+		if (!entry.HasKey(key))
+		{
+			return false;
+		}
+		const auto member = entry.GetNamedValue(key);
+		return value == nullptr ? member.ValueType() == JsonValueType::Null
+		                        : member.ValueType() == JsonValueType::String && member.GetString() == value;
+	};
+	const auto resolutionIs = [&entry](PCWSTR key, PCWSTR property, const std::optional<ExpectedRuleTextDiagnostic>& failure)
+	{
+		if (!failure.has_value())
+		{
+			return !entry.HasKey(key);
+		}
+		if (!entry.HasKey(key))
+		{
+			return false;
+		}
+		const auto resolution = entry.GetNamedObject(key);
+		return resolution.Size() == 2 && resolution.GetNamedString(L"status") == L"failed" &&
+		       RuleTextDiagnosticIs(resolution.GetNamedObject(L"diagnostic"), property, *failure);
+	};
+	return textIs(L"ruleId", expected.ruleId) && textIs(L"name", expected.name) &&
+	       textIs(L"resolvedName", expected.resolvedName) && textIs(L"description", expected.description) &&
+	       textIs(L"resolvedDescription", expected.resolvedDescription) &&
+	       resolutionIs(L"nameResolution", L"name", expected.nameFailure) &&
+	       resolutionIs(L"descriptionResolution", L"description", expected.descriptionFailure);
+}
+
+//
+// TestRuleTextResolutionJson
+//
+// Checks the resolved rule names and descriptions in the JSON report, with a fake string resource loader: every
+// rule entry (rule status, findings, duplicate sets, cleanup records, inbound rules and matched Public rules) has
+// the raw name and description, the resolved text, and a diagnostic for each failure, each from its own rule
+// even after the rules are reordered; the inbound contents' description is unchanged; and the store's
+// ruleTextResolutionFailures lists every failure without -verbose, agreeing with the console.
+//
+static void
+TestRuleTextResolutionJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const RuleTextResolver resolver = [](PCWSTR raw)
+	{
+		return GetResolvedRuleText(raw, GetFakeStringResourceLoader());
+	};
+	InboundFixtureRules fixture;
+	fixture.Add(L"{rt-dom}", L"@%DIR%\\res.dll,-100", FW_PROFILE_TYPE_DOMAIN, InboundFixtureTarget::Application, 7200)
+	    .wszDescription = fixture.Text(L"@%DIR%\\missing.dll,-5");
+	fixture.Add(L"{rt-pub}", L"@%DIR%\\res.dll,999", FW_PROFILE_TYPE_PUBLIC, InboundFixtureTarget::Application, 7200)
+	    .wszDescription = fixture.Text(L"@%DIR%\\res.dll,-121");
+	fixture.Add(L"{rt-plain}", L"Plain", FW_PROFILE_TYPE_DOMAIN, InboundFixtureTarget::Application, 7300);
+	fixture.Add(L"{rt-bad}", L"@bad", FW_PROFILE_TYPE_PRIVATE, InboundFixtureTarget::Application, 7400)
+	    .wszDescription = fixture.Text(L"@%FAIL%\\x.dll,1");
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fwRule : fixture.fwRules)
+	{
+		rules.emplace_back(&fwRule, FW_BINARY_VERSION_33, resolver);
+	}
+	FirewallPolicyObjects store;
+	store.store_type = FW_STORE_TYPE_LOCAL;
+	store.store_type_string = "Local";
+	store.load_result = S_OK;
+
+	const ExpectedRuleTextDiagnostic dllLoadFailed{
+	    L"string_resource_dll_load_failed", L"load_string_resource_module", L"0x8007007E"};
+	const ExpectedRuleTextDiagnostic notFound{L"string_resource_not_found", L"load_string_resource", L"0x80070716"};
+	const ExpectedRuleTextDiagnostic invalidReference{
+	    L"string_resource_invalid_reference", L"parse_string_resource_reference", nullptr};
+	const ExpectedRuleTextDiagnostic pathExpansionFailed{
+	    L"string_resource_path_expansion_failed", L"expand_string_resource_path", L"0x800700CB"};
+	const std::map<std::wstring, ExpectedRuleTextJson> expected{
+	    {L"{rt-dom}",
+	     {.ruleId = L"{rt-dom}",
+	      .name = L"@%DIR%\\res.dll,-100",
+	      .resolvedName = L"Mixed\r\nCase Name",
+	      .description = L"@%DIR%\\missing.dll,-5",
+	      .descriptionFailure = dllLoadFailed}},
+	    {L"{rt-pub}",
+	     {.ruleId = L"{rt-pub}",
+	      .name = L"@%DIR%\\res.dll,999",
+	      .description = L"@%DIR%\\res.dll,-121",
+	      .resolvedDescription = L"Mixed\r\nCase Description",
+	      .nameFailure = notFound}},
+	    {L"{rt-plain}", {.ruleId = L"{rt-plain}", .name = L"Plain", .resolvedName = L"Plain"}},
+	    {L"{rt-bad}",
+	     {.ruleId = L"{rt-bad}",
+	      .name = L"@bad",
+	      .description = L"@%FAIL%\\x.dll,1",
+	      .nameFailure = invalidReference,
+	      .descriptionFailure = pathExpansionFailed}}};
+	// every entry in the array is its own rule's text
+	const auto entriesAre = [&expected](const JsonArray& entries, size_t count)
+	{
+		if (entries.Size() != count)
+		{
+			return false;
+		}
+		for (const auto& entry : entries)
+		{
+			const auto object = entry.GetObject();
+			const auto found = expected.find(std::wstring{object.GetNamedString(L"ruleId")});
+			if (found == expected.end() || !RuleTextJsonIs(object, found->second))
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+	const auto& dom = rules[0];
+	const auto& pub = rules[1];
+	const auto& plain = rules[2];
+	const auto& bad = rules[3];
+
+	// findings and records copy their rule's text; the rules are then reordered, as the duplicate analysis does
+	ApplicationAnalysis applications;
+	applications.applicationRuleCount = 1;
+	applications.missingApplicationRules.push_back(
+	    {.ruleId = L"{rt-dom}",
+	     .name = L"@%DIR%\\res.dll,-100",
+	     .application = g_inboundFixtureApplication,
+	     .reason = ApplicationFindingReason::FileLookupFailed,
+	     .error = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+	     .ruleText = dom.rule_text});
+	PackageAnalysis packages;
+	packages.packageFamilyNameRuleCount = 1;
+	packages.missingPackageRules.push_back(
+	    {.ruleId = L"{rt-pub}",
+	     .name = L"@%DIR%\\res.dll,999",
+	     .reference = PackageReference::PackageFamilyName,
+	     .package = L"Missing.App_x",
+	     .ruleText = pub.rule_text});
+	UserOwnerAnalysis owners;
+	owners.localProfileCheck = LocalProfileCheck::Completed;
+	owners.localUserOwnerRuleCount = 2;
+	owners.unresolvedSidRules.push_back(
+	    {.ruleId = L"{rt-bad}",
+	     .name = L"@bad",
+	     .localUserOwnerSid = L"not-a-sid",
+	     .reason = UserOwnerResolveFailure::InvalidSidString,
+	     .error = HRESULT_FROM_WIN32(ERROR_INVALID_SID),
+	     .ruleText = bad.rule_text});
+	owners.missingLocalProfileRules.push_back(
+	    {.ruleId = L"{rt-plain}",
+	     .name = L"Plain",
+	     .localUserOwnerSid = L"S-1-5-21-1-2-3-1002",
+	     .domain = L"CONTOSO",
+	     .user = L"alice",
+	     .ruleText = plain.rule_text});
+	auto domRecord = ReturnRuleDeletionRecord(dom);
+	domRecord.outcome = DeletionOutcome::Succeeded;
+	StoreCleanup cleanup;
+	cleanup.actions.push_back(
+	    {.reason = CleanupReason::MissingApplication,
+	     .decision = CleanupDecision::Yes,
+	     .approvalSource = ApprovalSource::Prompt,
+	     .rules = {domRecord}});
+	cleanup.actions.push_back(
+	    {.reason = CleanupReason::Duplicate,
+	     .decision = CleanupDecision::Yes,
+	     .approvalSource = ApprovalSource::Prompt,
+	     .rules = {ReturnRuleDeletionRecord(pub), ReturnRuleDeletionRecord(bad)},
+	     .keptRuleIndex = 1});
+	const auto failures = GetRuleTextResolutionFailures(rules);
+
+	std::ranges::reverse(rules);
+	RuleStatusCategories categories;
+	for (const auto& rule : rules)
+	{
+		categories.partiallyIgnored.rules.push_back(&rule);
+	}
+	DuplicateAnalysis duplicates;
+	duplicates.duplicateSets.push_back(
+	    {.duplicate_rule_begin = rules.begin(), .duplicate_rule_end = rules.end(), .nameCount = 4});
+	duplicates.duplicateRuleCount = 4;
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-verbose"});
+	WriteFirewallRuleStatusJson(store, 0, categories, L"analyze_rules", RuleStatusAnalysis::Performed);
+	WriteApplicationAnalysisJson(store, applications, L"analyze_rules");
+	WritePackageAnalysisJson(store, packages, L"analyze_rules");
+	WriteUserOwnerAnalysisJson(store, owners, L"analyze_rules");
+	WriteDuplicateAnalysisJson(store, duplicates, L"analyze_rules");
+	WriteCleanupJson(store, cleanup, L"analyze_rules", S_OK);
+	WriteRuleTextResolutionFailuresJson(store, failures, L"analyze_rules");
+	const auto record = FindJsonStoreObject(L"analyze_rules", FW_STORE_TYPE_LOCAL);
+
+	Check(
+	    entriesAre(
+	        record.GetNamedObject(L"ruleDetails")
+	            .GetNamedArray(L"categories")
+	            .GetAt(0)
+	            .GetObject()
+	            .GetNamedArray(L"rules"),
+	        4),
+	    "A rule-status entry does not have its rule's raw and resolved name and description and failures.");
+	Check(
+	    entriesAre(
+	        record.GetNamedObject(L"applicationAnalysis").GetNamedArray(L"missingApplicationRules"),
+	        1) &&
+	        entriesAre(record.GetNamedObject(L"packageAnalysis").GetNamedArray(L"missingPackageFamilyNameRules"), 1) &&
+	        entriesAre(record.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"unresolvedSidRules"), 1) &&
+	        entriesAre(record.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"missingLocalProfileRules"), 1),
+	    "An application, package, or SID-owner finding does not have its rule's text after the rules were reordered.");
+	Check(
+	    entriesAre(
+	        record.GetNamedObject(L"duplicateAnalysis")
+	            .GetNamedArray(L"duplicateSets")
+	            .GetAt(0)
+	            .GetObject()
+	            .GetNamedArray(L"rules"),
+	        4),
+	    "A duplicate set entry does not have its rule's text.");
+	const auto actions = record.GetNamedObject(L"cleanup").GetNamedArray(L"actions");
+	const auto duplicateAction = actions.GetAt(1).GetObject();
+	Check(
+	    RuleTextJsonIs(actions.GetAt(0).GetObject(), expected.at(L"{rt-dom}")) &&
+	        entriesAre(duplicateAction.GetNamedArray(L"rules"), 2) &&
+	        duplicateAction.GetNamedArray(L"rules").GetAt(0).GetObject().GetNamedString(L"ruleId") == L"{rt-pub}" &&
+	        RuleTextJsonIs(duplicateAction.GetNamedObject(L"keptRule"), expected.at(L"{rt-bad}")),
+	    "A cleanup action, its deletion records, or its kept rule does not have its own rule's text after the rules "
+	    "were reordered.");
+	Check(
+	    record.GetNamedArray(L"ruleTextResolutionFailures").Size() == 4,
+	    "The store does not list the four failed texts.");
+	const auto storeText = PrettifyJson(record);
+	const auto cleanupAt = storeText.find(L"\n  \"cleanup\":");
+	const auto failuresAt = storeText.find(L"\n  \"ruleTextResolutionFailures\":");
+	const auto ruleCountAt = storeText.find(L"\n  \"ruleCount\":");
+	Check(
+	    cleanupAt != std::wstring::npos && failuresAt != std::wstring::npos && cleanupAt < failuresAt &&
+	        (ruleCountAt == std::wstring::npos || failuresAt < ruleCountAt),
+	    "ruleTextResolutionFailures is not after cleanup and before ruleCount in the store record.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+
+	// without -verbose, the failures are listed, in the console's order, with the same text
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
+	WriteFirewallRuleStatusJson(store, 0, {}, L"analyze_rules", RuleStatusAnalysis::Performed);
+	WriteRuleTextResolutionFailuresJson(store, failures, L"analyze_rules");
+	const auto summaryFailures =
+	    FindJsonStoreObject(L"analyze_rules", FW_STORE_TYPE_LOCAL).GetNamedArray(L"ruleTextResolutionFailures");
+	const std::tuple<PCWSTR, PCWSTR, PCWSTR, ExpectedRuleTextDiagnostic> expectedFailures[]{
+	    {L"{rt-bad}", L"name", L"@bad", invalidReference},
+	    {L"{rt-bad}", L"description", L"@%FAIL%\\x.dll,1", pathExpansionFailed},
+	    {L"{rt-dom}", L"description", L"@%DIR%\\missing.dll,-5", dllLoadFailed},
+	    {L"{rt-pub}", L"name", L"@%DIR%\\res.dll,999", notFound}};
+	Check(summaryFailures.Size() == ARRAYSIZE(expectedFailures), "Without -verbose, not every failure is listed.");
+	const auto console = PrintRuleTextResolutionFailures(failures);
+	size_t consoleNext = 0;
+	for (uint32_t index = 0; index < ARRAYSIZE(expectedFailures); ++index)
+	{
+		const auto& [ruleId, field, raw, diagnostic] = expectedFailures[index];
+		const auto entry = summaryFailures.GetAt(index).GetObject();
+		Check(
+		    entry.Size() == 4 && entry.GetNamedString(L"ruleId") == ruleId && entry.GetNamedString(L"field") == field &&
+		        entry.GetNamedString(L"raw") == raw &&
+		        RuleTextDiagnosticIs(entry.GetNamedObject(L"diagnostic"), field, diagnostic),
+		    "A ruleTextResolutionFailures entry is not the expected failure, in order.");
+		// the console line for the same failure, with the same raw text and code
+		const auto line = std::format(
+		    L"   - RuleId: {}  {}: {} (string resource resolution failed: {})",
+		    ruleId,
+		    std::wstring_view{field} == L"name" ? L"Name" : L"Description",
+		    raw,
+		    diagnostic.code);
+		const auto position = console.find(line, consoleNext);
+		Check(position != std::wstring::npos, "The console failure list does not agree with the JSON.");
+		consoleNext = position + line.size();
+	}
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+
+	// a healthy store lists none; a rule with no ID lists a null ID
+	FW_RULE noIdFwRule{};
+	wchar_t noIdName[] = L"@bad";
+	noIdFwRule.wszName = noIdName;
+	std::vector<NormalizedFirewallRule> noIdRules;
+	noIdRules.emplace_back(&noIdFwRule, FW_BINARY_VERSION_33, resolver);
+	std::vector<NormalizedFirewallRule> healthyRules;
+	healthyRules.emplace_back(&fixture.fwRules[2], FW_BINARY_VERSION_33, resolver);
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
+	WriteFirewallRuleStatusJson(store, 0, {}, L"analyze_rules", RuleStatusAnalysis::Performed);
+	WriteRuleTextResolutionFailuresJson(store, GetRuleTextResolutionFailures(healthyRules), L"analyze_rules");
+	const auto healthyRecord = FindJsonStoreObject(L"analyze_rules", FW_STORE_TYPE_LOCAL);
+	Check(
+	    healthyRecord.HasKey(L"ruleTextResolutionFailures") &&
+	        healthyRecord.GetNamedArray(L"ruleTextResolutionFailures").Size() == 0,
+	    "A store whose texts all resolved does not have an empty ruleTextResolutionFailures.");
+	WriteRuleTextResolutionFailuresJson(store, GetRuleTextResolutionFailures(noIdRules), L"analyze_rules");
+	const auto noIdFailures =
+	    FindJsonStoreObject(L"analyze_rules", FW_STORE_TYPE_LOCAL).GetNamedArray(L"ruleTextResolutionFailures");
+	Check(
+	    noIdFailures.Size() == 1 &&
+	        noIdFailures.GetAt(0).GetObject().GetNamedValue(L"ruleId").ValueType() == JsonValueType::Null &&
+	        noIdFailures.GetAt(0).GetObject().GetNamedString(L"raw") == L"@bad",
+	    "A failure on a rule with no ID does not have a null ruleId.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+
+	// inbound: the rule and its matched Public rule have their text; the contents' description is unchanged
+	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	const auto outputs = WriteInboundOutputs(rules, store);
+	const auto equivalent = JsonObject::Parse(outputs[3])
+	                            .GetNamedObject(L"inboundRuleAnalysis")
+	                            .GetNamedArray(L"groups")
+	                            .GetAt(3)
+	                            .GetObject();
+	Check(equivalent.GetNamedNumber(L"ruleCount") == 1, "The Domain rule is not equivalent to the Public rule.");
+	const auto inboundRule =
+	    equivalent.GetNamedArray(L"ruleLists").GetAt(0).GetObject().GetNamedArray(L"rules").GetAt(0).GetObject();
+	const auto match = inboundRule.GetNamedArray(L"matchedPublicRules").GetAt(0).GetObject();
+	Check(
+	    RuleTextJsonIs(inboundRule, expected.at(L"{rt-dom}")) && RuleTextJsonIs(match, expected.at(L"{rt-pub}")),
+	    "The inbound rule or its matched Public rule does not have its raw and resolved text and failures.");
+	Check(
+	    inboundRule.GetNamedObject(L"contents").GetNamedString(L"description") == L"@%DIR%\\missing.dll,-5",
+	    "The inbound contents' description is not the rule's description, without the marker.");
+	Check(
+	    AppearsInOrder(
+	        outputs[1],
+	        {L" : Rule Name: mixed\\r\\ncase name\n",
+	         L"           Description: @%DIR%\\missing.dll,-5 (string resource resolution failed: "
+	         L"string_resource_dll_load_failed)\n",
+	         L"             - Rule Name: @%dir%\\res.dll,999 (string resource resolution failed: "
+	         L"string_resource_not_found), RuleId: {rt-pub}, Enabled\n"}),
+	    "The inbound console does not show the same resolved and failed text as the JSON.");
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+}
+
+//
 // IsProfileJsonReportClosed
 //
 // Returns:
@@ -1614,7 +2050,7 @@ try
 			const auto idRule = idRules.GetAt(0).GetObject();
 			Check(
 			    idRule.GetNamedString(L"ruleId") == L"both-rule" && idRule.GetNamedString(L"name") == L"Both rule" &&
-			        idRule.GetNamedString(L"packageId") == L"S-1-15-2-999" && idRule.Size() == 3,
+			        idRule.GetNamedString(L"packageId") == L"S-1-15-2-999" && idRule.Size() == 6,
 			    "Missing package ID entry incorrect.");
 			const auto familyRules = section.GetNamedArray(L"missingPackageFamilyNameRules");
 			Check(familyRules.Size() == 2, "A rule missing both references is not in both lists.");
@@ -1622,7 +2058,7 @@ try
 			Check(
 			    familyRule.GetNamedString(L"ruleId") == L"family-rule" &&
 			        familyRule.GetNamedValue(L"name").ValueType() == JsonValueType::Null &&
-			        familyRule.GetNamedString(L"packageFamilyName") == L"Missing.App_x" && familyRule.Size() == 3,
+			        familyRule.GetNamedString(L"packageFamilyName") == L"Missing.App_x" && familyRule.Size() == 6,
 			    "Missing package family name entry incorrect.");
 			const auto familyText = PrettifyJson(familyRule);
 			Check(
@@ -1772,7 +2208,7 @@ try
 			        invalid.GetNamedString(L"name") == L"Bad SID rule" &&
 			        invalid.GetNamedString(L"localUserOwnerSid") == L"not-a-sid" &&
 			        invalid.GetNamedString(L"reason") == L"invalid_sid_string" &&
-			        invalid.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070539" && invalid.Size() == 5,
+			        invalid.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070539" && invalid.Size() == 8,
 			    "Invalid SID entry incorrect.");
 			const auto lookup = unresolved.GetAt(1).GetObject();
 			Check(
@@ -1796,7 +2232,7 @@ try
 			        withDomain.GetNamedString(L"name") == L"No profile rule" &&
 			        withDomain.GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-1002" &&
 			        withDomain.GetNamedString(L"domain") == L"CONTOSO" &&
-			        withDomain.GetNamedString(L"user") == L"alice" && withDomain.Size() == 5,
+			        withDomain.GetNamedString(L"user") == L"alice" && withDomain.Size() == 8,
 			    "Missing local profile entry incorrect.");
 			const auto withoutDomain = missing.GetAt(1).GetObject();
 			Check(
@@ -2283,7 +2719,7 @@ try
 	        deleted.GetNamedString(L"application") == L"C:\\missing\\app.exe" &&
 	        !deleted.HasKey(L"localUserOwnerSid") && deleted.GetNamedString(L"decision") == L"yes" &&
 	        deleted.GetNamedString(L"approvalSource") == L"prompt" &&
-	        deleted.GetNamedString(L"outcome") == L"succeeded" && isNull(deleted, L"error") && deleted.Size() == 9,
+	        deleted.GetNamedString(L"outcome") == L"succeeded" && isNull(deleted, L"error") && deleted.Size() == 12,
 	    "Deleted missing-application action incorrect.");
 	Check(
 	    keysInOrder(
@@ -3095,6 +3531,7 @@ try
 	TestInboundOutputIsIndependentOfRuleOrder(outputPath);
 	TestInboundStoreRecords(outputPath);
 	TestInboundRuleTextIsEscapedOnlyOnTheConsole(outputPath);
+	TestRuleTextResolutionJson(outputPath);
 	TestFailedInitializeLeavesNoReportOpen(outputPath);
 	TestFailedFinishClosesReport();
 

@@ -11,9 +11,8 @@
 #include <Windows.h>
 
 #include "AnalysisOutput.h"
+#include "NormalizedFirewallRule.h"
 #include "RulePackageIdentity.h"
-
-struct NormalizedFirewallRule;
 
 enum class PackageReference : uint8_t
 {
@@ -30,10 +29,12 @@ struct PackageRuleFinding
 	PackageReference reference{};
 	// the package ID SID or the package family name
 	PCWSTR package{};
-	// the name with string resources resolved, for the console; empty when the rule has no name
-	PCWSTR displayName{L""};
+	// the console name (NormalizedFirewallRule::GetRuleNameForConsole), copied; empty when the rule has no name
+	std::wstring displayName;
 	// copied, because the rules are reordered before some findings are written
 	std::optional<RulePackageIdentity> packageIdentity;
+	// copied: the raw and resolved name and description
+	RuleText ruleText;
 };
 
 enum class PackageNameKind : uint8_t

@@ -46,9 +46,10 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 			     rule.fw_rule->wszLocalUserOwner,
 			     rule.resolve_name_failure,
 			     rule.resolve_name_error,
-			     rule.rule_name.value.c_str(),
+			     rule.GetRuleNameForConsole(),
 			     rule.resolve_name_failure_string.c_str(),
-			     rule.package_identity});
+			     rule.package_identity,
+			     rule.rule_text});
 		}
 		else if (localProfiles.check == LocalProfileCheck::Completed)
 		{
@@ -68,8 +69,9 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 				     owner,
 				     rule.local_user_domain_name.c_str(),
 				     rule.local_user_owner_name.c_str(),
-				     rule.rule_name.value.c_str(),
-				     rule.package_identity});
+				     rule.GetRuleNameForConsole(),
+				     rule.package_identity,
+				     rule.rule_text});
 			}
 		}
 	}
@@ -117,7 +119,7 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 			    L"     Unresolved SID:  '{}'  ({})  {}\n",
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.localUserOwnerSid)),
 			    Widen(finding.failureText),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 
 		if (!analysis.missingLocalProfileRules.empty())
@@ -133,7 +135,7 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 			    hasDomain ? GetEscapedConsoleText(finding.domain) : std::wstring{},
 			    hasDomain ? L"\\" : L"",
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.user)),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 	}
 	return text;
@@ -193,7 +195,8 @@ DeleteUnresolvedUserAccountRules(
 			    GetEscapedConsoleText(rule.fw_rule->wszLocalUserOwner).c_str(),
 			    rule.resolve_name_failure_string.c_str(),
 			    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
+			    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+			        .c_str());
 		}
 
 		if (rule.successfully_resolved_user_name_with_local_profile.has_value())
@@ -209,7 +212,8 @@ DeleteUnresolvedUserAccountRules(
 				    GetEscapedConsoleText(rule.local_user_domain_name).c_str(),
 				    GetEscapedConsoleText(rule.local_user_owner_name).c_str(),
 				    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
+				    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
+				        .c_str());
 			}
 		}
 

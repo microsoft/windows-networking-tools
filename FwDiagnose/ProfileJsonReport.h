@@ -139,3 +139,9 @@ WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, PCWSTR com
 void
 WriteInboundProfileAnalysisJson(
     const FirewallPolicyObjects& policy, const InboundProfileAnalysis& analysis, PCWSTR command);
+
+// adds ruleTextResolutionFailures to the store record: every rule name or description whose string resource could
+// not be resolved (GetRuleTextResolutionFailures); written for every analyzed store, empty when there are none
+void
+WriteRuleTextResolutionFailuresJson(
+    const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command);

@@ -24,15 +24,15 @@ namespace
 //   rule [in] - the rule to identify
 //
 // Returns:
-//   How the console identifies a rule: "Rule Name:  <normalized name>", or
-//   "(no Rule Name) RuleId:  <rule ID>" when it has no name.
+//   How the console identifies a rule: "Rule Name:  <normalized name>", with the failure marker when its string
+//   resource could not be resolved, or "(no Rule Name) RuleId:  <rule ID>" when it has no name.
 //
 std::wstring
 RuleNameOrId(const NormalizedFirewallRule& rule)
 {
 	return rule.rule_name.value.empty()
 	           ? L"(no Rule Name) RuleId:  " + FirewallRuleTextToString(rule.fw_rule->wszRuleId)
-	           : L"Rule Name:  " + rule.rule_name.value;
+	           : L"Rule Name:  " + rule.GetRuleNameForConsole();
 }
 
 //
@@ -253,6 +253,7 @@ ReturnDuplicateKeepChoices(const DuplicateRuleSet& set)
 	std::vector<DuplicateKeepChoice> choices;
 	for (const auto& [rule, index] : firstRuleOfEachName)
 	{
+		// without the failure marker, so keepChoice.choices in the JSON keeps its values; the rule lines show it
 		choices.push_back(
 		    {.label = rule->rule_name.value.empty() ? RuleNameOrId(*rule) : rule->rule_name.value, .ruleIndex = index});
 	}

@@ -20,9 +20,10 @@ MakeFinding(const NormalizedFirewallRule& rule, ApplicationFindingReason reason)
 	    reason,
 	    reason == ApplicationFindingReason::EnvironmentExpansionFailed ? rule.local_application_expand_error
 	                                                                   : rule.local_application_lookup_error,
-	    rule.rule_name.value.c_str(),
+	    rule.GetRuleNameForConsole(),
 	    rule.local_application_failure_string.c_str(),
-	    rule.package_identity};
+	    rule.package_identity,
+	    rule.rule_text};
 }
 
 std::wstring
@@ -114,7 +115,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 			text += std::format(
 			    L"     WARNING: Application-exe:  '{}'  {}\n",
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 	}
 
@@ -129,7 +130,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 			    L"     Application-exe:  '{}'  ({}) {}\n",
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
 			    Widen(finding.failureText),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 	}
 
@@ -143,7 +144,7 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 			    GetEscapedConsoleText(FirewallRuleTextToString(finding.application)),
 			    finding.reason == ApplicationFindingReason::PerUserEnvironmentVariable ? PerUserVariableNote : L"",
 			    Widen(finding.failureText),
-			    RuleConsoleLabel(finding.displayName, finding.ruleId));
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
 		}
 	}
 	return text;
@@ -221,7 +222,7 @@ DeleteMissingAppRules(
 		    GetEscapedConsoleText(FirewallRuleTextToString(rule.fw_rule->wszLocalApplication)).c_str(),
 		    rule.local_application_uses_per_user_variable ? PerUserVariableNote : L"",
 		    rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-		    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.rule_name.value).c_str());
+		    GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole()).c_str());
 
 		if (delete_all_with_no_more_prompts)
 		{

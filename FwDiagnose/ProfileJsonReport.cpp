@@ -110,6 +110,109 @@ ReturnJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std
 	return diagnostic;
 }
 
+//
+// ReturnJsonRuleTextDiagnosticObject
+//
+// Builds the diagnostic for a rule name or description whose string resource could not be resolved.
+//
+// Parameters:
+//   field      [in] - which text: subject.property is "name" or "description"
+//   resolution [in] - the failed resolution; its failure gives the code and operation
+//
+// Returns:
+//   A warning diagnostic with the failure's stable code; it has an error only when the resolution recorded one
+//   (an invalid reference has none).
+//
+JsonObject
+ReturnJsonRuleTextDiagnosticObject(RuleTextField field, const RuleTextResolution& resolution)
+{
+	const PCWSTR property = field == RuleTextField::Name ? L"name" : L"description";
+	PCWSTR operation{L"parse_string_resource_reference"};
+	PCWSTR message{L"The text is not a valid string resource reference (@<path>,-<id>), so it was not resolved."};
+	switch (resolution.failure)
+	{
+	case RuleTextFailure::PathExpansionFailed:
+	{
+		operation = L"expand_string_resource_path";
+		message = L"The path in the string resource reference could not be expanded.";
+		break;
+	}
+	case RuleTextFailure::DllLoadFailed:
+	{
+		operation = L"load_string_resource_module";
+		message = L"The module named in the string resource reference could not be loaded.";
+		break;
+	}
+	case RuleTextFailure::NotFound:
+	{
+		operation = L"load_string_resource";
+		message = L"The string resource could not be loaded from the module named in the reference.";
+		break;
+	}
+	case RuleTextFailure::InvalidReference:
+	case RuleTextFailure::None:
+	default:
+		break;
+	}
+
+	auto diagnostic = ReturnJsonDiagnosticObject(property, operation, resolution.error, message);
+	diagnostic.SetNamedValue(L"severity", String(L"warning"));
+	diagnostic.SetNamedValue(L"code", String(GetRuleTextFailureCode(resolution.failure)));
+	if (SUCCEEDED(resolution.error))
+	{
+		diagnostic.Remove(L"error");
+	}
+	return diagnostic;
+}
+
+//
+// SetJsonRuleText
+//
+// Adds a rule's resolved name and description to the rule's JSON entry. The entry's "name" is not changed:
+// it stays the text stored in the rule. Added: resolvedName, description, and resolvedDescription (null when
+// the text is absent or could not be resolved), and nameResolution or descriptionResolution,
+// { "status": "failed", "diagnostic": {...} }, only for a text whose string resource could not be resolved.
+//
+// Parameters:
+//   entry    [in] - the rule's entry; JsonObject is ref-counted, so the caller's object is updated
+//   ruleText [in] - the rule's name and description, raw and resolved
+//
+void
+SetJsonRuleText(const JsonObject& entry, const RuleText& ruleText)
+{
+	const auto setText = [&entry](
+	                         RuleTextField field,
+	                         const RuleTextResolution& resolution,
+	                         PCWSTR rawKey,
+	                         PCWSTR resolvedKey,
+	                         PCWSTR resolutionKey)
+	{
+		if (rawKey)
+		{
+			entry.SetNamedValue(
+			    rawKey,
+			    resolution.raw.has_value() ? String(resolution.raw.value()) : JsonValue::CreateNullValue());
+		}
+		entry.SetNamedValue(
+		    resolvedKey,
+		    resolution.resolved.has_value() ? String(resolution.resolved.value()) : JsonValue::CreateNullValue());
+		if (resolution.status == RuleTextStatus::Failed)
+		{
+			JsonObject result;
+			result.SetNamedValue(L"status", String(L"failed"));
+			result.SetNamedValue(L"diagnostic", ReturnJsonRuleTextDiagnosticObject(field, resolution));
+			entry.SetNamedValue(resolutionKey, result);
+		}
+	};
+	setText(RuleTextField::Name, ruleText.name, nullptr, L"resolvedName", L"nameResolution");
+	setText(
+	    RuleTextField::Description,
+	    ruleText.description,
+	    L"description",
+	    L"resolvedDescription",
+	    L"descriptionResolution");
+}
+
 enum class PolicyValueKind : uint8_t
 {
 	Boolean,
@@ -561,6 +664,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                         L"duplicateAnalysis",
 		                                         L"inboundRuleAnalysis",
 		                                         L"cleanup",
+		                                         L"ruleTextResolutionFailures",
 		                                         L"ruleCount",
 		                                         L"status",
 		                                         L"reason",
@@ -615,6 +719,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 
 		constexpr std::wstring_view ruleEntryOrder[]{L"ruleId",
 		                                             L"name",
+		                                             L"resolvedName",
+		                                             L"nameResolution",
+		                                             L"description",
+		                                             L"resolvedDescription",
+		                                             L"descriptionResolution",
 		                                             L"application",
 		                                             L"packageId",
 		                                             L"packageIdSource",
@@ -662,6 +771,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 
 		constexpr std::wstring_view inboundRuleEntryOrder[]{L"ruleId",
 		                                                    L"name",
+		                                                    L"resolvedName",
+		                                                    L"nameResolution",
+		                                                    L"description",
+		                                                    L"resolvedDescription",
+		                                                    L"descriptionResolution",
 		                                                    L"packageId",
 		                                                    L"packageIdSource",
 		                                                    L"packageIdError",
@@ -674,6 +788,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 
 		constexpr std::wstring_view publicMatchOrder[]{L"ruleId",
 		                                               L"name",
+		                                               L"resolvedName",
+		                                               L"nameResolution",
+		                                               L"description",
+		                                               L"resolvedDescription",
+		                                               L"descriptionResolution",
 		                                               L"enabled",
 		                                               L"matchIgnoredLocalSubnet"};
 
@@ -723,6 +842,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                                 L"ruleCount",
 		                                                 L"ruleId",
 		                                                 L"name",
+		                                                 L"resolvedName",
+		                                                 L"nameResolution",
+		                                                 L"description",
+		                                                 L"resolvedDescription",
+		                                                 L"descriptionResolution",
 		                                                 L"application",
 		                                                 L"packageId",
 		                                                 L"packageIdSource",
@@ -744,6 +868,14 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 
 		constexpr std::wstring_view skippedStoreOrder[]{L"store",
 		                                                L"reason"};
+
+		constexpr std::wstring_view resolutionFailureOrder[]{L"ruleId",
+		                                                     L"field",
+		                                                     L"raw",
+		                                                     L"diagnostic"};
+
+		constexpr std::wstring_view ruleTextResolutionOrder[]{L"status",
+		                                                      L"diagnostic"};
 		// clang-format on
 		std::span<const std::wstring_view> fieldOrder;
 		if (isProfile)
@@ -854,6 +986,15 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		{
 			// also orders a failed package analysis, which has only status and diagnostics
 			fieldOrder = packageAnalysisOrder;
+		}
+		else if (object.HasKey(L"ruleId") && object.HasKey(L"field") && object.HasKey(L"raw"))
+		{
+			// before the rule-entry order, whose ruleId a resolution failure also has
+			fieldOrder = resolutionFailureOrder;
+		}
+		else if (object.Size() == 2 && object.HasKey(L"status") && object.HasKey(L"diagnostic"))
+		{
+			fieldOrder = ruleTextResolutionOrder;
 		}
 		else if (object.HasKey(L"ruleId"))
 		{
@@ -1316,6 +1457,7 @@ WriteFirewallRuleStatusJson(
 						    L"statusHex",
 						    String(std::format(L"0x{:08X}", static_cast<uint32_t>(rule->fw_rule->Status))));
 						SetJsonPackageIdentity(detail, rule->package_identity);
+						SetJsonRuleText(detail, rule->rule_text);
 						details.Append(detail);
 					}
 
@@ -1383,6 +1525,7 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 			}
 			}
 			SetJsonPackageIdentity(entry, finding.packageIdentity);
+			SetJsonRuleText(entry, finding.ruleText);
 			entries.Append(entry);
 		}
 		return entries;
@@ -1462,6 +1605,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 				entry.SetNamedValue(L"name", nullableString(finding.name));
 				entry.SetNamedValue(packageKey, nullableString(finding.package));
 				SetJsonPackageIdentity(entry, finding.packageIdentity);
+				SetJsonRuleText(entry, finding.ruleText);
 				entries.Append(entry);
 			}
 		}
@@ -1594,6 +1738,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 			                                                                    : L"account_lookup_failed"));
 			entry.SetNamedValue(L"error", ReturnJsonErrorObject(finding.error));
 			SetJsonPackageIdentity(entry, finding.packageIdentity);
+			SetJsonRuleText(entry, finding.ruleText);
 			unresolved.Append(entry);
 		}
 		section.SetNamedValue(L"unresolvedSidRules", unresolved);
@@ -1608,6 +1753,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 			entry.SetNamedValue(L"domain", nullableString(finding.domain));
 			entry.SetNamedValue(L"user", nullableString(finding.user));
 			SetJsonPackageIdentity(entry, finding.packageIdentity);
+			SetJsonRuleText(entry, finding.ruleText);
 			missing.Append(entry);
 		}
 		section.SetNamedValue(L"missingLocalProfileRules", missing);
@@ -1754,6 +1900,7 @@ WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateA
 				ruleEntry.SetNamedValue(L"ruleId", nullableString(rule->fw_rule->wszRuleId));
 				ruleEntry.SetNamedValue(L"name", nullableString(rule->fw_rule->wszName));
 				SetJsonPackageIdentity(ruleEntry, rule->package_identity);
+				SetJsonRuleText(ruleEntry, rule->rule_text);
 				rules.Append(ruleEntry);
 			}
 			entry.SetNamedValue(L"rules", rules);
@@ -1911,6 +2058,7 @@ WriteInboundProfileAnalysisJson(
 				ruleEntry.SetNamedValue(L"ruleId", nullableString(rule.fw_rule->wszRuleId));
 				ruleEntry.SetNamedValue(L"name", nullableString(rule.fw_rule->wszName));
 				SetJsonPackageIdentity(ruleEntry, rule.package_identity);
+				SetJsonRuleText(ruleEntry, rule.rule_text);
 				ruleEntry.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(rule.is_rule_enabled));
 				ruleEntry.SetNamedValue(
 				    L"action",
@@ -1932,6 +2080,7 @@ WriteInboundProfileAnalysisJson(
 						JsonObject matchEntry;
 						matchEntry.SetNamedValue(L"ruleId", nullableString(match.publicRule->fw_rule->wszRuleId));
 						matchEntry.SetNamedValue(L"name", nullableString(match.publicRule->fw_rule->wszName));
+						SetJsonRuleText(matchEntry, match.publicRule->rule_text);
 						matchEntry.SetNamedValue(
 						    L"enabled",
 						    JsonValue::CreateBooleanValue(match.publicRule->is_rule_enabled));
@@ -1960,6 +2109,45 @@ WriteInboundProfileAnalysisJson(
 	    String(policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? L"not_present" : L"completed"));
 	store.SetNamedValue(L"diagnostics", JsonArray{});
 	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+}
+
+//
+// WriteRuleTextResolutionFailuresJson
+//
+// Adds ruleTextResolutionFailures to the store's record in the JSON report: one entry, { ruleId, field, raw,
+// diagnostic }, for each rule name or description whose string resource could not be resolved. Written with and
+// without -verbose, so the failures are reported even when the rule lists are not. Does nothing when JSON output
+// is not enabled.
+//
+// Parameters:
+//   policy   [in] - the store the failures are for; selects the store record, which must already be written
+//   failures [in] - the result of GetRuleTextResolutionFailures for the store's rules
+//   command  [in] - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//
+void
+WriteRuleTextResolutionFailuresJson(
+    const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command)
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
+
+	JsonArray entries;
+	for (const auto& failure : failures)
+	{
+		JsonObject entry;
+		entry.SetNamedValue(
+		    L"ruleId",
+		    failure.ruleId.has_value() ? String(failure.ruleId.value()) : JsonValue::CreateNullValue());
+		entry.SetNamedValue(L"field", String(failure.field == RuleTextField::Name ? L"name" : L"description"));
+		entry.SetNamedValue(
+		    L"raw",
+		    failure.resolution.raw.has_value() ? String(failure.resolution.raw.value()) : JsonValue::CreateNullValue());
+		entry.SetNamedValue(L"diagnostic", ReturnJsonRuleTextDiagnosticObject(failure.field, failure.resolution));
+		entries.Append(entry);
+	}
+	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"ruleTextResolutionFailures", entries);
 }
 
 //
@@ -2057,6 +2245,7 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 				JsonObject keptRule;
 				keptRule.SetNamedValue(L"ruleId", nullableString(kept.ruleId));
 				keptRule.SetNamedValue(L"name", nullableString(kept.name));
+				SetJsonRuleText(keptRule, kept.ruleText);
 				entry.SetNamedValue(L"keptRule", keptRule);
 			}
 			else
@@ -2077,6 +2266,7 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 				ruleEntry.SetNamedValue(L"outcome", String(DeletionOutcomeName(record.outcome)));
 				ruleEntry.SetNamedValue(L"error", errorValue(record));
 				SetJsonPackageIdentity(ruleEntry, record.packageIdentity);
+				SetJsonRuleText(ruleEntry, record.ruleText);
 				rules.Append(ruleEntry);
 			}
 			entry.SetNamedValue(
@@ -2103,6 +2293,7 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 				entry.SetNamedValue(L"localUserOwnerSid", nullableString(record.localUserOwnerSid));
 			}
 			SetJsonPackageIdentity(entry, record.packageIdentity);
+			SetJsonRuleText(entry, record.ruleText);
 			entry.SetNamedValue(L"outcome", String(DeletionOutcomeName(record.outcome)));
 			entry.SetNamedValue(L"error", errorValue(record));
 		}

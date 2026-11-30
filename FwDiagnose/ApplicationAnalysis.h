@@ -33,7 +33,8 @@ enum class ApplicationFindingReason : uint8_t
 	EnvironmentExpansionFailed
 };
 
-// one rule from the application analysis; the pointers refer to the analyzed rules, which must outlive the analysis
+// one rule from the application analysis; ruleId, name, and application refer to the FW_RULE and failureText to the
+// analyzed rule, which must outlive the analysis
 struct ApplicationRuleFinding
 {
 	PCWSTR ruleId{};
@@ -42,11 +43,13 @@ struct ApplicationRuleFinding
 	PCWSTR application{};
 	ApplicationFindingReason reason{};
 	HRESULT error{};
-	// the name with string resources resolved, for the console; empty when the rule has no name
-	PCWSTR displayName{L""};
+	// the console name (NormalizedFirewallRule::GetRuleNameForConsole), copied; empty when the rule has no name
+	std::wstring displayName;
 	PCSTR failureText{""};
 	// copied, because the rules are reordered before some findings are written
 	std::optional<RulePackageIdentity> packageIdentity;
+	// copied: the raw and resolved name and description
+	RuleText ruleText;
 };
 
 struct ApplicationAnalysis

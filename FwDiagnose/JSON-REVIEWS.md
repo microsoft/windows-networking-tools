@@ -886,3 +886,108 @@ Rule entries also have the package identity fields of Review 9 when the rule nam
 ### Console and JSON agreement
 
 Both outputs are written from the one `InboundProfileAnalysis` result, use the same group names and the same matched rules, and describe the comparison policy the same way. The console prints the normalized (lowercased) rule name; the JSON `name` keeps the original spelling. The JSON adds the rule IDs of the analyzed rules, `targetsLocalUser`, the `action` of each rule, zero counts, and the comparison policy as structured fields.
+
+## Review 11: resolved rule names
+
+Status: implemented 2026-11-29 on top of `07ff146`, with the tester's regression tests (TESTING-PLAN.md) and the review round done; pending the commit. Requested as bug-hunter BH-1 in the Review 10 round.
+
+Many built-in rules store their name or description as an indirect string such as `@FirewallAPI.dll,-28502`: a module path and a string-table resource ID. FwDiagnose already resolved these for the console, but silently kept the raw text when the resolution failed, and the JSON wrote only the raw text.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Resolution result | `GetResolvedRuleText` (`NormalizedFirewallRule.cpp`) returns an owned `RuleTextResolution`: the raw text, the resolved text in its original case, a status (`Absent`, `NotIndirect`, `AppxResource`, `Resolved`, `Failed`), the failure, and the error. Each `NormalizedFirewallRule` keeps one for its name and one for its description (`rule_text`). |
+| 2 | What is not resolved | Plain text (resolved equals raw), AppX `@{...ms-resource://...}` names (skipped as before, resolved equals raw), and absent text (null raw and null resolved). None of these is a failure. |
+| 3 | Syntax | `@<path>,<id>`, split at the last comma. The path must not be empty; the ID must be an optional `-` followed by ASCII digits, at most 65535, with nothing else (no `+`, whitespace, or trailing characters). The whole reference is checked before anything is loaded. |
+| 4 | Failure codes, in precedence order | `string_resource_invalid_reference` (no error), `string_resource_path_expansion_failed`, `string_resource_dll_load_failed`, `string_resource_not_found` (`LoadStringW` returned 0). The first that applies is reported, with the failing call's error as an HRESULT. |
+| 5 | Loading | Unchanged: `ExpandEnvironmentStringsW`, `LoadLibraryExW` with `LOAD_LIBRARY_AS_DATAFILE`, and `LoadStringW`, so the system's language and MUI handling apply. The string is copied by its length before the module is freed. Allocation failures and unexpected exceptions propagate; they are not reported as resolution failures. |
+| 6 | JSON rule entries | Every rule entry keeps the raw `name` and adds `resolvedName`, `description`, `resolvedDescription`, and on failure `nameResolution` or `descriptionResolution` (`{ "status": "failed", "diagnostic": {...} }`). This covers the rule-status `rules`, the application, package, and SID-owner lists, duplicate sets, inbound rule lists and matched Public rules, and `-clean-rules` actions, their `rules`, and `keptRule`. |
+| 7 | Always reported | Most rule lists are written only with `-verbose`, so each analyzed store also has `ruleTextResolutionFailures`, with and without `-verbose`, and the console prints the same list whenever it is not empty. |
+| 8 | Console | A failed name or description prints as its raw text followed by ` (string resource resolution failed: <code>)`, escaped like all rule text. `NormalizedFirewallRule::PrintRule` prints the resolved name and description in their original case instead of the raw `FW_RULE` text. |
+| 9 | Keys | The comparison and grouping key is the normalized resolved text, or the normalized raw text when the resolution failed; never escaped text or the marker. Duplicate sets, duplicate keep choices, `filterRankings.ruleName`, and the sort orders are unchanged for existing rules. |
+| 10 | Inbound contents | `contents.description` of `-analyze-inbound-rules` stays the console presentation value (resolved, or raw on failure, or `(none)`); the raw and resolved fields are on the rule entry. The console adds the marker to the Description line. |
+| 11 | Detached findings | Findings and cleanup records copy the resolution (`ruleText`), and the console name (`displayName`) is now an owned string, because the rules are reordered before some findings are written. |
+| 12 | Keep choices | `keepChoice.choices` stay the console labels without the marker, so their values do not change; the failure is on the action's `rules[].nameResolution`, matched through `choiceRuleIds`. |
+
+### Console
+
+The failures are printed after the store's rule-status analysis (`-analyze-rules`, `-clean-rules`) or after its inbound analysis (`-analyze-inbound-rules`), with and without `-verbose`. Example with a rule whose name names a missing module and whose description names a missing string:
+
+```text
+  * Rule names or descriptions whose string resource could not be resolved: 2
+   - RuleId: {6B1D3C2A-0000-4000-8000-000000000001}  Name: @missing.dll,-28502 (string resource resolution failed: string_resource_dll_load_failed) (0x8007007e)
+   - RuleId: {6B1D3C2A-0000-4000-8000-000000000001}  Description: @FirewallAPI.dll,-65000 (string resource resolution failed: string_resource_not_found) (0x80070716)
+```
+
+Wherever the rule is named (rule labels, `PrintRule`, the application, SID-owner, duplicate, inbound, and deletion lines), the name is `@missing.dll,-28502 (string resource resolution failed: string_resource_dll_load_failed)`. Nothing is printed when every name and description resolved.
+
+### JSON
+
+The rule entry (field order: `ruleId`, `name`, `resolvedName`, `nameResolution`, `description`, `resolvedDescription`, `descriptionResolution`, then the existing fields):
+
+```json
+{
+  "ruleId": "{6B1D3C2A-0000-4000-8000-000000000001}",
+  "name": "@missing.dll,-28502",
+  "resolvedName": null,
+  "nameResolution": {
+    "status": "failed",
+    "diagnostic": {
+      "severity": "warning",
+      "code": "string_resource_dll_load_failed",
+      "message": "The module named in the string resource reference could not be loaded.",
+      "operation": "load_string_resource_module",
+      "subject": { "property": "name" },
+      "error": { "domain": "hresult", "code": 2147942526, "hex": "0x8007007E" }
+    }
+  },
+  "description": "@FirewallAPI.dll,-65000",
+  "resolvedDescription": null,
+  "descriptionResolution": {
+    "status": "failed",
+    "diagnostic": {
+      "severity": "warning",
+      "code": "string_resource_not_found",
+      "message": "The string resource could not be loaded from the module named in the reference.",
+      "operation": "load_string_resource",
+      "subject": { "property": "description" },
+      "error": { "domain": "hresult", "code": 2147944214, "hex": "0x80070716" }
+    }
+  }
+}
+```
+
+The store record, after `cleanup` and before `ruleCount`:
+
+```json
+"ruleTextResolutionFailures": [
+  {
+    "ruleId": "{6B1D3C2A-0000-4000-8000-000000000001}",
+    "field": "name",
+    "raw": "@missing.dll,-28502",
+    "diagnostic": { "...": "as in nameResolution" }
+  },
+  {
+    "ruleId": "{6B1D3C2A-0000-4000-8000-000000000001}",
+    "field": "description",
+    "raw": "@FirewallAPI.dll,-65000",
+    "diagnostic": { "...": "as in descriptionResolution" }
+  }
+]
+```
+
+- Entries are sorted by rule ID with `NormalizedString::AlphabeticalCompare` (a null ID first), the name before the description. The list is empty (`[]`) when nothing failed.
+- A `string_resource_invalid_reference` diagnostic has `operation: "parse_string_resource_reference"` and no `error`.
+- As in the other diagnostics, the keys inside `diagnostic` are not in a fixed order.
+- A resolution failure is a warning about the rule, not a failure of the tool: it does not make the store or the result `partial`.
+
+### On a typical machine
+
+`FWEnumFirewallRules` is called with `FW_ENUM_RULES_FLAG_RESOLVE_NAME` and `FW_ENUM_RULES_FLAG_RESOLVE_DESCRIPTION`, so the API resolves most indirect strings before FwDiagnose sees them. On the development machine (269 rule entries in the verbose `-analyze-rules` JSON) every name and description was plain text or an AppX resource name, none failed, and the console output was byte-for-byte unchanged. The JSON changed only by the added fields.
+
+### Review round
+
+- The build had no warnings, all three test executables passed, and the read-only `-analyze-rules -json` runs, with and without `-verbose`, completed. The verbose JSON had 269 rule entries, each with `resolvedName` and `resolvedDescription` and none with a resolution diagnostic, and every analyzed store's `ruleTextResolutionFailures` list was empty.
+- V-1 (Low): the new `ReturnJsonRuleTextDiagnosticObject` uses the `Return` prefix. Accepted by the user and deferred to the `Return` to `Get` rename (JSON-OUTPUT-PLAN.md, What to do next, item 4).
+- SR-1 (Low, predates this change): string-resource paths are not restricted to local files before `LoadLibraryExW`. Deferred to a separate hardening change (JSON-OUTPUT-PLAN.md, What to do next, item 6).

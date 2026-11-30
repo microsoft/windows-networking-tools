@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <deque>
 #include <format>
+#include <functional>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <sstream>
@@ -3838,7 +3840,7 @@ TestInboundDeletedRules()
 //
 // TestInboundConsoleText
 //
-// Checks the console text against JSON-OUTPUT-PLAN.md Review 10: the heading, note, summary, and group counts
+// Checks the console text against JSON-REVIEWS.md, Review 10: the heading, note, summary, and group counts
 // without -verbose (no Block count, no debug lines, zero counts left out where documented), the lists by
 // target with -verbose, and that the not-installed line is never printed.
 //
@@ -4422,6 +4424,1287 @@ TestInboundRuleTextCannotForgeConsoleLines()
 	        L", RuleId: {public}" + std::wstring{EscapedHostileSuffix} + L", Enabled\n") != std::wstring::npos,
 	    "the matched Public rule's name and rule ID print escaped on one line");
 }
+
+//
+// FakeStringResources
+//
+// A StringResourceLoader over synthetic modules, so string resource references resolve without loading a DLL.
+// Paths: one containing "%FAIL%" fails to expand, "%EMPTY%" expands to nothing, and "%DIR%" expands to
+// "C:\Fake". Modules: an expanded path naming no module fails to load, and "C:\Fake\null.dll" loads as a null
+// module. Strings: an ID the module has no string for is not found. Counts every call, records the last path and
+// ID asked for, and counts each module released when its last copy is destroyed.
+//
+struct FakeStringResources
+{
+	struct Module
+	{
+		std::wstring expandedPath;
+		std::vector<std::pair<UINT, std::wstring>> strings;
+	};
+
+	std::deque<Module> modules;
+	size_t expandCalls{};
+	size_t loadCalls{};
+	size_t stringCalls{};
+	size_t loaded{};
+	size_t released{};
+	// false once loadString is called after every module handed out was released
+	bool loadedForEveryString{true};
+	std::wstring lastPath;
+	std::optional<UINT> lastId;
+	bool throwFromExpand{};
+	bool throwFromString{};
+	StringResourceLoader loader;
+
+	FakeStringResources()
+	{
+		loader.expandPath = [this](const std::wstring& path, std::wstring& expanded) -> HRESULT
+		{
+			++expandCalls;
+			lastPath = path;
+			if (throwFromExpand)
+			{
+				throw std::bad_alloc{};
+			}
+			if (path.find(L"%FAIL%") != std::wstring::npos)
+			{
+				return HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND);
+			}
+			if (path == L"%EMPTY%")
+			{
+				expanded.clear();
+				return S_OK;
+			}
+			expanded = path;
+			if (const auto dir = expanded.find(L"%DIR%"); dir != std::wstring::npos)
+			{
+				expanded.replace(dir, 5, L"C:\\Fake");
+			}
+			return S_OK;
+		};
+		loader.loadModuleAsDataFile = [this](const std::wstring& expanded, StringResourceModule& module) -> HRESULT
+		{
+			++loadCalls;
+			if (expanded == L"C:\\Fake\\null.dll")
+			{
+				module.reset();
+				return S_OK;
+			}
+			for (auto& entry : modules)
+			{
+				if (entry.expandedPath == expanded)
+				{
+					++loaded;
+					module = StringResourceModule{&entry, [this](void*) noexcept { ++released; }};
+					return S_OK;
+				}
+			}
+			return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+		};
+		loader.loadString = [this](HMODULE module, UINT id, std::wstring& text) -> HRESULT
+		{
+			++stringCalls;
+			lastId = id;
+			loadedForEveryString = loadedForEveryString && released < loaded;
+			if (throwFromString)
+			{
+				throw std::bad_alloc{};
+			}
+			const auto* entry = static_cast<const Module*>(static_cast<void*>(module));
+			for (const auto& [string_id, string] : entry->strings)
+			{
+				if (string_id == id)
+				{
+					text = string;
+					return S_OK;
+				}
+			}
+			return HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND);
+		};
+	}
+
+	FakeStringResources(const FakeStringResources&) = delete;
+	FakeStringResources&
+	operator=(const FakeStringResources&) = delete;
+
+	void
+	Add(std::wstring_view expanded_path, UINT id, std::wstring text)
+	{
+		auto entry = std::ranges::find(modules, expanded_path, &Module::expandedPath);
+		if (entry == modules.end())
+		{
+			entry = modules.insert(modules.end(), Module{std::wstring{expanded_path}, {}});
+		}
+		entry->strings.emplace_back(id, std::move(text));
+	}
+
+	size_t
+	Calls() const noexcept
+	{
+		return expandCalls + loadCalls + stringCalls;
+	}
+
+	void
+	ResetCounts() noexcept
+	{
+		expandCalls = loadCalls = stringCalls = loaded = released = 0;
+		loadedForEveryString = true;
+		lastPath.clear();
+		lastId.reset();
+	}
+
+	RuleTextResolution
+	Resolve(PCWSTR raw) const
+	{
+		return GetResolvedRuleText(raw, loader);
+	}
+
+	RuleTextResolver
+	Resolver() const
+	{
+		return [this](PCWSTR raw)
+		{
+			return GetResolvedRuleText(raw, loader);
+		};
+	}
+};
+
+// resolves to "Mixed\r\nCase Name": mixed case and a CR/LF, so the console's lowercase escaped name and the
+// JSON's original-case text can both be checked against the same stored result
+wchar_t g_text_mixed_name[] = L"@%DIR%\\res.dll,-100";
+wchar_t g_text_missing_dll[] = L"@%DIR%\\missing.dll,-200";
+wchar_t g_text_not_found[] = L"@%DIR%\\res.dll,999";
+wchar_t g_text_mixed_description[] = L"@%DIR%\\res.dll,-121";
+wchar_t g_text_plain_name[] = L"Plain Name";
+
+//
+// AddRuleTextStrings
+//
+// Adds the synthetic modules and strings the rule text tests resolve: C:\Fake\res.dll, C:\Fake\other.dll, and
+// C:\Fake\a,b.dll (a path with a comma).
+//
+void
+AddRuleTextStrings(FakeStringResources& fake)
+{
+	fake.Add(L"C:\\Fake\\res.dll", 100, L"Mixed\r\nCase Name");
+	fake.Add(L"C:\\Fake\\res.dll", 101, std::wstring(L"before\0after", 12));
+	fake.Add(L"C:\\Fake\\res.dll", 102, std::wstring(5000, L'x') + L"end");
+	fake.Add(L"C:\\Fake\\res.dll", 103, L"");
+	fake.Add(L"C:\\Fake\\res.dll", 110, L"Mixed\r\nCase App");
+	fake.Add(L"C:\\Fake\\res.dll", 120, L"Mixed\r\nCase Inbound");
+	fake.Add(L"C:\\Fake\\res.dll", 121, L"Mixed\r\nCase Description");
+	fake.Add(L"C:\\Fake\\res.dll", 130, L"Shared Name");
+	fake.Add(L"C:\\Fake\\res.dll", 140, L"@%DIR%\\missing.dll,9");
+	fake.Add(L"C:\\Fake\\res.dll", 0, L"zero");
+	fake.Add(L"C:\\Fake\\res.dll", 1001, L"one thousand one");
+	fake.Add(L"C:\\Fake\\res.dll", 65535, L"largest");
+	fake.Add(L"C:\\Fake\\other.dll", 131, L"SHARED name");
+	fake.Add(L"C:\\Fake\\a,b.dll", 7, L"comma path");
+}
+
+//
+// GetNormalizedRulesWithResolver
+//
+// Parameters:
+//   fw_rules [in] - the rules to normalize; they must outlive the result, which points into them
+//   resolver [in] - resolves each rule's name and description
+//
+// Returns:
+//   One NormalizedFirewallRule per rule, in the same order.
+//
+std::vector<NormalizedFirewallRule>
+GetNormalizedRulesWithResolver(const std::vector<FW_RULE>& fw_rules, const RuleTextResolver& resolver)
+{
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fw_rule : fw_rules)
+	{
+		rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33, resolver);
+	}
+	return rules;
+}
+
+//
+// DescribeResolution
+//
+// Returns:
+//   The resolution as one line for comparison: "absent", "plain <text>", "appx <text>", "resolved <text>", or
+//   "failed <raw> <failure> <error>", with the failure as invalid, expand, load, or string.
+//
+std::wstring
+DescribeResolution(const RuleTextResolution& resolution)
+{
+	constexpr PCWSTR failures[]{L"none", L"invalid", L"expand", L"load", L"string"};
+	switch (resolution.status)
+	{
+	case RuleTextStatus::Absent:
+		return resolution.raw.has_value() || resolution.resolved.has_value() ? L"absent with text" : L"absent";
+	case RuleTextStatus::NotIndirect:
+		return L"plain " + resolution.resolved.value_or(L"<no resolved text>");
+	case RuleTextStatus::AppxResource:
+		return L"appx " + resolution.resolved.value_or(L"<no resolved text>");
+	case RuleTextStatus::Resolved:
+		return L"resolved " + resolution.resolved.value_or(L"<no resolved text>");
+	case RuleTextStatus::Failed:
+		return std::format(
+		    L"failed {} {} {:#x}{}",
+		    resolution.raw.value_or(L"<no raw text>"),
+		    failures[static_cast<size_t>(resolution.failure)],
+		    static_cast<uint32_t>(resolution.error),
+		    resolution.resolved.has_value() ? L" with resolved text" : L"");
+	}
+	return L"<unknown status>";
+}
+
+//
+// DescribeRuleText
+//
+// Returns:
+//   The name's and the description's DescribeResolution, separated by " / ".
+//
+std::wstring
+DescribeRuleText(const RuleText& rule_text)
+{
+	return DescribeResolution(rule_text.name) + L" / " + DescribeResolution(rule_text.description);
+}
+
+//
+// TestResolvedRuleTextStatuses
+//
+// Checks GetResolvedRuleText for absent, plain, empty, and AppX text (no loader call), and for references that
+// resolve: the text keeps its case, an embedded NUL, and its full length, an empty string is resolved, the
+// path and ID are the ones in the reference, and the module is released once the string is copied.
+//
+void
+TestResolvedRuleTextStatuses()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+
+	const auto absent = fake.Resolve(nullptr);
+	Check(
+	    absent.status == RuleTextStatus::Absent && !absent.raw.has_value() && !absent.resolved.has_value() &&
+	        absent.failure == RuleTextFailure::None && absent.error == S_OK,
+	    "a null field is absent, with no raw or resolved text");
+	Check(GetRuleTextForConsole(absent) == FirewallRuleNoValueText, "an absent field prints as (none)");
+
+	for (const PCWSTR plain : {L"Plain Name", L"", L" @%DIR%\\res.dll,100", L"name@%DIR%\\res.dll,100"})
+	{
+		const auto resolution = fake.Resolve(plain);
+		Check(
+		    resolution.status == RuleTextStatus::NotIndirect && resolution.raw == plain &&
+		        resolution.resolved == plain && resolution.failure == RuleTextFailure::None &&
+		        resolution.error == S_OK,
+		    "text not starting with '@' is not indirect and resolves to itself");
+	}
+	Check(
+	    GetRuleTextForConsole(fake.Resolve(L"")) == FirewallRuleEmptyText,
+	    "empty plain text prints as (empty), not as an absent field");
+
+	constexpr PCWSTR appx = L"@{Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe?ms-resource://Contoso.App/Resources/Name}";
+	const auto appx_resolution = fake.Resolve(appx);
+	Check(
+	    appx_resolution.status == RuleTextStatus::AppxResource && appx_resolution.raw == appx &&
+	        appx_resolution.resolved == appx && appx_resolution.failure == RuleTextFailure::None &&
+	        GetRuleTextFailureMarker(appx_resolution).empty(),
+	    "an AppX resource reference is not resolved and has no diagnostic");
+	Check(fake.Calls() == 0, "plain, empty, and AppX text never call the loader");
+
+	const auto resolved = fake.Resolve(g_text_mixed_name);
+	Check(
+	    resolved.status == RuleTextStatus::Resolved && resolved.raw == g_text_mixed_name &&
+	        resolved.resolved == L"Mixed\r\nCase Name" && resolved.failure == RuleTextFailure::None &&
+	        resolved.error == S_OK,
+	    "a reference resolves to the string in its original case, keeping the raw text");
+	Check(
+	    fake.lastPath == L"%DIR%\\res.dll" && fake.lastId == 100u && fake.expandCalls == 1 && fake.loadCalls == 1 &&
+	        fake.stringCalls == 1,
+	    "the path before the last comma is expanded and the ID after it, without its '-', is loaded");
+	Check(
+	    fake.loadedForEveryString && fake.loaded == 1 && fake.released == 1,
+	    "the string is copied while the module is loaded, and the module is released afterwards");
+	Check(GetRuleTextForConsole(resolved) == L"Mixed\r\nCase Name", "the console text is the resolved text");
+	Check(GetRuleTextFailureMarker(resolved).empty(), "a resolved text has no failure marker");
+
+	const auto with_nul = fake.Resolve(L"@%DIR%\\res.dll,-101");
+	Check(
+	    with_nul.status == RuleTextStatus::Resolved && with_nul.resolved.has_value() &&
+	        with_nul.resolved->size() == 12 && with_nul.resolved.value() == std::wstring(L"before\0after", 12),
+	    "a string with an embedded NUL keeps its full length");
+	const auto long_text = fake.Resolve(L"@%DIR%\\res.dll,-102");
+	Check(
+	    long_text.status == RuleTextStatus::Resolved && long_text.resolved.has_value() &&
+	        long_text.resolved->size() == 5003 && long_text.resolved->ends_with(L"xend"),
+	    "a long string is not truncated");
+	const auto empty_string = fake.Resolve(L"@%DIR%\\res.dll,-103");
+	Check(
+	    empty_string.status == RuleTextStatus::Resolved && empty_string.resolved == L"" &&
+	        GetRuleTextForConsole(empty_string) == FirewallRuleEmptyText,
+	    "an empty string from the module is resolved, and prints as (empty)");
+	Check(fake.released == fake.loaded, "every module loaded is released");
+}
+
+//
+// TestResolvedRuleTextFailureCodes
+//
+// Checks each failure GetResolvedRuleText reports, with the error of the call that failed; that an invalid
+// reference is reported before any loader call, even when the path would fail to expand; the stable failure
+// codes and the console marker; and that an exception from a loader call propagates, releasing the module.
+//
+void
+TestResolvedRuleTextFailureCodes()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	const auto failed_with = [](const RuleTextResolution& resolution, RuleTextFailure failure, HRESULT error)
+	{
+		return resolution.status == RuleTextStatus::Failed && resolution.failure == failure &&
+		       resolution.error == error && !resolution.resolved.has_value() && resolution.raw.has_value();
+	};
+
+	const auto expansion = fake.Resolve(L"@%FAIL%\\res.dll,-100");
+	Check(
+	    failed_with(expansion, RuleTextFailure::PathExpansionFailed, HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND)) &&
+	        expansion.raw == L"@%FAIL%\\res.dll,-100" && fake.loadCalls == 0 && fake.stringCalls == 0,
+	    "a path that cannot be expanded fails with the expansion's error, before loading anything");
+	fake.ResetCounts();
+	Check(
+	    failed_with(fake.Resolve(L"@%EMPTY%,-100"), RuleTextFailure::PathExpansionFailed, E_UNEXPECTED) &&
+	        fake.loadCalls == 0,
+	    "a path that expands to nothing fails as a path expansion with E_UNEXPECTED");
+
+	fake.ResetCounts();
+	Check(
+	    failed_with(
+	        fake.Resolve(L"@%DIR%\\missing.dll,-100"),
+	        RuleTextFailure::DllLoadFailed,
+	        HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)) &&
+	        fake.stringCalls == 0,
+	    "a module that cannot be loaded fails with the load's error, before loading the string");
+	fake.ResetCounts();
+	Check(
+	    failed_with(fake.Resolve(L"@%DIR%\\null.dll,-100"), RuleTextFailure::DllLoadFailed, E_UNEXPECTED) &&
+	        fake.stringCalls == 0,
+	    "a load that succeeds without a module fails as a module load with E_UNEXPECTED");
+
+	fake.ResetCounts();
+	Check(
+	    failed_with(
+	        fake.Resolve(g_text_not_found),
+	        RuleTextFailure::NotFound,
+	        HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND)) &&
+	        fake.lastId == 999u && fake.released == 1,
+	    "a string the module does not have is not found, with the error, and the module is released");
+
+	fake.ResetCounts();
+	Check(
+	    failed_with(fake.Resolve(L"@%FAIL%\\res.dll,abc"), RuleTextFailure::InvalidReference, S_OK) &&
+	        fake.Calls() == 0,
+	    "an invalid reference is reported first, with no error, and no loader callback is called");
+
+	Check(
+	    std::wstring_view{GetRuleTextFailureCode(RuleTextFailure::InvalidReference)} ==
+	            L"string_resource_invalid_reference" &&
+	        std::wstring_view{GetRuleTextFailureCode(RuleTextFailure::PathExpansionFailed)} ==
+	            L"string_resource_path_expansion_failed" &&
+	        std::wstring_view{GetRuleTextFailureCode(RuleTextFailure::DllLoadFailed)} ==
+	            L"string_resource_dll_load_failed" &&
+	        std::wstring_view{GetRuleTextFailureCode(RuleTextFailure::NotFound)} == L"string_resource_not_found" &&
+	        std::wstring_view{GetRuleTextFailureCode(RuleTextFailure::None)}.empty(),
+	    "each failure has its stable code, and no failure has none");
+	const auto not_found = fake.Resolve(g_text_not_found);
+	Check(
+	    GetRuleTextFailureMarker(not_found) == L" (string resource resolution failed: string_resource_not_found)",
+	    "the failure marker names the failure code");
+	Check(
+	    GetRuleTextForConsole(not_found) ==
+	        L"@%DIR%\\res.dll,999 (string resource resolution failed: string_resource_not_found)",
+	    "a failed text prints as the raw text in its original case, then the marker");
+
+	fake.ResetCounts();
+	fake.throwFromExpand = true;
+	bool threw = false;
+	try
+	{
+		(void)fake.Resolve(g_text_mixed_name);
+	}
+	catch (const std::bad_alloc&)
+	{
+		threw = true;
+	}
+	fake.throwFromExpand = false;
+	Check(threw && fake.loadCalls == 0, "an exception from expanding the path propagates instead of a failure code");
+
+	fake.ResetCounts();
+	fake.throwFromString = true;
+	threw = false;
+	try
+	{
+		(void)fake.Resolve(g_text_mixed_name);
+	}
+	catch (const std::bad_alloc&)
+	{
+		threw = true;
+	}
+	fake.throwFromString = false;
+	Check(
+	    threw && fake.loaded == 1 && fake.released == 1,
+	    "an exception from loading the string propagates, and the module is released");
+}
+
+//
+// GetAsciiText
+//
+// Returns:
+//   The text for a check's description: printable ASCII is kept and anything else is written as \uXXXX.
+//
+std::string
+GetAsciiText(std::wstring_view text)
+{
+	std::string ascii;
+	for (const auto character : text)
+	{
+		if (character >= 0x20 && character < 0x7f)
+		{
+			ascii += static_cast<char>(character);
+		}
+		else
+		{
+			ascii += std::format("\\u{:04X}", static_cast<unsigned>(character));
+		}
+	}
+	return ascii;
+}
+
+//
+// TestStringResourceReferenceSyntax
+//
+// Checks the "@<path>,<id>" syntax: the last comma splits the path from the ID, and the ID is an optional '-'
+// then ASCII digits up to 65535. Each invalid reference fails as invalid without any loader call; each valid
+// one is resolved with the path and ID it names.
+//
+void
+TestStringResourceReferenceSyntax()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+
+	const std::tuple<PCWSTR, PCWSTR, UINT> valid[]{
+	    {L"@%DIR%\\res.dll,100", L"%DIR%\\res.dll", 100},
+	    {L"@%DIR%\\res.dll,0", L"%DIR%\\res.dll", 0},
+	    {L"@%DIR%\\res.dll,-0", L"%DIR%\\res.dll", 0},
+	    {L"@%DIR%\\res.dll,65535", L"%DIR%\\res.dll", 65535},
+	    {L"@%DIR%\\res.dll,-65535", L"%DIR%\\res.dll", 65535},
+	    {L"@%DIR%\\res.dll,000065535", L"%DIR%\\res.dll", 65535},
+	    {L"@%DIR%\\res.dll,-1001", L"%DIR%\\res.dll", 1001},
+	    {L"@%DIR%\\a,b.dll,7", L"%DIR%\\a,b.dll", 7}};
+	for (const auto& [raw, path, id] : valid)
+	{
+		fake.ResetCounts();
+		const auto resolution = fake.Resolve(raw);
+		const auto description = std::format("a valid reference is resolved: {}", GetAsciiText(raw));
+		Check(
+		    resolution.status == RuleTextStatus::Resolved && fake.lastPath == path && fake.lastId == id,
+		    description.c_str());
+	}
+
+	constexpr PCWSTR invalid[]{
+	    L"@",
+	    L"@,",
+	    L"@,1",
+	    L"@,-1",
+	    L"@%DIR%\\res.dll",
+	    L"@%DIR%\\res.dll,",
+	    L"@%DIR%\\res.dll,-",
+	    L"@%DIR%\\res.dll,--1",
+	    L"@%DIR%\\res.dll,+1",
+	    L"@%DIR%\\res.dll, 1",
+	    L"@%DIR%\\res.dll,1 ",
+	    L"@%DIR%\\res.dll,\t1",
+	    L"@%DIR%\\res.dll,100abc",
+	    L"@%DIR%\\res.dll,65536",
+	    L"@%DIR%\\res.dll,-65536",
+	    L"@%DIR%\\res.dll,4294967297",
+	    L"@%DIR%\\res.dll,18446744073709551617",
+	    L"@%DIR%\\res.dll,99999999999999999999999999999999",
+	    L"@%DIR%\\res.dll,0x10",
+	    L"@%DIR%\\res.dll,1.5",
+	    L"@%DIR%\\res.dll,\u0661",
+	    L"@%DIR%\\res.dll,\uFF11",
+	    L"@%DIR%\\res.dll,1,",
+	    L"@{short}",
+	    L"@{no-resource-uri,5}"};
+	for (const auto raw : invalid)
+	{
+		fake.ResetCounts();
+		const auto resolution = fake.Resolve(raw);
+		const auto description = std::format(
+		    "an invalid reference fails as invalid without calling the loader: {}",
+		    GetAsciiText(raw));
+		Check(
+		    resolution.status == RuleTextStatus::Failed &&
+		        resolution.failure == RuleTextFailure::InvalidReference && resolution.error == S_OK &&
+		        resolution.raw == raw && !resolution.resolved.has_value() && fake.Calls() == 0,
+		    description.c_str());
+	}
+}
+
+//
+// TestDefaultStringResourceLoader
+//
+// Checks the default loader's failures without depending on any system string: a module that does not exist
+// (after expanding %SystemRoot%) fails to load, and a string ID this test executable does not have is not found.
+// Only files are read; nothing is changed.
+//
+void
+TestDefaultStringResourceLoader()
+{
+	const auto missing = GetResolvedRuleText(
+	    L"@%SystemRoot%\\System32\\FwDiagnoseTest-missing.dll,-1",
+	    GetDefaultStringResourceLoader());
+	Check(
+	    missing.status == RuleTextStatus::Failed && missing.failure == RuleTextFailure::DllLoadFailed &&
+	        FAILED(missing.error),
+	    "the default loader expands the path and reports a missing module as a load failure with its error");
+
+	wchar_t path[MAX_PATH]{};
+	const auto length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+	Check(length > 0 && length < ARRAYSIZE(path), "the test executable's path is read");
+	const std::wstring own_string = std::wstring{L"@"} + path + L",-65535";
+	const auto not_found = GetResolvedRuleText(own_string.c_str(), GetDefaultStringResourceLoader());
+	Check(
+	    not_found.status == RuleTextStatus::Failed && not_found.failure == RuleTextFailure::NotFound &&
+	        FAILED(not_found.error),
+	    "the default loader reports a string the module does not have as not found, with an error");
+}
+
+// owns the text of synthetic rules for the rule text tests; add every rule before normalizing
+struct RuleTextTestRules
+{
+	std::deque<std::wstring> text;
+	std::vector<FW_RULE> fw_rules;
+
+	PWSTR
+	Text(PCWSTR value)
+	{
+		return value ? text.emplace_back(value).data() : nullptr;
+	}
+
+	//
+	// Add
+	//
+	// Adds a rule from MakeRule, so rules added are duplicates of each other unless changed.
+	//
+	// Returns:
+	//   The rule, valid until the next Add.
+	//
+	FW_RULE&
+	Add(PCWSTR rule_id, PCWSTR name, PCWSTR description)
+	{
+		auto rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		rule.wszRuleId = Text(rule_id);
+		rule.wszName = Text(name);
+		rule.wszDescription = Text(description);
+		fw_rules.push_back(rule);
+		return fw_rules.back();
+	}
+};
+
+//
+// TestRuleTextForRules
+//
+// Checks a rule's resolved name and description: the resolver is called for the name, then the description;
+// the key and description used for comparison are the resolved text, or the raw text on failure, never with the
+// marker; and PrintRule and PrintRuleContents show the resolved text, or the raw text and the marker, escaped.
+//
+void
+TestRuleTextForRules()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	RuleTextTestRules fixture;
+	fixture.Add(L"{rt-1}", g_text_mixed_name, g_text_missing_dll);
+	fixture.Add(L"{rt-2}", g_text_not_found, g_text_mixed_description);
+	fixture.Add(L"{rt-3}", g_text_plain_name, nullptr);
+
+	std::vector<std::wstring> asked;
+	const RuleTextResolver recording = [&](PCWSTR raw)
+	{
+		asked.emplace_back(raw ? raw : L"<null>");
+		return fake.Resolve(raw);
+	};
+	const auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, recording);
+	Check(
+	    asked == std::vector<std::wstring>{g_text_mixed_name, g_text_missing_dll, g_text_not_found,
+	                                       g_text_mixed_description, g_text_plain_name, L"<null>"},
+	    "the resolver is called once for each rule's name, then its description");
+
+	const auto& resolved_name = rules[0];
+	Check(
+	    DescribeRuleText(resolved_name.rule_text) ==
+	        L"resolved Mixed\r\nCase Name / failed @%DIR%\\missing.dll,-200 load 0x8007007e",
+	    "a resolved name and a description whose module failed to load");
+	Check(
+	    resolved_name.rule_name.value == L"mixed\r\ncase name" &&
+	        resolved_name.rule_description == L"@%DIR%\\missing.dll,-200",
+	    "the key is the normalized resolved name; a failed description is kept as its raw text, without the marker");
+	Check(resolved_name.GetRuleNameForConsole() == L"mixed\r\ncase name", "a resolved name has no console marker");
+
+	const auto& failed_name = rules[1];
+	Check(
+	    DescribeRuleText(failed_name.rule_text) ==
+	        L"failed @%DIR%\\res.dll,999 string 0x80070716 / resolved Mixed\r\nCase Description",
+	    "a name whose string was not found and a resolved description");
+	Check(
+	    failed_name.rule_name.value == L"@%dir%\\res.dll,999" &&
+	        failed_name.rule_description == L"Mixed\r\nCase Description",
+	    "a failed name's key is its normalized raw text without the marker; the description keeps its case");
+	Check(
+	    failed_name.GetRuleNameForConsole() ==
+	        L"@%dir%\\res.dll,999 (string resource resolution failed: string_resource_not_found)",
+	    "a failed name's console name is the key followed by the marker");
+
+	const auto& plain = rules[2];
+	Check(
+	    DescribeRuleText(plain.rule_text) == L"plain Plain Name / absent" && plain.rule_name.value == L"plain name" &&
+	        plain.rule_description.empty(),
+	    "plain text resolves to itself and a null description is absent");
+	Check(
+	    DescribeRuleText(NormalizedFirewallRule{&fixture.fw_rules[2], FW_BINARY_VERSION_33}.rule_text) ==
+	        DescribeRuleText(plain.rule_text),
+	    "the default resolver treats plain and absent text the same way");
+
+	const auto printed_resolved = ParsePrintedRule(resolved_name.PrintRule());
+	Check(
+	    ValueOf(printed_resolved, L"Rule Name") == L"Mixed\\r\\nCase Name",
+	    "PrintRule shows the resolved name in its original case, escaped");
+	Check(
+	    ValueOf(printed_resolved, L"Description") ==
+	        L"@%DIR%\\missing.dll,-200 (string resource resolution failed: string_resource_dll_load_failed)",
+	    "PrintRule shows a failed description as its raw text and the marker");
+	const auto printed_failed = ParsePrintedRule(failed_name.PrintRule());
+	Check(
+	    ValueOf(printed_failed, L"Rule Name") ==
+	            L"@%DIR%\\res.dll,999 (string resource resolution failed: string_resource_not_found)" &&
+	        ValueOf(printed_failed, L"Description") == L"Mixed\\r\\nCase Description",
+	    "PrintRule shows a failed name as its raw text and the marker, and the resolved description escaped");
+	const auto printed_plain = ParsePrintedRule(plain.PrintRule());
+	Check(
+	    ValueOf(printed_plain, L"Rule Name") == L"Plain Name" &&
+	        ValueOf(printed_plain, L"Description") == FirewallRuleNoValueText,
+	    "PrintRule shows plain text unchanged and an absent description as (none)");
+
+	const auto contents_resolved = PrintRuleContents(resolved_name, 1);
+	Check(
+	    contents_resolved.starts_with(L"       1 : Rule Name: mixed\\r\\ncase name\n") &&
+	        contents_resolved.find(
+	            L"           Description: @%DIR%\\missing.dll,-200 (string resource resolution failed: "
+	            L"string_resource_dll_load_failed)\n") != std::wstring::npos,
+	    "PrintRuleContents shows the escaped resolved name and the failed description with the marker");
+	const auto contents_failed = PrintRuleContents(failed_name, 2);
+	Check(
+	    contents_failed.starts_with(
+	        L"       2 : Rule Name: @%dir%\\res.dll,999 (string resource resolution failed: "
+	        L"string_resource_not_found)\n") &&
+	        contents_failed.find(L"           Description: Mixed\\r\\nCase Description\n") != std::wstring::npos,
+	    "PrintRuleContents shows the failed name with the marker and the escaped resolved description");
+}
+
+wchar_t g_text_app_name[] = L"@%DIR%\\res.dll,-110";
+wchar_t g_text_app_failed_name[] = L"@%DIR%\\missing.dll,-111";
+constexpr std::wstring_view ResolvedAppLabel = L"[Rule Name:  mixed\\r\\ncase app]";
+constexpr std::wstring_view FailedAppLabel =
+    L"[Rule Name:  @%dir%\\missing.dll,-111 (string resource resolution failed: string_resource_dll_load_failed)]";
+
+//
+// TestRuleTextInFindingPrinters
+//
+// Checks the application, package, SID-owner, and duplicate findings and printers for a rule with a resolved
+// name and a rule whose name failed: findings copy the rule's text, the console shows the escaped resolved name
+// or the raw name and the marker, and the keep-choice labels have no marker.
+//
+void
+TestRuleTextInFindingPrinters()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	RuleTextTestRules fixture;
+	for (const auto& [rule_id, name] : {std::pair{L"{rt-app-1}", g_text_app_name}, std::pair{L"{rt-app-2}", g_text_app_failed_name}})
+	{
+		auto& fw_rule = fixture.Add(rule_id, name, nullptr);
+		fw_rule.wszLocalApplication = g_unchecked_application;
+		fw_rule.wszLocalUserOwner = g_invalid_sid;
+		fw_rule.wszPackageFamilyName = g_missing_package_family_name;
+	}
+	auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, fake.Resolver());
+	// set after normalization, the way the checks set them, so the test depends on no file or account lookup
+	for (auto& rule : rules)
+	{
+		rule.local_application_exists.reset();
+		rule.local_application_lookup_error = S_OK;
+		rule.local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+		rule.local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+		rule.successfully_resolved_user_name = false;
+		rule.resolve_name_failure_string = "Not a SID string";
+	}
+	const auto expected_text = [](std::wstring_view rule_id)
+	{
+		return rule_id == L"{rt-app-1}" ? std::wstring{L"resolved Mixed\r\nCase App / absent"}
+		                                : std::wstring{L"failed @%DIR%\\missing.dll,-111 load 0x8007007e / absent"};
+	};
+
+	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto application_text = PrintApplicationAnalysis(applications, AnalysisOutput::Summary);
+	Check(
+	    applications.uncheckedApplicationRules.size() == 2 &&
+	        DescribeRuleText(applications.uncheckedApplicationRules[0].ruleText) == expected_text(L"{rt-app-1}") &&
+	        DescribeRuleText(applications.uncheckedApplicationRules[1].ruleText) == expected_text(L"{rt-app-2}"),
+	    "the application findings copy their rules' text");
+	Check(
+	    AppearsInOrder(
+	        application_text,
+	        {std::wstring{ResolvedAppLabel} + L"\n", std::wstring{FailedAppLabel} + L"\n"}),
+	    "the application lines show the escaped resolved name, or the raw name and the marker");
+
+	size_t lookup_count = 0;
+	const auto packages = AnalyzePackageRules(rules, S_OK, InstalledPackageLookups(lookup_count), {});
+	Check(
+	    packages.missingPackageRules.size() == 2 &&
+	        DescribeRuleText(packages.missingPackageRules[0].ruleText) == expected_text(L"{rt-app-1}") &&
+	        DescribeRuleText(packages.missingPackageRules[1].ruleText) == expected_text(L"{rt-app-2}") &&
+	        packages.missingPackageRules[1].displayName ==
+	            L"@%dir%\\missing.dll,-111 (string resource resolution failed: string_resource_dll_load_failed)",
+	    "the package findings copy their rules' text and console name");
+	Check(
+	    AppearsInOrder(
+	        PrintPackageAnalysis(packages, AnalysisOutput::Verbose),
+	        {std::wstring{ResolvedAppLabel}, std::wstring{FailedAppLabel}}),
+	    "the package lines show the escaped resolved name, or the raw name and the marker");
+
+	const auto owners = AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Completed});
+	Check(
+	    owners.unresolvedSidRules.size() == 2 &&
+	        DescribeRuleText(owners.unresolvedSidRules[0].ruleText) == expected_text(L"{rt-app-1}") &&
+	        DescribeRuleText(owners.unresolvedSidRules[1].ruleText) == expected_text(L"{rt-app-2}"),
+	    "the SID-owner findings copy their rules' text");
+	Check(
+	    AppearsInOrder(
+	        PrintUserOwnerAnalysis(owners, AnalysisOutput::Verbose),
+	        {L"(Not a SID string)  " + std::wstring{ResolvedAppLabel} + L"\n",
+	         L"(Not a SID string)  " + std::wstring{FailedAppLabel} + L"\n"}),
+	    "the SID-owner lines show the escaped resolved name, or the raw name and the marker");
+
+	const auto analysis = AnalyzeDuplicateRules(rules);
+	Check(
+	    analysis.duplicateSets.size() == 1 && RuleIdsOf(analysis.duplicateSets[0]) == L"{rt-app-2};{rt-app-1};" &&
+	        analysis.duplicateSets[0].nameCount == 2,
+	    "the two rules are one set with two names, ordered by their keys");
+	if (analysis.duplicateSets.size() != 1)
+	{
+		return;
+	}
+	Check(
+	    PrintDuplicateAnalysis(analysis, AnalysisOutput::Verbose)
+	            .find(
+	                L"       [2 rules] Rule Name:  @%dir%\\missing.dll,-111 (string resource resolution failed: "
+	                L"string_resource_dll_load_failed)  (Application-exe: 'C:\\FwDiagnoseTest-unchecked\\app.exe')  "
+	                L"[2 different names]\n") != std::wstring::npos,
+	    "the verbose duplicate set line shows the first rule's raw name and the marker");
+
+	std::wistringstream input(L"y\n2\n");
+	std::wstring attempted;
+	StoreCleanup cleanup;
+	std::string printed;
+	{
+		CaptureStdout capture;
+		DeleteDuplicateRules(
+		    analysis,
+		    input,
+		    [&attempted](PCWSTR rule_id) -> DWORD
+		    {
+			    attempted += rule_id;
+			    attempted += L';';
+			    return ERROR_SUCCESS;
+		    },
+		    cleanup);
+		printed = capture.Finish();
+	}
+	Check(
+	    printed.find(
+	        "     2 duplicates of this rule [Rule Name:  @%dir%\\missing.dll,-111 (string resource resolution failed: "
+	        "string_resource_dll_load_failed)]\n") != std::string::npos &&
+	        printed.find("       1. @%dir%\\missing.dll,-111 [rule id: {rt-app-2}]\n") != std::string::npos &&
+	        printed.find("       2. mixed\\r\\ncase app [rule id: {rt-app-1}]\n") != std::string::npos &&
+	        printed.find("        Keeping [Rule Name:  mixed\\r\\ncase app]\n") != std::string::npos,
+	    "the deletion prompt shows the marker on rule lines and none on the keep choices");
+	Check(attempted == L"{rt-app-2};", "the rule not chosen is deleted");
+	if (cleanup.actions.size() == 1 && cleanup.actions[0].rules.size() == 2 && cleanup.actions[0].keepChoice)
+	{
+		const auto& action = cleanup.actions[0];
+		Check(
+		    action.keepChoice->choices ==
+		            std::vector<std::wstring>{L"@%dir%\\missing.dll,-111", L"mixed\r\ncase app"} &&
+		        action.keptRuleIndex == 1u,
+		    "the recorded keep choices are the keys, without the marker");
+		Check(
+		    action.rules[0].ruleId == L"{rt-app-2}" &&
+		        DescribeRuleText(action.rules[0].ruleText) == expected_text(L"{rt-app-2}") &&
+		        action.rules[1].ruleId == L"{rt-app-1}" &&
+		        DescribeRuleText(action.rules[1].ruleText) == expected_text(L"{rt-app-1}"),
+		    "the deletion records copy their rules' text");
+	}
+	else
+	{
+		Check(false, "one duplicate action with a keep choice is recorded");
+	}
+}
+
+//
+// TestRuleTextInInboundConsole
+//
+// Checks -analyze-inbound-rules -verbose for a Domain rule with a resolved name and a description that was not
+// found, matching a Public rule whose name failed: the rule lines show the escaped resolved name, the
+// description and the Public rule's name show the raw text and the marker, and the description in the entry's
+// contents (also written to the JSON) has no marker.
+//
+void
+TestRuleTextInInboundConsole()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	InboundTestRules fixture;
+	fixture.Add(L"{in-dom}", L"@%DIR%\\res.dll,-120", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::Application, 7100)
+	    .wszDescription = fixture.Text(g_text_not_found);
+	fixture.Add(
+	    L"{in-pub}",
+	    L"@%DIR%\\missing.dll,-122",
+	    FW_PROFILE_TYPE_PUBLIC,
+	    InboundTestTarget::Application,
+	    7100);
+	const auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, fake.Resolver());
+	const auto analysis = AnalyzeInboundProfiles(rules);
+	const auto& equivalent = analysis.Group(InboundProfileClassification::EquivalentToPublic);
+	Check(
+	    equivalent.RuleCount() == 1 && equivalent.rules[0].matchedPublicRules.size() == 1,
+	    "the Domain rule matches the Public rule; names and descriptions are not compared");
+	if (equivalent.RuleCount() != 1)
+	{
+		return;
+	}
+	const auto& contents = equivalent.rules[0].contents;
+	const auto description = std::ranges::find_if(
+	    contents,
+	    [](const RuleContentField& field)
+	    {
+		    return field.jsonKey && std::wstring_view{field.jsonKey} == L"description";
+	    });
+	Check(
+	    description != contents.end() && description->value == g_text_not_found,
+	    "the description in the entry's contents is the raw text, without the marker");
+
+	const auto printed = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Verbose);
+	Check(
+	    AppearsInOrder(
+	        printed,
+	        {L" : Rule Name: mixed\\r\\ncase inbound\n",
+	         L"           Description: @%DIR%\\res.dll,999 (string resource resolution failed: "
+	         L"string_resource_not_found)\n",
+	         L"             - Rule Name: @%dir%\\missing.dll,-122 (string resource resolution failed: "
+	         L"string_resource_dll_load_failed), RuleId: {in-pub}, Enabled\n"}),
+	    "the inbound lists show the escaped resolved name, and failed text as raw text and the marker");
+	Check(
+	    printed.find(L"Case Inbound") == std::wstring::npos && printed.find(L"\r") == std::wstring::npos,
+	    "the inbound console shows the lowercase key, escaped");
+}
+
+//
+// TestRuleTextResolutionFailureList
+//
+// Checks the per-store list printed with and without -verbose: every failed name and description, including a
+// failed description on a rule with nothing else wrong, sorted by rule ID without regard to case (a null rule ID
+// first) and the name before the description; text escaped; the error only when there is one; empty when no
+// text failed.
+//
+void
+TestRuleTextResolutionFailureList()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	RuleTextTestRules fixture;
+	fixture.Add(L"{Zed}", L"@Mixed\r\nRaw", nullptr);
+	fixture.Add(L"{BETA}", L"@%DIR%\\missing.dll,2", L"@%FAIL%,3");
+	fixture.Add(L"{healthy}", g_text_mixed_name, g_text_mixed_description);
+	fixture.Add(nullptr, g_text_plain_name, g_text_not_found);
+	fixture.Add(L"{alpha}", g_text_plain_name, L"@%DIR%\\missing.dll,1");
+	auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, fake.Resolver());
+
+	const auto failures = GetRuleTextResolutionFailures(rules);
+	std::wstring described;
+	for (const auto& failure : failures)
+	{
+		described += std::format(
+		    L"{} {} {}\n",
+		    failure.ruleId.value_or(L"<null>"),
+		    failure.field == RuleTextField::Name ? L"name" : L"description",
+		    DescribeResolution(failure.resolution));
+	}
+	Check(
+	    described == L"<null> description failed @%DIR%\\res.dll,999 string 0x80070716\n"
+	                 L"{alpha} description failed @%DIR%\\missing.dll,1 load 0x8007007e\n"
+	                 L"{BETA} name failed @%DIR%\\missing.dll,2 load 0x8007007e\n"
+	                 L"{BETA} description failed @%FAIL%,3 expand 0x800700cb\n"
+	                 L"{Zed} name failed @Mixed\r\nRaw invalid 0x0\n",
+	    "every failed text is listed, by rule ID without regard to case, a null ID first, the name first");
+
+	const std::wstring expected =
+	    L"  * Rule names or descriptions whose string resource could not be resolved: 5\n"
+	    L"   - RuleId: (none)  Description: @%DIR%\\res.dll,999 (string resource resolution failed: "
+	    L"string_resource_not_found) (0x80070716)\n"
+	    L"   - RuleId: {alpha}  Description: @%DIR%\\missing.dll,1 (string resource resolution failed: "
+	    L"string_resource_dll_load_failed) (0x8007007e)\n"
+	    L"   - RuleId: {BETA}  Name: @%DIR%\\missing.dll,2 (string resource resolution failed: "
+	    L"string_resource_dll_load_failed) (0x8007007e)\n"
+	    L"   - RuleId: {BETA}  Description: @%FAIL%,3 (string resource resolution failed: "
+	    L"string_resource_path_expansion_failed) (0x800700cb)\n"
+	    L"   - RuleId: {Zed}  Name: @Mixed\\r\\nRaw (string resource resolution failed: "
+	    L"string_resource_invalid_reference)\n";
+	const auto printed = PrintRuleTextResolutionFailures(failures);
+	if (printed != expected)
+	{
+		std::printf("Printed:\n%ls\n", printed.c_str());
+	}
+	Check(printed == expected, "the failure list prints each failure on one escaped line, with the error if any");
+
+	// the list is a copy: it still describes the rules after they are reordered
+	std::ranges::reverse(rules);
+	Check(
+	    PrintRuleTextResolutionFailures(GetRuleTextResolutionFailures(rules)) == printed,
+	    "the list does not depend on the order of the rules");
+
+	std::erase_if(rules, [](const NormalizedFirewallRule& rule) { return rule.rule_id != L"{healthy}"; });
+	Check(
+	    rules.size() == 1 && rules[0].rule_id == L"{healthy}" && GetRuleTextResolutionFailures(rules).empty() &&
+	        PrintRuleTextResolutionFailures({}).empty(),
+	    "nothing is listed or printed when every text resolved");
+}
+
+//
+// TestRuleTextSurvivesReorder
+//
+// Checks that findings, deletion records, and the duplicate cleanup records still describe their own rule's
+// name and description after AnalyzeDuplicateRules reorders the store's rules in place.
+//
+void
+TestRuleTextSurvivesReorder()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	RuleTextTestRules fixture;
+	fixture.Add(L"{ro-1}", L"@%DIR%\\res.dll,-130", L"@%DIR%\\missing.dll,-1");
+	fixture.Add(L"{ro-2}", g_text_not_found, g_text_mixed_description);
+	fixture.Add(L"{ro-3}", g_text_plain_name, nullptr);
+	for (auto& fw_rule : fixture.fw_rules)
+	{
+		fw_rule.wszLocalApplication = g_unchecked_application;
+		fw_rule.wszLocalUserOwner = g_invalid_sid;
+	}
+	auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, fake.Resolver());
+	for (auto& rule : rules)
+	{
+		rule.local_application_exists.reset();
+		rule.local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+		rule.successfully_resolved_user_name = false;
+	}
+	const auto expected_text = [](std::wstring_view rule_id)
+	{
+		if (rule_id == L"{ro-1}")
+		{
+			return std::wstring{L"resolved Shared Name / failed @%DIR%\\missing.dll,-1 load 0x8007007e"};
+		}
+		if (rule_id == L"{ro-2}")
+		{
+			return std::wstring{L"failed @%DIR%\\res.dll,999 string 0x80070716 / resolved Mixed\r\nCase Description"};
+		}
+		return std::wstring{L"plain Plain Name / absent"};
+	};
+
+	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto owners = AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Completed});
+	std::vector<RuleDeletionRecord> records;
+	for (const auto& rule : rules)
+	{
+		records.push_back(ReturnRuleDeletionRecord(rule));
+	}
+
+	const auto analysis = AnalyzeDuplicateRules(rules);
+	Check(
+	    analysis.duplicateSets.size() == 1 && rules[0].rule_id == L"{ro-2}" && rules[2].rule_id == L"{ro-1}",
+	    "the duplicate analysis reordered the rules by their keys");
+
+	bool findings_match = applications.uncheckedApplicationRules.size() == 3 && owners.unresolvedSidRules.size() == 3;
+	for (size_t index = 0; findings_match && index < 3; ++index)
+	{
+		const auto& application = applications.uncheckedApplicationRules[index];
+		const auto& owner = owners.unresolvedSidRules[index];
+		findings_match = DescribeRuleText(application.ruleText) == expected_text(application.ruleId) &&
+		                 DescribeRuleText(owner.ruleText) == expected_text(owner.ruleId) &&
+		                 records[index].ruleId.has_value() &&
+		                 DescribeRuleText(records[index].ruleText) == expected_text(records[index].ruleId.value());
+	}
+	Check(findings_match, "after the rules are reordered, each finding and record keeps its own rule's text");
+	Check(
+	    applications.uncheckedApplicationRules.size() == 3 &&
+	        applications.uncheckedApplicationRules[0].displayName == L"shared name" &&
+	        applications.uncheckedApplicationRules[1].displayName ==
+	            L"@%dir%\\res.dll,999 (string resource resolution failed: string_resource_not_found)",
+	    "each finding keeps its own rule's console name");
+	if (analysis.duplicateSets.size() != 1)
+	{
+		return;
+	}
+
+	std::wistringstream input(L"y\n3\n");
+	std::wstring attempted;
+	StoreCleanup cleanup;
+	{
+		SuppressStdout quiet;
+		DeleteDuplicateRules(
+		    analysis,
+		    input,
+		    [&attempted](PCWSTR rule_id) -> DWORD
+		    {
+			    attempted += rule_id;
+			    attempted += L';';
+			    return ERROR_SUCCESS;
+		    },
+		    cleanup);
+	}
+	Check(attempted == L"{ro-2};{ro-3};", "choosing the third name keeps {ro-1}");
+	bool records_match = cleanup.actions.size() == 1 && cleanup.actions[0].rules.size() == 3 &&
+	                     cleanup.actions[0].keptRuleIndex == 2u &&
+	                     cleanup.actions[0].rules[2].ruleId == L"{ro-1}";
+	for (size_t index = 0; records_match && index < 3; ++index)
+	{
+		const auto& record = cleanup.actions[0].rules[index];
+		records_match = record.ruleId.has_value() && DescribeRuleText(record.ruleText) == expected_text(*record.ruleId);
+	}
+	Check(records_match, "the duplicate cleanup records, and the kept rule, keep their own rule's text");
+}
+
+// what the comparison and grouping keys produced for one set of rules
+struct RuleTextKeyOutcome
+{
+	size_t setCount{};
+	size_t nameCount{};
+	std::wstring setRuleIds;
+	// DescribeResolution of each rule's name, and its GetRuleNameForConsole, in set order, each followed by '|'
+	std::wstring setNames;
+	std::wstring consoleNames;
+	std::vector<std::wstring> choiceLabels;
+	std::vector<std::optional<std::wstring>> choiceRuleIds;
+	std::optional<std::wstring> keptRuleId;
+	std::wstring deleted;
+	// "<ruleName>=<ruleCount>:<rule IDs>;" for each ranked name
+	std::wstring ranked;
+	std::vector<std::wstring> counted;
+};
+
+//
+// GetRuleTextKeyOutcome
+//
+// Normalizes the rules with the resolver, ranks their names, finds their duplicates, and deletes all but one
+// with scripted answers and a fake delete function.
+//
+// Parameters:
+//   fw_rules [in] - rules that differ only in rule ID and name
+//   resolver [in] - resolves each rule's name and description
+//   answers  [in] - the user's input, one answer per line
+//
+// Returns:
+//   What the keys produced; the counted names are sorted.
+//
+RuleTextKeyOutcome
+GetRuleTextKeyOutcome(const std::vector<FW_RULE>& fw_rules, const RuleTextResolver& resolver, const wchar_t* answers)
+{
+	auto rules = GetNormalizedRulesWithResolver(fw_rules, resolver);
+	RuleTextKeyOutcome outcome;
+	const auto rankings = AnalyzeFilterRankings(
+	    rules,
+	    S_OK,
+	    AnalysisOutput::Verbose,
+	    [&outcome](const NormalizedString& name)
+	    {
+		    outcome.counted.push_back(name.value);
+		    return FilterCounts{1, 1};
+	    });
+	std::ranges::sort(outcome.counted);
+	for (const auto& ranked : rankings.byFilterCount)
+	{
+		outcome.ranked += std::format(L"{}={}:", ranked.ruleName, ranked.ruleCount);
+		for (const auto rule_id : ranked.ruleIds)
+		{
+			outcome.ranked += FirewallRuleTextToString(rule_id) + L",";
+		}
+		outcome.ranked += L';';
+	}
+
+	const auto analysis = AnalyzeDuplicateRules(rules);
+	outcome.setCount = analysis.duplicateSets.size();
+	if (outcome.setCount != 1)
+	{
+		return outcome;
+	}
+	const auto& set = analysis.duplicateSets[0];
+	outcome.nameCount = set.nameCount;
+	outcome.setRuleIds = RuleIdsOf(set);
+	for (auto rule = set.duplicate_rule_begin; rule != set.duplicate_rule_end; ++rule)
+	{
+		outcome.setNames += DescribeResolution(rule->rule_text.name) + L"|";
+		outcome.consoleNames += rule->GetRuleNameForConsole() + L"|";
+	}
+	for (const auto& choice : ReturnDuplicateKeepChoices(set))
+	{
+		outcome.choiceLabels.push_back(choice.label);
+	}
+
+	std::wistringstream input(answers);
+	StoreCleanup cleanup;
+	{
+		SuppressStdout quiet;
+		DeleteDuplicateRules(
+		    analysis,
+		    input,
+		    [&outcome](PCWSTR rule_id) -> DWORD
+		    {
+			    outcome.deleted += rule_id;
+			    outcome.deleted += L';';
+			    return ERROR_SUCCESS;
+		    },
+		    cleanup);
+	}
+	if (cleanup.actions.size() == 1)
+	{
+		const auto& action = cleanup.actions[0];
+		if (action.keepChoice.has_value())
+		{
+			outcome.choiceRuleIds = action.keepChoice->choiceRuleIds;
+		}
+		if (action.keptRuleIndex.has_value())
+		{
+			outcome.keptRuleId = action.rules[*action.keptRuleIndex].ruleId;
+		}
+	}
+	return outcome;
+}
+
+//
+// TestRuleTextKeysIgnoreResolutionFailures
+//
+// Checks that the comparison and grouping keys are the resolved name, or the raw name when the resolution
+// failed, and never depend on how it failed: the duplicate name count, the keep choices and the rule each keeps,
+// the filter rankings, and the names the filter counter is asked for.
+//
+void
+TestRuleTextKeysIgnoreResolutionFailures()
+{
+	FakeStringResources fake;
+	AddRuleTextStrings(fake);
+	using Ids = std::vector<std::optional<std::wstring>>;
+	using Names = std::vector<std::wstring>;
+
+	// two references that fail differently are two names
+	RuleTextTestRules different_failures;
+	different_failures.Add(L"{kf-a}", g_text_not_found, nullptr);
+	different_failures.Add(L"{kf-b}", L"@%DIR%\\missing.dll,5", nullptr);
+	const auto different = GetRuleTextKeyOutcome(different_failures.fw_rules, fake.Resolver(), L"y\n2\n");
+	Check(
+	    different.setCount == 1 && different.nameCount == 2 && different.setRuleIds == L"{kf-b};{kf-a};" &&
+	        different.choiceLabels == Names{L"@%dir%\\missing.dll,5", L"@%dir%\\res.dll,999"} &&
+	        different.choiceRuleIds == Ids{L"{kf-b}", L"{kf-a}"},
+	    "two references that fail differently are two names, keyed by their raw text without the marker");
+	Check(
+	    different.keptRuleId == L"{kf-a}" && different.deleted == L"{kf-b};",
+	    "the second choice keeps the rule with that raw name");
+	Check(
+	    different.ranked == L"@%dir%\\missing.dll,5=1:{kf-b},;@%dir%\\res.dll,999=1:{kf-a},;" &&
+	        different.counted == Names{L"@%dir%\\missing.dll,5", L"@%dir%\\res.dll,999"},
+	    "the filter rankings and counter use the raw names without the marker");
+
+	// identical references with different injected failures are one name
+	RuleTextTestRules identical_references;
+	constexpr PCWSTR flaky = L"@%DIR%\\flaky.dll,7";
+	identical_references.Add(L"{kg-a}", flaky, nullptr);
+	identical_references.Add(L"{kg-b}", flaky, nullptr);
+	std::deque<std::pair<RuleTextFailure, HRESULT>> injected{
+	    {RuleTextFailure::DllLoadFailed, HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)},
+	    {RuleTextFailure::NotFound, HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND)}};
+	const RuleTextResolver injecting = [&](PCWSTR raw)
+	{
+		if (raw && std::wstring_view{raw} == flaky && !injected.empty())
+		{
+			RuleTextResolution failed{
+			    .raw = raw,
+			    .status = RuleTextStatus::Failed,
+			    .failure = injected.front().first,
+			    .error = injected.front().second};
+			injected.pop_front();
+			return failed;
+		}
+		return fake.Resolve(raw);
+	};
+	const auto identical = GetRuleTextKeyOutcome(identical_references.fw_rules, injecting, L"y\n");
+	Check(
+	    identical.setCount == 1 && identical.nameCount == 1 && identical.setRuleIds == L"{kg-a};{kg-b};" &&
+	        identical.setNames == L"failed @%DIR%\\flaky.dll,7 load 0x8007007e|"
+	                              L"failed @%DIR%\\flaky.dll,7 string 0x80070716|" &&
+	        identical.choiceLabels == Names{L"@%dir%\\flaky.dll,7"} && identical.choiceRuleIds.empty(),
+	    "identical references that failed differently are one name, so no keep choice is asked");
+	Check(
+	    identical.consoleNames ==
+	        L"@%dir%\\flaky.dll,7 (string resource resolution failed: string_resource_dll_load_failed)|"
+	        L"@%dir%\\flaky.dll,7 (string resource resolution failed: string_resource_not_found)|",
+	    "each rule keeps its own failure for the console");
+	Check(
+	    identical.keptRuleId == L"{kg-a}" && identical.deleted == L"{kg-b};" &&
+	        identical.ranked == L"@%dir%\\flaky.dll,7=2:{kg-a},{kg-b},;" &&
+	        identical.counted == Names{L"@%dir%\\flaky.dll,7"},
+	    "the first rule is kept, and the rankings count both rules under one name");
+
+	// equal resolved names from different references are one name
+	RuleTextTestRules equal_resolved;
+	equal_resolved.Add(L"{ke-a}", L"@%DIR%\\other.dll,131", nullptr);
+	equal_resolved.Add(L"{ke-b}", L"@%DIR%\\res.dll,-130", nullptr);
+	const auto equal = GetRuleTextKeyOutcome(equal_resolved.fw_rules, fake.Resolver(), L"y\n");
+	Check(
+	    equal.setCount == 1 && equal.nameCount == 1 && equal.setRuleIds == L"{ke-a};{ke-b};" &&
+	        equal.setNames == L"resolved SHARED name|resolved Shared Name|" &&
+	        equal.choiceLabels == Names{L"shared name"} && equal.choiceRuleIds.empty() &&
+	        equal.keptRuleId == L"{ke-a}" && equal.deleted == L"{ke-b};",
+	    "resolved names differing only in case are one name, whatever reference they came from");
+	Check(
+	    equal.ranked == L"shared name=2:{ke-a},{ke-b},;" && equal.counted == Names{L"shared name"},
+	    "the rankings count both rules under the resolved name");
+
+	// a resolved name equal to another rule's raw fallback is the same name
+	RuleTextTestRules raw_fallback;
+	raw_fallback.Add(L"{kr-a}", L"@%DIR%\\missing.dll,9", nullptr);
+	raw_fallback.Add(L"{kr-b}", L"@%DIR%\\res.dll,-140", nullptr);
+	const auto fallback = GetRuleTextKeyOutcome(raw_fallback.fw_rules, fake.Resolver(), L"y\n");
+	Check(
+	    fallback.setCount == 1 && fallback.nameCount == 1 && fallback.setRuleIds == L"{kr-a};{kr-b};" &&
+	        fallback.setNames == L"failed @%DIR%\\missing.dll,9 load 0x8007007e|resolved @%DIR%\\missing.dll,9|" &&
+	        fallback.choiceLabels == Names{L"@%dir%\\missing.dll,9"} && fallback.choiceRuleIds.empty() &&
+	        fallback.keptRuleId == L"{kr-a}" && fallback.deleted == L"{kr-b};",
+	    "a resolved name equal to another rule's raw fallback is the same name: the marker is not in the key");
+	Check(
+	    fallback.consoleNames ==
+	        L"@%dir%\\missing.dll,9 (string resource resolution failed: string_resource_dll_load_failed)|"
+	        L"@%dir%\\missing.dll,9|",
+	    "only the failed rule's console name has the marker");
+	Check(
+	    fallback.ranked == L"@%dir%\\missing.dll,9=2:{kr-a},{kr-b},;" &&
+	        fallback.counted == Names{L"@%dir%\\missing.dll,9"},
+	    "the rankings count both rules under the one name");
+}
 } // namespace
 int
 wmain()
@@ -4480,6 +5763,16 @@ wmain()
 	TestEscapedConsoleText();
 	TestRuleTextCannotForgeConsoleLines();
 	TestInboundRuleTextCannotForgeConsoleLines();
+	TestResolvedRuleTextStatuses();
+	TestResolvedRuleTextFailureCodes();
+	TestStringResourceReferenceSyntax();
+	TestDefaultStringResourceLoader();
+	TestRuleTextForRules();
+	TestRuleTextInFindingPrinters();
+	TestRuleTextInInboundConsole();
+	TestRuleTextResolutionFailureList();
+	TestRuleTextSurvivesReorder();
+	TestRuleTextKeysIgnoreResolutionFailures();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

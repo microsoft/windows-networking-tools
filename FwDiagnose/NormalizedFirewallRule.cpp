@@ -358,7 +358,7 @@ ExpandString(const std::wstring& original_filename, HRESULT& error)
 }
 
 static bool
-IsRuleAnAppxRule(const std::wstring& rule_name)
+IsRuleAnAppxRule(std::wstring_view rule_name)
 {
 	// 16 == length of '@{' (2) + length of 'ms-resource://' (14)
 	constexpr size_t minRuleNameLength = 16;
@@ -373,105 +373,277 @@ IsRuleAnAppxRule(const std::wstring& rule_name)
 
 	// now search for ms-resource://  --- this is case-sensitive, but that seems correct for APPX rules
 	constexpr auto* appxResourceStringId = L"ms-resource://";
-	return rule_name.find(appxResourceStringId) != std::wstring::npos;
+	return rule_name.find(appxResourceStringId) != std::wstring_view::npos;
 }
 
-static void
-ProcessForStringResource(std::wstring& string_value)
+//
+// GetStringResourceId
+//
+// Parses the ID of an indirect string "@<path>,<id>".
+//
+// Parameters:
+//   id_text [in] - the text after the last comma
+//
+// Returns:
+//   The ID, or nullopt unless the whole text is an optional '-' followed by ASCII digits whose value is at
+//   most 65535 (string table IDs are 16 bits). No '+', whitespace, or other characters are accepted.
+//
+static std::optional<UINT>
+GetStringResourceId(std::wstring_view id_text) noexcept
 {
-	if (!string_value.starts_with(L'@'))
+	if (id_text.starts_with(L'-'))
 	{
-		return;
+		id_text.remove_prefix(1);
+	}
+	if (id_text.empty())
+	{
+		return std::nullopt;
 	}
 
-	if (IsRuleAnAppxRule(string_value))
+	constexpr UINT maximum_id = 0xFFFF;
+	constexpr UINT decimal_base = 10;
+	UINT value = 0;
+	for (const auto character : id_text)
 	{
-		return;
-	}
-
-	const auto comma = string_value.find(L',');
-	if (comma == std::wstring::npos)
-	{
-		return;
-	}
-
-	const auto file_name = string_value.substr(1, comma - 1);
-	auto string_index = string_value.substr(comma + 1);
-
-	HRESULT expand_error{S_OK};
-	const auto expanded_file_name = ExpandString(file_name, expand_error);
-	if (expanded_file_name.empty())
-	{
-		if (VerboseOutputEnabled())
+		if (character < L'0' || character > L'9')
 		{
-			std::printf(
-			    "Failed to expand the file name '%ls' (0x%lx)\n",
-			    GetEscapedConsoleText(file_name).c_str(),
-			    expand_error);
+			return std::nullopt;
 		}
-		return;
-	}
-
-	const wil::unique_hmodule file_name_hmod{
-	    LoadLibraryExW(expanded_file_name.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE)};
-	if (!file_name_hmod)
-	{
-		const auto gle = GetLastError();
-		if (VerboseOutputEnabled())
+		value = value * decimal_base + static_cast<UINT>(character - L'0');
+		if (value > maximum_id)
 		{
-			std::printf(
-			    "Failed to LoadLibraryExW(%ls) (0x%lx)\n",
-			    GetEscapedConsoleText(expanded_file_name).c_str(),
-			    HRESULT_FROM_WIN32(gle));
+			return std::nullopt;
 		}
-		return;
 	}
-
-	uint32_t converted_value = 0;
-	const auto conversion_error = wil::ResultFromException(
-	    [&]
-	    {
-		    // strip the leading '-' from the string index if it exists
-		    if (string_index.starts_with(L'-'))
-		    {
-			    string_index = string_index.substr(1, string_index.size() - 1);
-		    }
-		    converted_value = std::stoul(string_index);
-	    });
-	if (FAILED(conversion_error))
-	{
-		if (VerboseOutputEnabled())
-		{
-			std::printf(
-			    "Failed to convert string index '%ls' to a number: 0x%lx\n",
-			    GetEscapedConsoleText(string_index).c_str(),
-			    conversion_error); // NOLINT(clang-diagnostic-format)
-		}
-		return;
-	}
-
-	// try to load the string resource
-	PCWSTR raw_pointer_to_resource{nullptr};
-	const auto conversion_size =
-	    LoadStringW(file_name_hmod.get(), converted_value, reinterpret_cast<LPWSTR>(&raw_pointer_to_resource), 0);
-	if (conversion_size == 0)
-	{
-		const auto gle = GetLastError();
-		if (VerboseOutputEnabled())
-		{
-			std::printf(
-			    "Failed to LoadStringW(%ls, %u) (0x%lx)\n",
-			    GetEscapedConsoleText(expanded_file_name).c_str(),
-			    converted_value,
-			    HRESULT_FROM_WIN32(gle));
-		}
-		return;
-	}
-
-	std::wstring string_resource{raw_pointer_to_resource, raw_pointer_to_resource + conversion_size};
-	string_value.swap(string_resource);
+	return value;
 }
 
+//
+// ExpandStringResourcePath
+//
+// The default StringResourceLoader::expandPath: expands the environment variables in a string resource path.
+//
+// Parameters:
+//   path          [in]  - the path from the indirect string
+//   expanded_path [out] - the expanded path; empty on failure
+//
+// Returns:
+//   S_OK, or the failure from ExpandEnvironmentStringsW.
+//
+static HRESULT
+ExpandStringResourcePath(const std::wstring& path, std::wstring& expanded_path)
+{
+	HRESULT error{S_OK};
+	expanded_path = ExpandString(path, error);
+	return error;
+}
+
+//
+// LoadStringResourceModule
+//
+// The default StringResourceLoader::loadModuleAsDataFile: loads a module with LOAD_LIBRARY_AS_DATAFILE, as
+// the string resource resolution always has, so the system's language and MUI handling apply.
+//
+// Parameters:
+//   expanded_path [in]  - the expanded path of the module
+//   module        [out] - the module, freed when the last copy is destroyed; empty on failure
+//
+// Returns:
+//   S_OK, or HRESULT_FROM_WIN32 of the LoadLibraryExW error (E_FAIL when it set none).
+//
+static HRESULT
+LoadStringResourceModule(const std::wstring& expanded_path, StringResourceModule& module)
+{
+	module.reset();
+	const HMODULE loaded_module = LoadLibraryExW(expanded_path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
+	if (!loaded_module)
+	{
+		const auto gle = GetLastError();
+		const HRESULT error = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+		if (VerboseOutputEnabled())
+		{
+			std::printf("Failed to LoadLibraryExW(%ls) (0x%lx)\n", GetEscapedConsoleText(expanded_path).c_str(), error);
+		}
+		return error;
+	}
+
+	// if allocating the control block throws, shared_ptr frees the module before the exception propagates
+	module = StringResourceModule{
+	    loaded_module,
+	    [](void* module_to_free) noexcept
+	    {
+		    FreeLibrary(static_cast<HMODULE>(module_to_free));
+	    }};
+	return S_OK;
+}
+
+//
+// LoadStringResource
+//
+// The default StringResourceLoader::loadString: copies a string from a module's string table.
+//
+// Parameters:
+//   module [in]  - the module loaded by LoadStringResourceModule
+//   id     [in]  - the string's ID
+//   text   [out] - the string, copied by its length (string table entries are not null-terminated)
+//
+// Returns:
+//   S_OK, or HRESULT_FROM_WIN32 of the LoadStringW error when it returned 0
+//   (ERROR_RESOURCE_NAME_NOT_FOUND when it set none).
+//
+static HRESULT
+LoadStringResource(HMODULE module, UINT id, std::wstring& text)
+{
+	text.clear();
+	PCWSTR resource{nullptr};
+	const auto length = LoadStringW(module, id, reinterpret_cast<LPWSTR>(&resource), 0);
+	if (length <= 0 || !resource)
+	{
+		const auto gle = GetLastError();
+		const HRESULT error = HRESULT_FROM_WIN32(gle == ERROR_SUCCESS ? ERROR_RESOURCE_NAME_NOT_FOUND : gle);
+		if (VerboseOutputEnabled())
+		{
+			std::printf("Failed to LoadStringW(%u) (0x%lx)\n", id, error);
+		}
+		return error;
+	}
+
+	text.assign(resource, static_cast<size_t>(length));
+	return S_OK;
+}
+} // namespace details
+
+const StringResourceLoader&
+GetDefaultStringResourceLoader()
+{
+	static const StringResourceLoader loader{
+	    .expandPath = details::ExpandStringResourcePath,
+	    .loadModuleAsDataFile = details::LoadStringResourceModule,
+	    .loadString = details::LoadStringResource};
+	return loader;
+}
+
+RuleTextResolution
+GetResolvedRuleText(PCWSTR rawText, const StringResourceLoader& loader)
+{
+	RuleTextResolution resolution;
+	if (!rawText)
+	{
+		return resolution;
+	}
+
+	const std::wstring_view text{rawText};
+	resolution.raw.emplace(text);
+	if (!text.starts_with(L'@') || details::IsRuleAnAppxRule(text))
+	{
+		resolution.status = text.starts_with(L'@') ? RuleTextStatus::AppxResource : RuleTextStatus::NotIndirect;
+		resolution.resolved = resolution.raw;
+		return resolution;
+	}
+
+	const auto fail = [&resolution](RuleTextFailure failure, HRESULT error)
+	{
+		resolution.status = RuleTextStatus::Failed;
+		resolution.failure = failure;
+		resolution.error = error;
+		return resolution;
+	};
+
+	// the whole reference is checked before anything is loaded
+	const auto comma = text.rfind(L',');
+	if (comma == std::wstring_view::npos || comma == 1)
+	{
+		return fail(RuleTextFailure::InvalidReference, S_OK);
+	}
+	const std::wstring path{text.substr(1, comma - 1)};
+	const auto id = details::GetStringResourceId(text.substr(comma + 1));
+	if (!id.has_value())
+	{
+		return fail(RuleTextFailure::InvalidReference, S_OK);
+	}
+
+	std::wstring expanded_path;
+	const auto expand_error = loader.expandPath(path, expanded_path);
+	if (FAILED(expand_error) || expanded_path.empty())
+	{
+		return fail(RuleTextFailure::PathExpansionFailed, FAILED(expand_error) ? expand_error : E_UNEXPECTED);
+	}
+
+	StringResourceModule module;
+	const auto load_error = loader.loadModuleAsDataFile(expanded_path, module);
+	if (FAILED(load_error) || !module)
+	{
+		return fail(RuleTextFailure::DllLoadFailed, FAILED(load_error) ? load_error : E_UNEXPECTED);
+	}
+
+	// copied while the module is still loaded
+	std::wstring resolved;
+	const auto string_error = loader.loadString(static_cast<HMODULE>(module.get()), id.value(), resolved);
+	if (FAILED(string_error))
+	{
+		return fail(RuleTextFailure::NotFound, string_error);
+	}
+
+	resolution.status = RuleTextStatus::Resolved;
+	resolution.resolved.emplace(std::move(resolved));
+	return resolution;
+}
+
+const RuleTextResolver&
+GetDefaultRuleTextResolver()
+{
+	static const RuleTextResolver resolver = [](PCWSTR rawText)
+	{
+		return GetResolvedRuleText(rawText, GetDefaultStringResourceLoader());
+	};
+	return resolver;
+}
+
+PCWSTR
+GetRuleTextFailureCode(RuleTextFailure failure) noexcept
+{
+	switch (failure)
+	{
+	case RuleTextFailure::InvalidReference:
+		return L"string_resource_invalid_reference";
+	case RuleTextFailure::PathExpansionFailed:
+		return L"string_resource_path_expansion_failed";
+	case RuleTextFailure::DllLoadFailed:
+		return L"string_resource_dll_load_failed";
+	case RuleTextFailure::NotFound:
+		return L"string_resource_not_found";
+	case RuleTextFailure::None:
+	default:
+		return L"";
+	}
+}
+
+std::wstring
+GetRuleTextFailureMarker(const RuleTextResolution& resolution)
+{
+	if (resolution.status != RuleTextStatus::Failed)
+	{
+		return {};
+	}
+	return std::format(L" (string resource resolution failed: {})", GetRuleTextFailureCode(resolution.failure));
+}
+
+std::wstring
+GetRuleTextForConsole(const RuleTextResolution& resolution)
+{
+	if (resolution.resolved.has_value())
+	{
+		return resolution.resolved->empty() ? std::wstring{FirewallRuleEmptyText} : resolution.resolved.value();
+	}
+	if (!resolution.raw.has_value())
+	{
+		return FirewallRuleNoValueText;
+	}
+	return resolution.raw.value() + GetRuleTextFailureMarker(resolution);
+}
+
+namespace details
+{
 static bool
 ContainsEnvironmentVariable(const std::wstring& path, std::span<const std::wstring_view> variables)
 {
@@ -533,6 +705,22 @@ RunningUnderWow64() noexcept
 }
 
 NormalizedFirewallRule::NormalizedFirewallRule(const FW_RULE* fwRule, WORD requestedRuleVersion)
+    : NormalizedFirewallRule(fwRule, requestedRuleVersion, GetDefaultRuleTextResolver())
+{
+}
+
+//
+// NormalizedFirewallRule
+//
+// Normalizes a rule for comparison and reporting, resolving its name and description with a resolver.
+//
+// Parameters:
+//   fwRule               [in] - the rule; it must outlive this object
+//   requestedRuleVersion [in] - the version the store was opened with
+//   resolver             [in] - resolves the rule's name and description; GetDefaultRuleTextResolver() by default
+//
+NormalizedFirewallRule::NormalizedFirewallRule(
+    const FW_RULE* fwRule, WORD requestedRuleVersion, const RuleTextResolver& resolver)
 {
 	fw_rule = fwRule;
 	// we must store the version we requested, not the version in the rule
@@ -540,18 +728,16 @@ NormalizedFirewallRule::NormalizedFirewallRule(const FW_RULE* fwRule, WORD reque
 	// not the actual version of the rule
 	requested_rule_version = requestedRuleVersion;
 
-	if (fwRule->wszName)
+	// the key is the resolved text, or the raw text when the resolution failed - never the console marker
+	const auto key_of = [](const RuleTextResolution& resolution)
 	{
-		std::wstring ruleName(fwRule->wszName);
-		details::ProcessForStringResource(ruleName);
-		rule_name = NormalizedString::Create(ruleName);
-	}
+		return resolution.resolved.has_value() ? resolution.resolved.value() : resolution.raw.value_or(L"");
+	};
+	rule_text.name = resolver(fwRule->wszName);
+	rule_text.description = resolver(fwRule->wszDescription);
+	rule_name = NormalizedString::Create(key_of(rule_text.name));
+	rule_description = key_of(rule_text.description);
 
-	if (fwRule->wszDescription)
-	{
-		rule_description.assign(fwRule->wszDescription);
-		details::ProcessForStringResource(rule_description);
-	}
 	if (fwRule->wszRuleId)
 	{
 		rule_id.assign(fwRule->wszRuleId);
@@ -989,6 +1175,19 @@ NormalizedFirewallRule::FieldNotAvailableText() const
 	    details::SchemaVersionToString(std::min(requested_rule_version, fw_rule->wSchemaVersion)));
 }
 
+//
+// GetRuleNameForConsole
+//
+// Returns:
+//   The normalized name the console has always shown, followed by GetRuleTextFailureMarker when the name's
+//   string resource could not be resolved; empty when the rule has no name. Not escaped.
+//
+std::wstring
+NormalizedFirewallRule::GetRuleNameForConsole() const
+{
+	return rule_name.value + GetRuleTextFailureMarker(rule_text.name);
+}
+
 // Prints every FW_RULE field in declaration order for every rule, so output has the same lines regardless of schema
 // version: fields the rule's schema version cannot carry print FieldNotAvailableText(), fields the IP protocol does
 // not use print a not-applicable placeholder, and empty fields print FirewallRuleNoValueText.
@@ -1009,9 +1208,9 @@ NormalizedFirewallRule::PrintRule() const
 		result += L'\n';
 	};
 
-	append_line(L"Rule Name", FirewallRuleTextToString(fw_rule->wszName));
+	append_line(L"Rule Name", GetRuleTextForConsole(rule_text.name));
 	append_line(L"Rule ID", FirewallRuleTextToString(fw_rule->wszRuleId));
-	append_line(L"Description", FirewallRuleTextToString(fw_rule->wszDescription));
+	append_line(L"Description", GetRuleTextForConsole(rule_text.description));
 	append_line(L"Schema Version", details::SchemaVersionToString(fw_rule->wSchemaVersion));
 	append_line(
 	    L"Profiles",
@@ -1224,7 +1423,7 @@ NormalizedFirewallRule::ReportListWithNoEntries(PCSTR list_description) const
 	    "  ** Firewall rule has a %hs with an entry count > 0 but no entries - treating it as empty. Rule Name: %ls, "
 	    "RuleId: %ls\n",
 	    list_description,
-	    GetEscapedConsoleText(rule_name.value).c_str(),
+	    GetEscapedConsoleText(GetRuleNameForConsole()).c_str(),
 	    GetEscapedConsoleText(rule_id).c_str());
 }
 
@@ -2142,7 +2341,8 @@ ReturnRuleContentFields(const NormalizedFirewallRule& rule_details)
 //
 // FormatRuleContents
 //
-// Formats one numbered rule for the console: the normalized rule name, then one line per field.
+// Formats one numbered rule for the console: the normalized rule name, then one line per field. A name or
+// description whose string resource could not be resolved is followed by GetRuleTextFailureMarker.
 //
 // Parameters:
 //   rule_details [in] - the rule the fields describe
@@ -2164,11 +2364,19 @@ FormatRuleContents(
 	std::wstring return_string = std::format(
 	    L"       {} : Rule Name: {}\n",
 	    counter,
-	    rule_details.rule_name.value.empty() ? L"<empty>" : GetEscapedConsoleText(rule_details.rule_name.value));
+	    rule_details.rule_name.value.empty() ? L"<empty>"
+	                                         : GetEscapedConsoleText(rule_details.GetRuleNameForConsole()));
 	for (size_t index = 0; index < fields.size(); ++index)
 	{
+		// the JSON description stays the presentation value; only the console adds the failure marker
+		const bool is_description = fields[index].jsonKey && std::wstring_view{fields[index].jsonKey} == L"description";
 		return_string.append(
-		    std::format(L"           {}: {}\n", fields[index].label, GetEscapedConsoleText(fields[index].value)));
+		    std::format(
+		        L"           {}: {}\n",
+		        fields[index].label,
+		        GetEscapedConsoleText(
+		            is_description ? fields[index].value + GetRuleTextFailureMarker(rule_details.rule_text.description)
+		                           : fields[index].value)));
 		// the notice follows the description
 		if (index == 0 && notice == MissingPackageNotice::Print &&
 		    (rule_details.missing_package_family_name || rule_details.missing_package_id))
@@ -2222,8 +2430,105 @@ ReturnRuleDeletionRecord(const NormalizedFirewallRule& rule)
 	RuleDeletionRecord record;
 	record.ruleId = copy(rule.fw_rule->wszRuleId);
 	record.name = copy(rule.fw_rule->wszName);
+	record.ruleText = rule.rule_text;
 	record.application = copy(rule.fw_rule->wszLocalApplication);
 	record.localUserOwnerSid = copy(rule.fw_rule->wszLocalUserOwner);
 	record.packageIdentity = rule.package_identity;
 	return record;
+}
+
+//
+// GetRuleTextResolutionFailures
+//
+// Collects a store's rule names and descriptions whose string resource could not be resolved.
+//
+// Parameters:
+//   rules [in] - the store's rules
+//
+// Returns:
+//   One entry per failed name or description, copied from the rules, sorted alphabetically by rule ID (a null
+//   ID first), the name before the description of the same rule.
+//
+std::vector<RuleTextResolutionFailure>
+GetRuleTextResolutionFailures(const std::vector<NormalizedFirewallRule>& rules)
+{
+	std::vector<RuleTextResolutionFailure> failures;
+	for (const auto& rule : rules)
+	{
+		const auto rule_id =
+		    rule.fw_rule->wszRuleId ? std::optional<std::wstring>{rule.fw_rule->wszRuleId} : std::nullopt;
+		if (rule.rule_text.name.status == RuleTextStatus::Failed)
+		{
+			failures.push_back({.ruleId = rule_id, .field = RuleTextField::Name, .resolution = rule.rule_text.name});
+		}
+		if (rule.rule_text.description.status == RuleTextStatus::Failed)
+		{
+			failures.push_back(
+			    {.ruleId = rule_id, .field = RuleTextField::Description, .resolution = rule.rule_text.description});
+		}
+	}
+
+	std::ranges::stable_sort(
+	    failures,
+	    [](const RuleTextResolutionFailure& lhs, const RuleTextResolutionFailure& rhs)
+	    {
+		    if (lhs.ruleId.has_value() != rhs.ruleId.has_value())
+		    {
+			    return !lhs.ruleId.has_value();
+		    }
+		    if (lhs.ruleId.has_value())
+		    {
+			    const auto ids = NormalizedString::AlphabeticalCompare(
+			        NormalizedString::Create(lhs.ruleId.value()),
+			        NormalizedString::Create(rhs.ruleId.value()));
+			    if (ids != 0)
+			    {
+				    return ids < 0;
+			    }
+		    }
+		    return lhs.field < rhs.field;
+	    });
+	return failures;
+}
+
+//
+// PrintRuleTextResolutionFailures
+//
+// Formats the failures from GetRuleTextResolutionFailures as console text. Printed in summary and verbose
+// output, because most rule lists are printed only with -verbose.
+//
+// Parameters:
+//   failures [in] - one store's failures
+//
+// Returns:
+//   A count line and one line per failure with the rule ID, the field, the raw text, the failure code, and the
+//   error when there is one; all text from the rules is escaped. Empty when there are no failures.
+//
+std::wstring
+PrintRuleTextResolutionFailures(const std::vector<RuleTextResolutionFailure>& failures)
+{
+	if (failures.empty())
+	{
+		return {};
+	}
+
+	std::wstring text = std::format(
+	    L"  * Rule names or descriptions whose string resource could not be resolved: {}\n",
+	    failures.size());
+	for (const auto& failure : failures)
+	{
+		text += std::format(
+		    L"   - RuleId: {}  {}: {}{}",
+		    GetEscapedConsoleText(
+		        FirewallRuleTextToString(failure.ruleId.has_value() ? failure.ruleId->c_str() : nullptr)),
+		    failure.field == RuleTextField::Name ? L"Name" : L"Description",
+		    GetEscapedConsoleText(failure.resolution.raw.value_or(L"")),
+		    GetRuleTextFailureMarker(failure.resolution));
+		if (FAILED(failure.resolution.error))
+		{
+			text += std::format(L" (0x{:x})", static_cast<uint32_t>(failure.resolution.error));
+		}
+		text += L'\n';
+	}
+	return text;
 }

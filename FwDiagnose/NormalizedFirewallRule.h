@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -40,15 +42,171 @@ enum class UserOwnerResolveFailure : uint8_t
 	AccountLookupFailed
 };
 
+// the rule field whose text is resolved from a string resource
+enum class RuleTextField : uint8_t
+{
+	Name,
+	Description
+};
+
+// how a rule's name or description was resolved
+enum class RuleTextStatus : uint8_t
+{
+	// the rule's field is null: there is no raw or resolved text
+	Absent,
+	// plain text, not an indirect string: the resolved text is the raw text
+	NotIndirect,
+	// an AppX "@{...ms-resource://...}" reference, which is not resolved: the resolved text is the raw text
+	AppxResource,
+	// an indirect string "@<path>,<id>" whose string resource was loaded
+	Resolved,
+	// an indirect string whose string resource could not be loaded: there is no resolved text
+	Failed
+};
+
+// why an indirect string was not resolved; checked in this order, so the first that applies is reported
+enum class RuleTextFailure : uint8_t
+{
+	None,
+	// not "@<path>,<id>": no comma, an empty path or ID, or an ID that is not an optional '-' and digits up to 65535
+	InvalidReference,
+	PathExpansionFailed,
+	DllLoadFailed,
+	// LoadStringW returned 0
+	NotFound
+};
+
+// a rule's name or description as stored in the rule, and as resolved from a string resource
+struct RuleTextResolution
+{
+	// nullopt when the rule's field is null
+	std::optional<std::wstring> raw;
+	// in its original case; nullopt when the field is null or the resolution failed
+	std::optional<std::wstring> resolved;
+	RuleTextStatus status{RuleTextStatus::Absent};
+	RuleTextFailure failure{RuleTextFailure::None};
+	// the failing call's error, as an HRESULT; S_OK when there is none (InvalidReference)
+	HRESULT error{S_OK};
+};
+
+// a rule's name and description; copied into findings and records, so they never refer into the rules
+struct RuleText
+{
+	RuleTextResolution name;
+	RuleTextResolution description;
+};
+
+// a module loaded by StringResourceLoader::loadModuleAsDataFile; released when the last copy is destroyed
+using StringResourceModule = std::shared_ptr<void>;
+
+// the system calls that resolve an indirect string; tests supply fakes. Each returns S_OK or the failure,
+// as an HRESULT. Exceptions they throw (for example std::bad_alloc) propagate to the caller.
+struct StringResourceLoader
+{
+	// expands the environment variables in the path from the reference
+	std::function<HRESULT(const std::wstring& path, std::wstring& expandedPath)> expandPath;
+	// loads the expanded path as a data file
+	std::function<HRESULT(const std::wstring& expandedPath, StringResourceModule& module)> loadModuleAsDataFile;
+	// copies the string with the ID from the module
+	std::function<HRESULT(HMODULE module, UINT id, std::wstring& text)> loadString;
+};
+
+// resolves one rule's raw name or description text (nullptr when the field is null)
+using RuleTextResolver = std::function<RuleTextResolution(PCWSTR rawText)>;
+
+//
+// GetDefaultStringResourceLoader
+//
+// Returns:
+//   The loader that calls ExpandEnvironmentStringsW, LoadLibraryExW(LOAD_LIBRARY_AS_DATAFILE), and LoadStringW.
+//
+const StringResourceLoader&
+GetDefaultStringResourceLoader();
+
+//
+// GetResolvedRuleText
+//
+// Resolves a rule's name or description. Text that does not start with '@' is not indirect, and an AppX
+// "@{...ms-resource://...}" reference is not resolved; both resolve to the raw text. Any other text starting
+// with '@' must be "@<path>,<id>": the last comma separates the path from the ID, the path is not empty, and
+// the ID is an optional '-' followed by ASCII digits whose value is at most 65535. The reference is checked
+// before the path is expanded or the module loaded.
+//
+// Parameters:
+//   rawText [in] - the rule's text, or nullptr when the field is null
+//   loader  [in] - the calls that expand the path, load the module, and load the string
+//
+// Returns:
+//   The raw text, the resolved text (nullopt on failure), the status, and on failure the first failure in the
+//   order invalid reference, path expansion, module load, string not found, with the failing call's error.
+//
+RuleTextResolution
+GetResolvedRuleText(PCWSTR rawText, const StringResourceLoader& loader);
+
+//
+// GetDefaultRuleTextResolver
+//
+// Returns:
+//   The resolver that calls GetResolvedRuleText with GetDefaultStringResourceLoader().
+//
+const RuleTextResolver&
+GetDefaultRuleTextResolver();
+
+//
+// GetRuleTextFailureCode
+//
+// Parameters:
+//   failure [in] - why an indirect string was not resolved
+//
+// Returns:
+//   The stable code reported in the JSON and on the console, e.g. L"string_resource_dll_load_failed";
+//   an empty string for None.
+//
+PCWSTR
+GetRuleTextFailureCode(RuleTextFailure failure) noexcept;
+
+//
+// GetRuleTextFailureMarker
+//
+// Parameters:
+//   resolution [in] - a rule's name or description
+//
+// Returns:
+//   L" (string resource resolution failed: <code>)" when the resolution failed; otherwise an empty string.
+//
+std::wstring
+GetRuleTextFailureMarker(const RuleTextResolution& resolution);
+
+//
+// GetRuleTextForConsole
+//
+// Parameters:
+//   resolution [in] - a rule's name or description
+//
+// Returns:
+//   The resolved text (FirewallRuleEmptyText when it is empty), or on failure the raw text followed by
+//   GetRuleTextFailureMarker; FirewallRuleNoValueText when the field is null. Not escaped: callers pass it
+//   through GetEscapedConsoleText.
+//
+std::wstring
+GetRuleTextForConsole(const RuleTextResolution& resolution);
+
 struct NormalizedFirewallRule
 {
 	NormalizedFirewallRule(const FW_RULE* fwRule, WORD requestedRuleVersion);
+	// resolver resolves the rule's name and description; tests supply a fake
+	NormalizedFirewallRule(const FW_RULE* fwRule, WORD requestedRuleVersion, const RuleTextResolver& resolver);
 
 	const FW_RULE* fw_rule{};
 	WORD requested_rule_version{};
 	std::wstring rule_id{};
+	// the comparison and grouping key: the normalized resolved name, or the normalized raw name when the
+	// resolution failed
 	NormalizedString rule_name{NormalizedString::Create(L"")};
+	// the resolved description, or the raw description when the resolution failed
 	std::wstring rule_description{};
+	// the raw and resolved name and description, and how they were resolved
+	RuleText rule_text{};
 
 	NormalizedString normalized_rule_details{NormalizedString::Create(L"")};
 	NormalizedString normalized_package_family_name{NormalizedString::Create(L"")};
@@ -92,6 +250,10 @@ struct NormalizedFirewallRule
 
 	std::wstring
 	PrintRule() const;
+
+	// the normalized name followed by GetRuleTextFailureMarker when its resolution failed; not escaped
+	std::wstring
+	GetRuleNameForConsole() const;
 
 	// FW_RULE is allocated for the requested version, and the rule supports only the fields of its own schema version
 	bool
@@ -220,6 +382,45 @@ FormatRuleContents(
 // the verbose rule summary: one numbered rule with the same labels for every schema version and protocol
 std::wstring
 PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter);
+
+// one rule name or description whose string resource could not be resolved; copied from the rule
+struct RuleTextResolutionFailure
+{
+	// nullopt when the rule's ID is null
+	std::optional<std::wstring> ruleId;
+	RuleTextField field{RuleTextField::Name};
+	RuleTextResolution resolution;
+};
+
+//
+// GetRuleTextResolutionFailures
+//
+// Collects a store's rule names and descriptions whose string resource could not be resolved.
+//
+// Parameters:
+//   rules [in] - the store's rules
+//
+// Returns:
+//   One entry per failed name or description, sorted alphabetically by rule ID (a null ID first), the name
+//   before the description of the same rule.
+//
+std::vector<RuleTextResolutionFailure>
+GetRuleTextResolutionFailures(const std::vector<NormalizedFirewallRule>& rules);
+
+//
+// PrintRuleTextResolutionFailures
+//
+// Formats the failures from GetRuleTextResolutionFailures as console text, printed in summary and verbose output.
+//
+// Parameters:
+//   failures [in] - one store's failures
+//
+// Returns:
+//   A count line and one line per failure with the rule ID, the field, the raw text, the failure code, and the
+//   error when there is one; all externally supplied text escaped. Empty when there are no failures.
+//
+std::wstring
+PrintRuleTextResolutionFailures(const std::vector<RuleTextResolutionFailure>& failures);
 
 inline int
 CompareFlagsIgnoringActive(_In_ const FW_RULE* lhs, _In_ const FW_RULE* rhs) noexcept

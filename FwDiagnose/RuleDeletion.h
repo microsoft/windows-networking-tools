@@ -11,9 +11,8 @@
 
 #include <Windows.h>
 
+#include "NormalizedFirewallRule.h"
 #include "RulePackageIdentity.h"
-
-struct NormalizedFirewallRule;
 
 // deletes one rule by its rule ID and returns a Win32 error code, as FWDeleteFirewallRule does
 using DeleteFirewallRuleFunction = std::function<DWORD(PCWSTR ruleId)>;
@@ -72,6 +71,8 @@ struct RuleDeletionRecord
 	DeletionOutcome outcome{DeletionOutcome::NotAttempted};
 	// HRESULT_FROM_WIN32 of the deletion's error when the outcome is Failed
 	HRESULT error{S_OK};
+	// the raw and resolved name and description, and how they were resolved
+	RuleText ruleText;
 };
 
 // the question asked when the rules of a duplicate set have different names
