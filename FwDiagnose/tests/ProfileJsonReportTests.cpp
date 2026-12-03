@@ -1512,6 +1512,413 @@ TestFailedFinishClosesReport()
 	Check(IsProfileJsonReportClosed(), "A report that could not be written was left open.");
 }
 
+static AppPackageRecord
+MakeAppPackageJsonTestRecord(PCWSTR familyName, PCWSTR fullName)
+{
+	AppPackageRecord record;
+	record.name = L"TestPackage";
+	record.familyName = familyName;
+	record.fullName = fullName;
+	record.architecture = L"x64";
+	record.publisher = L"Contoso";
+	record.publisherId = L"8wekyb3d8bbwe";
+	record.fullNameSid = L"S-1-15-2-1";
+	record.familyNameSid = L"S-1-15-2-2";
+	record.version = {1, 2, 3, 4};
+	return record;
+}
+
+static winrt::Windows::Data::Json::JsonObject
+ReadPackageJsonReport(PCWSTR outputPath)
+{
+	std::ifstream file(outputPath, std::ios::binary);
+	const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	return winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(text));
+}
+
+static void
+TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+
+	auto valid = MakeAppPackageJsonTestRecord(
+	    L"Contoso.App_8wekyb3d8bbwe",
+	    L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	auto fullSidFailure = valid;
+	fullSidFailure.fullNameSid.reset();
+	fullSidFailure.fullNameSidError = E_INVALIDARG;
+	auto familySidFailure = valid;
+	familySidFailure.familyNameSid.reset();
+	familySidFailure.familyNameSidError = E_INVALIDARG;
+	auto nullAndEmptySid = valid;
+	nullAndEmptySid.fullNameSid.reset();
+	nullAndEmptySid.fullNameSidError = E_ACCESSDENIED;
+	nullAndEmptySid.familyNameSid = L"";
+	nullAndEmptySid.familyNameSidError = S_OK;
+
+	struct Scenario
+	{
+		AppPackageInventoryResult inventory;
+		PCWSTR expectedInventoryStatus;
+		PCWSTR expectedResultStatus;
+		HRESULT expectedEnumerationError{S_OK};
+	};
+	const std::array scenarios{
+	    Scenario{
+	        GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK),
+	        L"completed",
+	        L"completed"},
+	    Scenario{
+	        GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED),
+	        L"failed",
+	        L"failed",
+	        E_ACCESSDENIED},
+	    Scenario{
+	        GetAppPackageInventoryResult({valid}, AppPackageEnumerationStatus::Failed, E_ABORT),
+	        L"partial",
+	        L"partial",
+	        E_ABORT},
+	    Scenario{
+	        GetAppPackageInventoryResult({fullSidFailure}, AppPackageEnumerationStatus::Completed, S_OK),
+	        L"completed",
+	        L"completed"},
+	    Scenario{
+	        GetAppPackageInventoryResult({familySidFailure}, AppPackageEnumerationStatus::Completed, S_OK),
+	        L"partial",
+	        L"partial"},
+	    Scenario{
+	        GetAppPackageInventoryResult({nullAndEmptySid}, AppPackageEnumerationStatus::Completed, S_OK),
+	        L"partial",
+	        L"partial"},
+	    Scenario{
+	        GetAppPackageInventoryResult(
+	            {MakeAppPackageJsonTestRecord(
+	                 L"Zulu.App_8wekyb3d8bbwe",
+	                 L"Zulu.App_1.0.0.0_x64__8wekyb3d8bbwe"),
+	             MakeAppPackageJsonTestRecord(
+	                 L"alpha.App_8wekyb3d8bbwe",
+	                 L"alpha.App_1.0.0.0_x64__8wekyb3d8bbwe")},
+	            AppPackageEnumerationStatus::Completed,
+	            S_OK),
+	        L"completed",
+	        L"completed"}};
+
+	for (const auto& scenario : scenarios)
+	{
+		InitializeProfileJsonReport(outputPath, {L"-list-app-packages", L"-verbose"});
+		WriteAppPackageInventoryJson(scenario.inventory, L"list_app_packages", L"inventory");
+		const auto exitCode =
+		    scenario.expectedInventoryStatus == std::wstring_view{L"failed"} ? E_ACCESSDENIED : S_OK;
+		FinishProfileJsonReport(exitCode, ReportRunOutcome::RanToEnd);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto run = report.GetNamedObject(L"run");
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto inventory = result.GetNamedObject(L"data").GetNamedObject(L"inventory");
+		const auto expectedRunStatus =
+		    scenario.expectedResultStatus == std::wstring_view{L"completed"} ? L"completed" : L"partial";
+		Check(
+		    run.GetNamedString(L"status") == expectedRunStatus &&
+		        run.HasKey(L"finishedAt") && run.GetNamedNumber(L"exitCode") == exitCode &&
+		        run.GetNamedArray(L"requestedCommands").Size() == 1 &&
+		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"list_app_packages" &&
+		        result.GetNamedString(L"command") == L"list_app_packages" &&
+		        result.GetNamedString(L"status") == scenario.expectedResultStatus &&
+		        inventory.GetNamedString(L"status") == scenario.expectedInventoryStatus &&
+		        inventory.GetNamedNumber(L"packageCount") == scenario.inventory.packages.size() &&
+		        inventory.GetNamedArray(L"packages").Size() == scenario.inventory.packages.size() &&
+		        inventory.GetNamedArray(L"diagnostics").Size() == scenario.inventory.diagnostics.size(),
+		    "package inventory result, final status, or command identity is incorrect");
+		if (FAILED(scenario.expectedEnumerationError))
+		{
+			const auto diagnostics = inventory.GetNamedArray(L"diagnostics");
+			Check(diagnostics.Size() > 0, "an enumeration failure has no JSON diagnostic");
+			const auto diagnostic = diagnostics.GetAt(diagnostics.Size() - 1).GetObject();
+			const auto subject = diagnostic.GetNamedObject(L"subject");
+			const auto error = diagnostic.GetNamedObject(L"error");
+			Check(
+			    diagnostic.GetNamedString(L"code") == L"app_package_enumeration_failed" &&
+			        diagnostic.GetNamedString(L"operation") == L"load_app_packages" &&
+			        diagnostic.GetNamedString(L"severity") == L"error" && subject.Size() == 1 &&
+			        subject.GetNamedString(L"property") == L"installedPackages" &&
+			        error.GetNamedString(L"domain") == L"hresult" &&
+			        error.GetNamedNumber(L"code") == static_cast<uint32_t>(scenario.expectedEnumerationError) &&
+			        error.GetNamedString(L"hex") ==
+			            std::format(L"0x{:08X}", static_cast<uint32_t>(scenario.expectedEnumerationError)),
+			    "the enumeration-failure JSON diagnostic has the wrong code, operation, subject, severity, or error");
+		}
+		if (scenario.inventory.packages.size() == 2)
+		{
+			const auto packages = inventory.GetNamedArray(L"packages");
+			Check(
+			    packages.GetAt(0).GetObject().GetNamedString(L"familyName") == L"alpha.App_8wekyb3d8bbwe" &&
+			        packages.GetAt(1).GetObject().GetNamedString(L"familyName") == L"Zulu.App_8wekyb3d8bbwe",
+			    "JSON inventory uses deterministic package display order without changing collection data");
+		}
+	}
+
+	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+	WriteAppPackageInventoryJson(scenarios[4].inventory, L"list_app_packages", L"inventory");
+	FinishProfileJsonReport(S_OK, ReportRunOutcome::StoppedEarly);
+	const auto stopped = ReadPackageJsonReport(outputPath);
+	Check(
+	    stopped.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+	        stopped.GetNamedObject(L"run").GetNamedString(L"finishedAt").size() > 0 &&
+	        stopped.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+	    "a package-report command stopped early still finalizes a failed run and partial result");
+
+	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+	WriteAppPackageInventoryJson(scenarios[3].inventory, L"list_app_packages", L"inventory");
+	const auto serializedFullFailure =
+	    g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedObject(L"inventory");
+	const auto fullPackage = serializedFullFailure.GetNamedArray(L"packages").GetAt(0).GetObject();
+	const auto fullDiagnostic = serializedFullFailure.GetNamedArray(L"diagnostics").GetAt(0).GetObject();
+	Check(
+	    fullPackage.GetNamedValue(L"fullNameSid").ValueType() == JsonValueType::Null &&
+	        fullPackage.GetNamedString(L"familyNameSid") == L"S-1-15-2-2" &&
+	        fullDiagnostic.GetNamedString(L"code") == L"app_container_sid_not_derived" &&
+	        fullDiagnostic.GetNamedString(L"operation") == L"derive_app_container_sid" &&
+	        fullDiagnostic.GetNamedString(L"severity") == L"info" &&
+	            fullDiagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == L"installedPackages" &&
+	        fullDiagnostic.GetNamedObject(L"subject").GetNamedString(L"packageFullName") == valid.fullName,
+	    "full-name SID failure serializes as null with its existing informational diagnostic");
+	FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+
+	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+	WriteAppPackageInventoryJson(scenarios[4].inventory, L"list_app_packages", L"inventory");
+	const auto serializedFamilyFailure =
+	    g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedObject(L"inventory");
+	const auto familyPackage = serializedFamilyFailure.GetNamedArray(L"packages").GetAt(0).GetObject();
+	const auto familyDiagnostic = serializedFamilyFailure.GetNamedArray(L"diagnostics").GetAt(0).GetObject();
+	Check(
+	    familyPackage.GetNamedValue(L"familyNameSid").ValueType() == JsonValueType::Null &&
+	        familyPackage.GetNamedString(L"fullNameSid") == L"S-1-15-2-1" &&
+	        familyDiagnostic.GetNamedString(L"code") == L"app_container_sid_not_derived" &&
+	        familyDiagnostic.GetNamedString(L"operation") == L"derive_app_container_sid" &&
+	        familyDiagnostic.GetNamedString(L"severity") == L"error" &&
+	            familyDiagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == L"installedPackages" &&
+	        familyDiagnostic.GetNamedObject(L"subject").GetNamedString(L"packageFamilyName") == valid.familyName,
+	    "family-name SID failure serializes as null with its existing error diagnostic");
+	FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+
+	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+	WriteAppPackageInventoryJson(scenarios[5].inventory, L"list_app_packages", L"inventory");
+	const auto serializedNullAndEmpty =
+	    g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedObject(L"inventory");
+	const auto nullAndEmptyPackage = serializedNullAndEmpty.GetNamedArray(L"packages").GetAt(0).GetObject();
+	Check(
+	    nullAndEmptyPackage.GetNamedValue(L"fullNameSid").ValueType() == JsonValueType::Null &&
+	        nullAndEmptyPackage.GetNamedValue(L"familyNameSid").ValueType() == JsonValueType::Null &&
+	        serializedNullAndEmpty.GetNamedArray(L"diagnostics").Size() == 2,
+	    "failed and empty SID values serialize as JSON null, never as an empty string");
+	FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+}
+
+static void
+TestAppPackageReferenceJsonStores(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::vector<AppPackageRuleInput> references{
+	    {L"{rule-pfn}", L"Contoso App", L"Contoso.App_8wekyb3d8bbwe", L"Package.Id"},
+	    {L"{rule-id}", L"Package App", std::nullopt, L"Package.Id"},
+	    {L"{rule-like}", L"@{Contoso.App?ms-resource:AppName}", std::nullopt, std::nullopt}};
+	const auto analysis = GetAppPackageReferenceAnalysis(references);
+	const AppPackageReferenceAnalysisResult emptyAnalysis{};
+	const auto failedInventory =
+	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED);
+	struct StoreInput
+	{
+		FW_STORE_TYPE type;
+		PCSTR displayName;
+		HRESULT loadResult;
+		const AppPackageReferenceAnalysisResult* analysis;
+		PCWSTR expectedStatus;
+	};
+	const std::array<StoreInput, 10> stores{{
+	    {FW_STORE_TYPE_LOCAL, "Local", S_OK, &emptyAnalysis, L"completed"},
+	    {FW_STORE_TYPE_GPO, "Group Policy", S_OK, &analysis, L"completed"},
+	    {FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), nullptr, L"not_present"},
+	    {FW_STORE_TYPE_WSH_STATIC, "Windows Service Hardening (Static)", E_ACCESSDENIED, nullptr, L"failed"},
+	    {FW_STORE_TYPE_WSH_CONFIGURABLE, "Windows Service Hardening (Configurable)", S_OK, &emptyAnalysis, L"completed"},
+	    {FW_STORE_TYPE_IF_ISO, "Interface-Isolation", S_OK, &emptyAnalysis, L"completed"},
+	    {FW_STORE_TYPE_IF_ISO_DYNAMIC, "Interface-Isolation (Dynamic)", S_OK, &emptyAnalysis, L"completed"},
+	    {FW_STORE_TYPE_APP_ISO, "Application-Isolation", S_OK, &emptyAnalysis, L"completed"},
+	    {FW_STORE_TYPE_MDM, "Mobile-Device-Management (MDM)", E_ACCESSDENIED, nullptr, L"failed"},
+	    {FW_STORE_TYPE_TENANT_RESTRICTIONS, "Tenant Restrictions", S_OK, &emptyAnalysis, L"completed"}}};
+
+	InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules", L"-verbose"});
+	WriteAppPackageInventoryJson(failedInventory, L"analyze_app_package_rules", L"appPackageInventory");
+	for (const auto& input : stores)
+	{
+		FirewallPolicyObjects policy;
+		policy.store_type = input.type;
+		policy.store_type_string = input.displayName;
+		policy.load_result = input.loadResult;
+		WriteAppPackageReferenceStoreJson(policy, input.analysis, L"analyze_app_package_rules");
+	}
+	FinishProfileJsonReport(E_ACCESSDENIED, ReportRunOutcome::RanToEnd);
+
+	const auto report = ReadPackageJsonReport(outputPath);
+	const auto run = report.GetNamedObject(L"run");
+	const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+	const auto data = result.GetNamedObject(L"data");
+	const auto inventory = data.GetNamedObject(L"appPackageInventory");
+	const auto outputStores = data.GetNamedArray(L"stores");
+	Check(
+	    run.GetNamedString(L"status") == L"partial" &&
+	        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"analyze_app_package_rules" &&
+	        result.GetNamedString(L"status") == L"partial" && !data.HasKey(L"packageAnalysis") &&
+	        inventory.GetNamedString(L"status") == L"failed" && outputStores.Size() == stores.size(),
+	    "reference classification remains a separate result when package inventory loading fails");
+
+	for (uint32_t index = 0; index < outputStores.Size(); ++index)
+	{
+		const auto store = outputStores.GetAt(index).GetObject();
+		Check(
+		    store.GetNamedString(L"status") == stores[index].expectedStatus &&
+		        store.GetNamedString(L"displayName") == winrt::to_hstring(stores[index].displayName),
+		    "the reference report does not preserve each configured store's identity and load status");
+		if (stores[index].loadResult == S_OK)
+		{
+			const auto categories = store.GetNamedObject(L"packageReferenceAnalysis").GetNamedArray(L"categories");
+			Check(categories.Size() == 3, "a loaded store does not report all three reference categories");
+			if (index == 1)
+			{
+				Check(
+				    categories.GetAt(0).GetObject().GetNamedNumber(L"count") == 1 &&
+				        categories.GetAt(1).GetObject().GetNamedNumber(L"count") == 1 &&
+				        categories.GetAt(2).GetObject().GetNamedNumber(L"count") == 1 &&
+				        categories.GetAt(0).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-pfn}" &&
+				        categories.GetAt(1).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-id}" &&
+				        categories.GetAt(2).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-like}",
+				    "verbose reference categories include the matching sorted IDs");
+				Check(
+				    categories.GetAt(0).GetObject().GetNamedString(L"category") == L"package_family_name" &&
+				        categories.GetAt(1).GetObject().GetNamedString(L"category") ==
+				            L"package_id_without_family_name" &&
+				        categories.GetAt(2).GetObject().GetNamedString(L"category") == L"package_like_name",
+				    "reference JSON preserves the fixed PFN, package-ID, and package-like category order");
+			}
+			else
+			{
+				for (const auto& value : categories)
+				{
+					const auto category = value.GetObject();
+					Check(
+					    category.GetNamedNumber(L"count") == 0 &&
+					        category.GetNamedArray(L"ruleIds").Size() == 0,
+					    "a zero-match store has zero counts and verbose empty ID lists");
+				}
+			}
+
+			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
+			FirewallPolicyObjects emptyStore;
+			emptyStore.store_type = FW_STORE_TYPE_LOCAL;
+			emptyStore.store_type_string = "Local";
+			emptyStore.load_result = S_OK;
+			WriteAppPackageReferenceStoreJson(emptyStore, &emptyAnalysis, L"analyze_app_package_rules");
+			const auto nonVerboseCategories =
+			    g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject()
+			        .GetNamedObject(L"packageReferenceAnalysis")
+			        .GetNamedArray(L"categories");
+			Check(
+			    nonVerboseCategories.Size() == 3 &&
+			        nonVerboseCategories.GetAt(0).GetObject().GetNamedNumber(L"count") == 0 &&
+			        !nonVerboseCategories.GetAt(0).GetObject().HasKey(L"ruleIds"),
+			    "non-verbose reference JSON retains zero counts but omits rule ID arrays");
+			FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+
+			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
+			const auto completedInventory =
+			    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
+			WriteAppPackageInventoryJson(completedInventory, L"analyze_app_package_rules", L"appPackageInventory");
+			WriteAppPackageReferenceStoreJson(emptyStore, &emptyAnalysis, L"analyze_app_package_rules");
+			FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+			const auto completedReport = ReadPackageJsonReport(outputPath);
+			Check(
+			    completedReport.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
+			        completedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"completed" &&
+			        completedReport.GetNamedObject(L"run").HasKey(L"finishedAt"),
+			    "a completed app-package reference command finalizes its result and run status");
+
+			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
+			WriteAppPackageInventoryJson(failedInventory, L"analyze_app_package_rules", L"appPackageInventory");
+			FirewallPolicyObjects failedStore;
+			failedStore.store_type = FW_STORE_TYPE_GPO;
+			failedStore.store_type_string = "Group Policy";
+			failedStore.load_result = E_ACCESSDENIED;
+			WriteAppPackageReferenceStoreJson(failedStore, nullptr, L"analyze_app_package_rules");
+			FinishProfileJsonReport(E_ACCESSDENIED, ReportRunOutcome::StoppedEarly);
+			const auto stoppedReport = ReadPackageJsonReport(outputPath);
+			Check(
+			    stoppedReport.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+			        stoppedReport.GetNamedObject(L"run").GetNamedNumber(L"exitCode") == E_ACCESSDENIED &&
+			        stoppedReport.GetNamedObject(L"run").HasKey(L"finishedAt") &&
+			        stoppedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+			    "an interrupted package-reference command finalizes as failed without marking its partial result complete");
+		}
+		else
+		{
+			Check(
+			    !store.HasKey(L"packageReferenceAnalysis") &&
+			        store.GetNamedArray(L"diagnostics").Size() ==
+			            (stores[index].expectedStatus == std::wstring_view{L"not_present"} ? 0u : 1u),
+			    "an absent or failed store has no fabricated zero-match categories");
+		}
+	}
+}
+
+static void
+TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	for (const auto& [argument, expectedCommand, verbose] :
+	     {std::tuple{L"-list-app-packages", L"list_app_packages", false},
+	      std::tuple{L"-list-app-packages", L"list_app_packages", true},
+	      std::tuple{L"-analyze-app-package-rules", L"analyze_app_package_rules", false},
+	      std::tuple{L"-analyze-app-package-rules", L"analyze_app_package_rules", true}})
+	{
+		const std::vector<PCWSTR> arguments =
+		    verbose ? std::vector<PCWSTR>{argument, L"-verbose"} : std::vector<PCWSTR>{argument};
+		InitializeProfileJsonReport(outputPath, arguments);
+		const auto run = g_jsonReport.GetNamedObject(L"run");
+		Check(
+		    run.GetNamedArray(L"requestedCommands").Size() == 1 &&
+		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == expectedCommand &&
+		        run.GetNamedBoolean(L"verbose") == verbose,
+		    "a supported package JSON command and optional verbose flag produce the expected request token");
+		FinishProfileJsonReport(S_OK, ReportRunOutcome::RanToEnd);
+	}
+
+	{
+		std::ofstream sentinel(outputPath, std::ios::binary | std::ios::trunc);
+		sentinel << "existing output must survive preflight rejection";
+	}
+	const std::array<std::vector<PCWSTR>, 4> invalidArguments{{
+	    {L"-list-app-packages", L"-analyze-app-package-rules"},
+	    {L"-list-app-packages", L"-analyze-rules"},
+	    {L"-analyze-app-package-rules", L"-analyze-inbound-rules"},
+	    {L"-analyze-app-package-rules", L"-list-app-packages", L"-verbose"}}};
+	for (const auto& arguments : invalidArguments)
+	{
+		bool rejected = false;
+		try
+		{
+			InitializeProfileJsonReport(outputPath, arguments);
+		}
+		catch (const wil::ResultException&)
+		{
+			rejected = true;
+		}
+		Check(rejected && IsProfileJsonReportClosed(), "an incompatible package-command combination is rejected");
+		std::ifstream file(outputPath, std::ios::binary);
+		const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		Check(
+		    text == "existing output must survive preflight rejection",
+		    "package-command validation happens before output truncation");
+	}
+}
+
 int
 wmain(int argc, wchar_t** argv)
 try
@@ -2649,7 +3056,7 @@ try
 	     .decision = CleanupDecision::No,
 	     .rules = {record(L"{c4}", std::nullopt, DeletionOutcome::NotAttempted)}});
 
-	const auto cleanupStores = [&]()
+	const auto cleanupStores = []()
 	{
 		return g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores");
 	};
@@ -3534,10 +3941,14 @@ try
 	TestRuleTextResolutionJson(outputPath);
 	TestFailedInitializeLeavesNoReportOpen(outputPath);
 	TestFailedFinishClosesReport();
+	TestAppPackageInventoryJsonStatuses(outputPath);
+	TestAppPackageReferenceJsonStores(outputPath);
+	TestAppPackageJsonOptionsAndPreflight(outputPath);
 
 	std::printf(
 	    "Profile, rule-status, application-analysis, package-analysis, SID-owner-analysis, filter-ranking, "
-	    "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, and result-status JSON tests passed.\n");
+	    "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, package inventory/reference, "
+	    "and result-status JSON tests passed.\n");
 	return 0;
 }
 catch (const std::exception& ex)

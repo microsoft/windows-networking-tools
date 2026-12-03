@@ -24,6 +24,7 @@ FwDiagnose is a native Windows console tool for diagnosing Windows Firewall rule
 | Structured output (partial) | `-json <path>` | Writes a file |
 
 See [COMMAND-LINE.md](COMMAND-LINE.md) for every option, how options combine, privileges, and exit codes.
+JSON output is not planned for callout removal or restore signaling; those options are not changed by the JSON work.
 
 ## Quick start
 

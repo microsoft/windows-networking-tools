@@ -34,6 +34,7 @@
 #include "..\FilterRanking.h"
 #include "..\DuplicateAnalysis.h"
 #include "..\InboundProfileAnalysis.h"
+#include "..\AppPackageReferenceAnalysis.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -1969,7 +1970,7 @@ TestDeleteCleanupRules()
 			setResults(rules);
 			return RunDeleteRules(deleteRules, rules, answers, failing_id);
 		};
-		const auto check = [phase](bool condition, const char* description)
+		const auto check = [&phase](bool condition, const char* description)
 		{
 			const auto text = std::string(phase) + description;
 			Check(condition, text.c_str());
@@ -2179,7 +2180,7 @@ TestSingleRuleDeletionWording()
 		{
 			return text.find(expected) != std::string::npos;
 		};
-		const auto check = [phase](bool condition, const char* description)
+		const auto check = [&phase](bool condition, const char* description)
 		{
 			const auto full_description = std::string(phase) + description;
 			Check(condition, full_description.c_str());
@@ -2334,7 +2335,7 @@ TestCleanupActionsForSingleRules()
 			RunDeleteRules(deleteRules, rules, answers, failing_id, &cleanup);
 			return cleanup;
 		};
-		const auto check = [phase](bool condition, const char* description)
+		const auto check = [&phase](bool condition, const char* description)
 		{
 			const auto text = std::string(phase) + description;
 			Check(condition, text.c_str());
@@ -2507,7 +2508,7 @@ RunDuplicateCleanup(
 		DeleteDuplicateRules(
 		    analysis,
 		    input,
-		    [failing_id](PCWSTR rule_id) -> DWORD
+		    [&failing_id](PCWSTR rule_id) -> DWORD
 		    {
 			    return failing_id && std::wstring_view(rule_id) == failing_id ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
 		    },
@@ -2866,7 +2867,7 @@ TestCleanupRecordsSurviveReorderedRules()
 		std::ranges::reverse(rules);
 		const auto analysis = AnalyzeDuplicateRules(rules);
 
-		const auto check = [phase](bool condition, const char* description)
+		const auto check = [&phase](bool condition, const char* description)
 		{
 			const auto text = std::string(phase) + description;
 			Check(condition, text.c_str());
@@ -5705,6 +5706,267 @@ TestRuleTextKeysIgnoreResolutionFailures()
 	        fallback.counted == Names{L"@%dir%\\missing.dll,9"},
 	    "the rankings count both rules under the one name");
 }
+
+AppPackageRecord
+MakeAppPackageTestRecord(PCWSTR familyName, PCWSTR fullName)
+{
+	AppPackageRecord record;
+	record.name = L"TestPackage";
+	record.familyName = familyName;
+	record.fullName = fullName;
+	record.publisher = L"Contoso";
+	record.publisherId = L"8wekyb3d8bbwe";
+	record.fullNameSid = L"S-1-15-2-1";
+	record.familyNameSid = L"S-1-15-2-2";
+	return record;
+}
+
+void
+TestAppPackageInventoryOutcomes()
+{
+	const auto emptySuccess =
+	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
+	Check(
+	    emptySuccess.status == AppPackageInventoryStatus::Completed && emptySuccess.packages.empty() &&
+	        emptySuccess.diagnostics.empty() && emptySuccess.enumerationError == S_OK,
+	    "successful empty package enumeration is completed, not a load failure");
+
+	const auto emptyFailure =
+	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED);
+	Check(
+	    emptyFailure.status == AppPackageInventoryStatus::Failed && emptyFailure.packages.empty() &&
+	        emptyFailure.diagnostics.size() == 1 && emptyFailure.enumerationError == E_ACCESSDENIED &&
+	        emptyFailure.diagnostics[0].code == L"app_package_enumeration_failed" &&
+	        emptyFailure.diagnostics[0].operation == L"load_app_packages" &&
+	        emptyFailure.diagnostics[0].subjectProperty == L"installedPackages" &&
+	        emptyFailure.diagnostics[0].error == E_ACCESSDENIED &&
+	        emptyFailure.diagnostics[0].severity == AppPackageInventoryDiagnosticSeverity::Error,
+	    "an enumeration failure before any package is yielded remains distinct from empty success");
+
+	auto yielded = MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const auto partial =
+	    GetAppPackageInventoryResult({yielded}, AppPackageEnumerationStatus::Failed, E_ABORT);
+	Check(
+	    partial.status == AppPackageInventoryStatus::Partial && partial.packages.size() == 1 &&
+	        partial.packages[0].fullName == yielded.fullName && partial.enumerationError == E_ABORT &&
+	        partial.diagnostics.size() == 1 &&
+	        partial.diagnostics[0].code == L"app_package_enumeration_failed",
+	    "an enumeration failure after yielding a package retains that package in a partial result");
+}
+
+void
+TestAppPackageInventorySidDiagnostics()
+{
+	constexpr HRESULT sidError = E_INVALIDARG;
+	const auto valid = MakeAppPackageTestRecord(
+	    L"Contoso.App_8wekyb3d8bbwe",
+	    L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	Check(
+	    valid.fullNameSid == L"S-1-15-2-1" && valid.familyNameSid == L"S-1-15-2-2",
+	    "successful full-name and family-name SID results are preserved");
+
+	for (const bool familyName : {false, true})
+	{
+		auto record = valid;
+		if (familyName)
+		{
+			record.familyNameSid.reset();
+			record.familyNameSidError = sidError;
+		}
+		else
+		{
+			record.fullNameSid.reset();
+			record.fullNameSidError = sidError;
+		}
+		const auto result =
+		    GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
+		Check(
+		    result.status == (familyName ? AppPackageInventoryStatus::Partial : AppPackageInventoryStatus::Completed) &&
+		        result.packages.size() == 1 && result.enumerationError == S_OK && result.diagnostics.size() == 1,
+		    familyName ? "family-name SID failure makes the inventory partial with one diagnostic"
+		               : "full-name SID failure alone leaves the inventory completed with one diagnostic");
+		if (result.diagnostics.size() != 1)
+		{
+			continue;
+		}
+		const auto& diagnostic = result.diagnostics[0];
+		Check(
+		    diagnostic.code == L"app_container_sid_not_derived" &&
+		        diagnostic.operation == L"derive_app_container_sid" && diagnostic.error == sidError &&
+		        diagnostic.subjectProperty == (familyName ? L"packageFamilyName" : L"packageFullName") &&
+		        diagnostic.packageName == (familyName ? valid.familyName : valid.fullName) &&
+		        diagnostic.severity == (familyName ? AppPackageInventoryDiagnosticSeverity::Error
+		                                          : AppPackageInventoryDiagnosticSeverity::Info),
+		    familyName ? "family-name SID failure has its package-family subject and error severity"
+		               : "full-name SID failure has its package-full-name subject and info severity");
+	}
+
+	for (const bool familyName : {false, true})
+	{
+		auto record = valid;
+		if (familyName)
+		{
+			record.familyNameSid = L"";
+			record.familyNameSidError = S_OK;
+		}
+		else
+		{
+			record.fullNameSid = L"";
+			record.fullNameSidError = S_OK;
+		}
+		const auto result =
+		    GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
+		Check(result.packages.size() == 1, "an inventory of one package keeps that package");
+		if (result.packages.size() != 1)
+		{
+			continue;
+		}
+		const auto& normalized = result.packages[0];
+		Check(
+		    result.status == (familyName ? AppPackageInventoryStatus::Partial : AppPackageInventoryStatus::Completed) &&
+		        (familyName ? !normalized.familyNameSid.has_value() : !normalized.fullNameSid.has_value()) &&
+		        (familyName ? normalized.familyNameSidError : normalized.fullNameSidError) == E_UNEXPECTED,
+		    "an empty SID string is normalized to null and cannot masquerade as success");
+	}
+
+	// SID diagnostics follow package display order whatever the input order; packages keep the input order and
+	// the enumeration failure stays last
+	auto earlierFailed = MakeAppPackageTestRecord(L"alpha.App_8wekyb3d8bbwe", L"alpha.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	auto laterFailed = MakeAppPackageTestRecord(L"Zulu.App_8wekyb3d8bbwe", L"Zulu.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	for (auto* failed : {&earlierFailed, &laterFailed})
+	{
+		failed->fullNameSid.reset();
+		failed->fullNameSidError = sidError;
+		failed->familyNameSid.reset();
+		failed->familyNameSidError = sidError;
+	}
+	const std::vector<std::wstring> expectedDiagnostics{
+	    L"packageFullName alpha.App_1.0.0.0_x64__8wekyb3d8bbwe",
+	    L"packageFamilyName alpha.App_8wekyb3d8bbwe",
+	    L"packageFullName Zulu.App_1.0.0.0_x64__8wekyb3d8bbwe",
+	    L"packageFamilyName Zulu.App_8wekyb3d8bbwe",
+	    L"installedPackages "};
+	for (const bool reversed : {true, false})
+	{
+		std::vector<AppPackageRecord> input{earlierFailed, laterFailed};
+		if (reversed)
+		{
+			std::ranges::reverse(input);
+		}
+		const auto result = GetAppPackageInventoryResult(input, AppPackageEnumerationStatus::Failed, E_ABORT);
+		std::vector<std::wstring> diagnostics;
+		for (const auto& diagnostic : result.diagnostics)
+		{
+			diagnostics.push_back(diagnostic.subjectProperty + L' ' + diagnostic.packageName);
+		}
+		Check(
+		    diagnostics == expectedDiagnostics && result.diagnostics.back().code == L"app_package_enumeration_failed",
+		    reversed ? "SID diagnostics for packages given in reverse display order follow display order"
+		             : "SID diagnostics for packages given in display order follow display order");
+		Check(
+		    result.status == AppPackageInventoryStatus::Partial && result.packages.size() == 2 &&
+		        result.packages[0].fullName == input[0].fullName && result.packages[1].fullName == input[1].fullName,
+		    "ordering the SID diagnostics leaves the inventory packages in input order");
+	}
+}
+
+void
+TestAppPackageDisplayOrdering()
+{
+	const auto laterFamily =
+	    MakeAppPackageTestRecord(L"Zulu.App_8wekyb3d8bbwe", L"Zulu.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const auto familyTieLaterFullName =
+	    MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_2.0.0.0_x64__8wekyb3d8bbwe");
+	const auto earlierFamily =
+	    MakeAppPackageTestRecord(L"alpha.App_8wekyb3d8bbwe", L"alpha.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const auto familyTieEarlierFullName =
+	    MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const std::vector<AppPackageRecord> input{
+	    laterFamily, familyTieLaterFullName, earlierFamily, familyTieEarlierFullName};
+	const auto ordered = GetAppPackageRecordsInDisplayOrder(input);
+	const auto reordered = GetAppPackageRecordsInDisplayOrder(
+	    std::array{familyTieEarlierFullName, earlierFamily, laterFamily, familyTieLaterFullName});
+	const auto fullNames = [](const auto& records)
+	{
+		std::vector<std::wstring> values;
+		for (const auto& record : records)
+		{
+			values.push_back(record.fullName);
+		}
+		return values;
+	};
+	Check(
+	    fullNames(ordered) == fullNames(reordered) && ordered.size() == input.size() &&
+	        ordered[0].familyName == earlierFamily.familyName &&
+	        ordered[1].fullName == familyTieEarlierFullName.fullName &&
+	        ordered[2].fullName == familyTieLaterFullName.fullName &&
+	        ordered[3].familyName == laterFamily.familyName,
+	    "package display order is deterministic across input permutations and breaks family ties by full name");
+	Check(
+	    input[0].fullName == laterFamily.fullName && input[1].fullName == familyTieLaterFullName.fullName &&
+	        input[2].fullName == earlierFamily.fullName,
+	    "package display ordering sorts a copy and preserves the inventory collection order");
+}
+
+void
+TestAppPackageReferenceClassificationAndOrdering()
+{
+	const std::vector<AppPackageRuleInput> inputs{
+	    {L"{pf-id}", L"Contoso App", L"Contoso.App_8wekyb3d8bbwe", L"Package.Id"},
+	    {L"{id-only}", L"Contoso App", std::nullopt, L"Package.Id"},
+	    {L"{package-like}", L"@{Contoso.App_8wekyb3d8bbwe?ms-resource:AppName}", std::nullopt, std::nullopt},
+	    {L"{resolved-resource}", L"Contoso App", std::nullopt, std::nullopt},
+	    {L"{failed-name}", L"Contoso App", std::nullopt, std::nullopt},
+	    {L"{precedence-id}", L"@{Contoso.App?ms-resource:AppName}", L"Family.Name", L"Package.Id"},
+	    {std::nullopt, L"Same name", L"Family.Name", std::nullopt},
+	    {L"{same-b}", L"Same name", L"Family.Name", std::nullopt},
+	    {L"{same-a}", L"Same name", L"Family.Name", std::nullopt}};
+	const auto analysis = GetAppPackageReferenceAnalysis(inputs);
+	Check(
+	    analysis.packageFamilyName.rules.size() == 5 &&
+	        analysis.packageIdWithoutFamilyName.rules.size() == 1 &&
+	        analysis.packageLikeName.rules.size() == 1,
+	    "package reference precedence yields mutually exclusive PFN, package-ID, and package-like categories");
+	std::vector<std::optional<std::wstring>> sameNameIds;
+	for (const auto& rule : analysis.packageFamilyName.rules)
+	{
+		if (rule.classificationName == L"Same name")
+		{
+			sameNameIds.push_back(rule.ruleId);
+		}
+	}
+	Check(
+	    sameNameIds == std::vector<std::optional<std::wstring>>{std::nullopt, L"{same-a}", L"{same-b}"},
+	    "reference entries sort by classification name and then null/ordinal rule ID");
+	Check(
+	    analysis.packageIdWithoutFamilyName.rules[0].ruleId == std::optional<std::wstring>{L"{id-only}"} &&
+	        analysis.packageLikeName.rules[0].ruleId == std::optional<std::wstring>{L"{package-like}"} &&
+	        analysis.packageLikeName.rules[0].classificationName ==
+	            L"@{Contoso.App_8wekyb3d8bbwe?ms-resource:AppName}",
+	    "package ID is the fallback without a PFN and raw unresolved package-like names are the final fallback");
+
+	const auto reverseInputs = std::vector<AppPackageRuleInput>(inputs.rbegin(), inputs.rend());
+	const auto permuted = GetAppPackageReferenceAnalysis(reverseInputs);
+	const auto ruleIds = [](const auto& category)
+	{
+		std::vector<std::optional<std::wstring>> values;
+		for (const auto& rule : category.rules)
+		{
+			values.push_back(rule.ruleId);
+		}
+		return values;
+	};
+	Check(
+	    ruleIds(analysis.packageFamilyName) == ruleIds(permuted.packageFamilyName) &&
+	        ruleIds(analysis.packageIdWithoutFamilyName) == ruleIds(permuted.packageIdWithoutFamilyName) &&
+	        ruleIds(analysis.packageLikeName) == ruleIds(permuted.packageLikeName),
+	    "reference categories and their IDs are stable across input order");
+	Check(
+	    std::wstring_view(GetAppPackageInventoryStatusName(AppPackageInventoryStatus::Completed)) == L"completed" &&
+	        std::wstring_view(GetAppPackageInventoryStatusName(AppPackageInventoryStatus::Partial)) == L"partial" &&
+	        std::wstring_view(GetAppPackageInventoryStatusName(AppPackageInventoryStatus::Failed)) == L"failed",
+	    "inventory status names are stable for JSON");
+}
 } // namespace
 int
 wmain()
@@ -5773,6 +6035,10 @@ wmain()
 	TestRuleTextResolutionFailureList();
 	TestRuleTextSurvivesReorder();
 	TestRuleTextKeysIgnoreResolutionFailures();
+	TestAppPackageInventoryOutcomes();
+	TestAppPackageInventorySidDiagnostics();
+	TestAppPackageDisplayOrdering();
+	TestAppPackageReferenceClassificationAndOrdering();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

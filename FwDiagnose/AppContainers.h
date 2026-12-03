@@ -13,6 +13,7 @@
 #include <winrt/Windows.ApplicationModel.h>
 
 #include "FwDiagnose.h"
+#include "AppPackageReferenceAnalysis.h"
 #include "NormalizedString.h"
 #include "PackageAnalysis.h"
 
@@ -153,6 +154,8 @@ void
 LoadAllAppPackages() noexcept;
 HRESULT
 GetAppPackagesLoadResult() noexcept;
+const AppPackageInventoryResult&
+GetAppPackageInventorySnapshot() noexcept;
 void
 PrintAllAppPackages();
 

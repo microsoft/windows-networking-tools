@@ -56,6 +56,8 @@ After attempting the change, the tool prints each profile's configuration, wheth
 | `-list-app-packages` | Prints every package with version, architecture, publisher, full and family names, and their derived AppContainer SIDs. |
 | `-analyze-app-package-rules` | Classifies, per store, how rules reference packages: package family name, package SID, or only a name beginning with `@`. Rules are not grouped by schema version. `-verbose` adds rule IDs. |
 
+With `-json`, either package command can be used alone, optionally with `-verbose`. Package rows and matching references are sorted deterministically in both console and JSON output. This intentionally replaces PackageManager/store enumeration order for these package commands only; it does not change callout behavior or other commands.
+
 ### WFP
 
 | Option | Effect |
@@ -102,17 +104,20 @@ If restoration fails, the tool prints a recommendation to reboot. See [Known iss
 
 `-json` rules:
 
-- It may appear only with `-analyze-rules`, `-clean-rules`, `-analyze-inbound-rules`, Shields Up commands, and `-verbose`, and needs at least one of the first four. Anything else fails before any work is done.
+- It supports `-analyze-rules`, `-clean-rules`, `-analyze-inbound-rules`, either app-package command, Shields Up commands, and `-verbose`; it needs at least one supported command. Either app-package command must be the only report-producing command, optionally with `-verbose`. A package command combined with another report command is rejected with `E_INVALIDARG` before the output file is created or truncated and before data is collected. Without `-json`, existing package-command early-exit behavior is unchanged.
 - The path is the next argument and cannot begin with `-`. `-json` may appear only once.
 - `-analyze-rules` and `-clean-rules` are fully exported: firewall-profile configuration, and per store the rule status, application, app-package, and SID-owner analyses, filter rankings, duplicate analysis, and, for `-clean-rules`, the deletion history (`cleanup`) and a `cleanupSummary`. Rule entries include the rule's package (`packageId`, `packageIdSource`, `packageFamilyName`). `-analyze-inbound-rules` is fully exported as its own result (`analyze_inbound_rules`), with an `inboundRuleAnalysis` section per store. A Shields Up change exports only the firewall-profile configuration; its result has a `json_export_incomplete` warning, and the console prints a NOTE.
-- Each result's `status` is `completed` when every profile and store section completed and every store completed, was not present, or was skipped, `failed` when the firewall profiles could not be collected, and `partial` otherwise. `run.status` is `completed` when the run reached the end with exit code `0` and every result completed, `partial` if it reached the end otherwise, and `failed` if it stopped early.
+- `-list-app-packages` reports `data.inventory`, including inventory `status`, package rows, and diagnostics. An empty successful inventory is `completed`; failed enumeration is `failed` if no rows were collected or `partial` if some rows were collected. A failed SID is JSON `null`. A family-name SID failure makes the inventory partial; a full-name SID failure is an `info` diagnostic and does not, because a full name longer than 64 characters is never a valid app-container name.
+- `-analyze-app-package-rules` reports inventory separately under `data.appPackageInventory` and the reference categories under each store's `packageReferenceAnalysis`. Inventory failure does not stop reference classification, but makes the JSON result and run partial. Every configured store is included; zero-match stores have zero counts and, with `-verbose`, empty `ruleIds` arrays. Console output continues to omit zero-match stores.
+- JSON support does not include `-remove-callouts` or `-signal-restore-callouts`; their existing behavior, option parsing, console output, and restoration paths are out of scope and must remain unchanged.
+- Each result's `status` is `completed` when all reported inventories, profiles, stores, and store sections completed and every store completed, was not present, or was skipped; `failed` when explicitly failed; and `partial` otherwise. `run.status` is `completed` when the run reached the end with exit code `0` and every result completed, `partial` if it reached the end otherwise, and `failed` if it stopped early.
 - The debug trace (`g_debugOutputEnabled`, which no switch enables) is console-only. The errors it prints are in the JSON report.
 - The JSON report and the console output come from the same results and never report different or contrary data. The JSON may add detail the console does not print, such as rule IDs, raw codes, and diagnostics. Rule names print normalized (lowercase) in the console; the `ruleId` and `name` of JSON rule entries keep their original spelling, while some JSON fields, such as `filterRankings.ruleName`, carry the normalized name the console prints. A name or description that is an indirect string (`@<module>,-<id>`) is resolved; JSON rule entries keep the raw text in `name` and `description` and add `resolvedName` and `resolvedDescription`. When the string cannot be resolved, the console prints the raw text followed by `(string resource resolution failed: <code>)`, each store lists these failures with and without `-verbose` (JSON: `ruleTextResolutionFailures`), and the rule entry adds `nameResolution` or `descriptionResolution` with the diagnostic.
 - Each profile and store record has its own `status` and `diagnostics`, separate from the findings. Store status is `completed`, `not_present`, `not_collected`, `failed`, or `skipped` (a read-only store with rules, under `-clean-rules`).
 - The file is created and truncated at startup, held open exclusively, and written only at the end. If the process dies, the file is empty.
 - `-jsonl` appears in the plan but is not implemented.
 
-Field-level details are in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md).
+The JSON `run.requestedCommands` tokens for the package commands are `list_app_packages` and `analyze_app_package_rules`. Field-level details are in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md).
 
 ## Combining options
 
@@ -136,6 +141,8 @@ These exceptions take over the run. Options are checked in this order:
 | Any argument left unrecognized | Error, `ERROR_BAD_ARGUMENTS`. |
 | `-remove-callouts` present | Runs only callout removal. Other commands are ignored. |
 
+For JSON package reports, preflight validation rejects a package command combined with another report-producing command before these early-exit branches can ignore it. `PrintUsage()` lists both supported package reports and explains the combination restriction.
+
 Passing only `-verbose` loads all data, prints nothing, and exits `0`.
 
 ## Privileges
@@ -149,7 +156,7 @@ Run elevated. The code enforces this unevenly:
 | `-analyze-rules`, `-analyze-inbound-rules`, `-analyze-app-package-rules` | A store that is denied is reported as not analyzed, and the remaining stores are still loaded. |
 | Shields Up | Printed per profile, and the exit code is the error. |
 | `-remove-callouts`, `-tcpip-events` | No explicit check; the underlying API calls fail. |
-| `-list-app-packages` | Uses `PackageManager.FindPackages()` for all users. A failure is printed to stderr and the list is empty. |
+| `-list-app-packages` | Uses `PackageManager.FindPackages()` for all users. A failure is printed to stderr; any packages collected before the failure remain in the console output. |
 
 Every run other than the early-exit commands also starts an ETW session to get callout driver names, which takes at least one second. Without the rights for that, an error is printed, and third-party driver names will be missing.
 
@@ -176,6 +183,12 @@ FwDiagnose.exe -analyze-rules -json .\report.json
 
 # Inbound exposure, with a JSON report
 FwDiagnose.exe -analyze-inbound-rules -json .\inbound.json
+
+# Installed packages with a JSON inventory
+FwDiagnose.exe -list-app-packages -json .\packages.json
+
+# Package-reference classifications with a JSON report
+FwDiagnose.exe -analyze-app-package-rules -json .\package-rules.json -verbose
 
 # Lock down the Public profile
 FwDiagnose.exe -enable-shields-up:public

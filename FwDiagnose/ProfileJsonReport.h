@@ -10,6 +10,7 @@
 #include <Windows.h>
 
 #include "ApplicationAnalysis.h"
+#include "AppPackageReferenceAnalysis.h"
 #include "PackageAnalysis.h"
 #include "UserOwnerAnalysis.h"
 #include "FilterRanking.h"
@@ -103,6 +104,16 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 // adds packageAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
 WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnalysis& analysis, PCWSTR command);
+void
+WriteAppPackageInventoryJson(
+    const AppPackageInventoryResult& inventory,
+    PCWSTR command,
+    PCWSTR inventoryKey);
+void
+WriteAppPackageReferenceStoreJson(
+    const FirewallPolicyObjects& policy,
+    const AppPackageReferenceAnalysisResult* analysis,
+    PCWSTR command);
 // adds userOwnerAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
 WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerAnalysis& analysis, PCWSTR command);

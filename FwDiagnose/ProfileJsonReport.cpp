@@ -309,12 +309,17 @@ ReturnJsonResultObject(PCWSTR command)
 	result.SetNamedValue(L"status", String(L"partial"));
 
 	JsonObject data;
-	// -analyze-inbound-rules does not report the firewall profiles
-	if (std::wstring_view(command) != L"analyze_inbound_rules")
+	// These commands do not report the firewall profiles.
+	const std::wstring_view commandName(command);
+	if (commandName != L"analyze_inbound_rules" && commandName != L"analyze_app_package_rules" &&
+	    commandName != L"list_app_packages")
 	{
 		data.SetNamedValue(L"firewallProfiles", JsonArray{});
 	}
-	data.SetNamedValue(L"stores", JsonArray{});
+	if (commandName != L"list_app_packages")
+	{
+		data.SetNamedValue(L"stores", JsonArray{});
+	}
 	result.SetNamedValue(L"data", data);
 
 	JsonArray diagnostics;
@@ -428,7 +433,8 @@ SetJsonStoreLoadFailure(const JsonObject& store, const FirewallPolicyObjects& po
 //
 // Decides whether everything a command's result reports finished: no result diagnostic, every
 // firewall profile completed (when the result reports them), every store completed, not present, or
-// skipped, no store section partial or failed, and no error diagnostic on a store.
+// skipped, every reported app-package inventory completed, no store section partial or failed, and
+// no error diagnostic on a store.
 //
 // Parameters:
 //   result [in] - one entry of the report's results
@@ -454,6 +460,20 @@ IsJsonResultComplete(const JsonObject& result)
 				return false;
 			}
 		}
+	}
+
+	if (data.HasKey(L"inventory") || data.HasKey(L"appPackageInventory"))
+	{
+		const auto inventory = data.GetNamedObject(data.HasKey(L"inventory") ? L"inventory" : L"appPackageInventory");
+		if (inventory.GetNamedString(L"status") != L"completed")
+		{
+			return false;
+		}
+	}
+
+	if (!data.HasKey(L"stores"))
+	{
+		return true;
 	}
 
 	for (const auto& value : data.GetNamedArray(L"stores"))
@@ -659,6 +679,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                         L"ruleDetails",
 		                                         L"applicationAnalysis",
 		                                         L"packageAnalysis",
+		                                         L"packageReferenceAnalysis",
 		                                         L"userOwnerAnalysis",
 		                                         L"filterRankings",
 		                                         L"duplicateAnalysis",
@@ -690,6 +711,25 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                                   L"missingPackageIdRules",
 		                                                   L"missingPackageFamilyNameRules",
 		                                                   L"diagnostics"};
+
+		constexpr std::wstring_view appPackageInventoryOrder[]{L"status", L"packageCount", L"packages", L"diagnostics"};
+
+		constexpr std::wstring_view appPackageRecordOrder[]{L"name",
+		                                                    L"version",
+		                                                    L"architecture",
+		                                                    L"resourceId",
+		                                                    L"publisher",
+		                                                    L"publisherId",
+		                                                    L"fullName",
+		                                                    L"fullNameSid",
+		                                                    L"familyName",
+		                                                    L"familyNameSid"};
+
+		constexpr std::wstring_view appPackageVersionOrder[]{L"major", L"minor", L"build", L"revision"};
+
+		constexpr std::wstring_view appPackageReferenceAnalysisOrder[]{L"categories"};
+
+		constexpr std::wstring_view appPackageReferenceCategoryOrder[]{L"category", L"count", L"ruleIds"};
 
 		constexpr std::wstring_view userOwnerAnalysisOrder[]{L"status",
 		                                                     L"localUserOwnerRuleCount",
@@ -818,6 +858,8 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                         L"hex"};
 
 		constexpr std::wstring_view dataOrder[]{L"firewallProfiles",
+		                                        L"inventory",
+		                                        L"appPackageInventory",
 		                                        L"stores",
 		                                        L"cleanupSummary"};
 
@@ -919,6 +961,10 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		{
 			fieldOrder = dataOrder;
 		}
+		else if (object.HasKey(L"inventory") || object.HasKey(L"appPackageInventory"))
+		{
+			fieldOrder = dataOrder;
+		}
 		else if (object.HasKey(L"actions") && object.HasKey(L"counts"))
 		{
 			fieldOrder = cleanupOrder;
@@ -944,13 +990,33 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		{
 			fieldOrder = skippedStoreOrder;
 		}
+		else if (object.HasKey(L"category") && object.HasKey(L"count") && !object.HasKey(L"rules"))
+		{
+			fieldOrder = appPackageReferenceCategoryOrder;
+		}
 		else if (object.HasKey(L"category") && object.HasKey(L"count"))
 		{
 			fieldOrder = categoryOrder;
 		}
+		else if (object.HasKey(L"packageCount") && object.HasKey(L"packages"))
+		{
+			fieldOrder = appPackageInventoryOrder;
+		}
+		else if (object.HasKey(L"major") && object.HasKey(L"minor") && object.HasKey(L"revision"))
+		{
+			fieldOrder = appPackageVersionOrder;
+		}
+		else if (object.HasKey(L"categories") && object.Size() == 1)
+		{
+			fieldOrder = appPackageReferenceAnalysisOrder;
+		}
 		else if (object.HasKey(L"totalRuleCount") && object.HasKey(L"errorRuleCount") && object.HasKey(L"categories"))
 		{
 			fieldOrder = ruleDetailsOrder;
+		}
+		else if (object.HasKey(L"name") && object.HasKey(L"fullName") && object.HasKey(L"familyName"))
+		{
+			fieldOrder = appPackageRecordOrder;
 		}
 		else if (object.HasKey(L"store") && object.HasKey(L"displayName") && object.HasKey(L"status"))
 		{
@@ -1082,6 +1148,14 @@ InitializeProfileJsonReport(PCWSTR path, const std::vector<PCWSTR>& arguments)
 		{
 			command = L"analyze_inbound_rules";
 		}
+		else if (_wcsicmp(argument, L"-list-app-packages") == 0)
+		{
+			command = L"list_app_packages";
+		}
+		else if (_wcsicmp(argument, L"-analyze-app-package-rules") == 0)
+		{
+			command = L"analyze_app_package_rules";
+		}
 		else if (
 		    IsShieldsCommand(argument, L"-enable-shields-up") || IsShieldsCommand(argument, L"-disable-shields-up"))
 		{
@@ -1091,8 +1165,8 @@ InitializeProfileJsonReport(PCWSTR path, const std::vector<PCWSTR>& arguments)
 		{
 			THROW_HR_MSG(
 			    E_INVALIDARG,
-			    "-json currently supports only -analyze-rules, -clean-rules, -analyze-inbound-rules, and Shields Up "
-			    "commands (plus -verbose).");
+			    "-json supports -analyze-rules, -clean-rules, -analyze-inbound-rules, either app-package command, "
+			    "and Shields Up commands (plus -verbose).");
 		}
 
 		hasJsonCommand = true;
@@ -1102,7 +1176,18 @@ InitializeProfileJsonReport(PCWSTR path, const std::vector<PCWSTR>& arguments)
 	THROW_HR_IF_MSG(
 	    E_INVALIDARG,
 	    !hasJsonCommand,
-	    "-json requires -analyze-rules, -clean-rules, -analyze-inbound-rules, or a Shields Up command.");
+	    "-json requires a supported report command.");
+
+	const auto hasPackageCommand = std::ranges::any_of(
+	    commands,
+	    [](const IJsonValue& command)
+	    {
+		    return command.GetString() == L"list_app_packages" || command.GetString() == L"analyze_app_package_rules";
+	    });
+	THROW_HR_IF_MSG(
+	    E_INVALIDARG,
+	    hasPackageCommand && commands.Size() != 1,
+	    "App-package JSON commands cannot be combined with another report command.");
 
 	// the report is built in locals and published only when complete, so a failure leaves no report open
 	wil::unique_hfile output{
@@ -1662,6 +1747,158 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 	}
 
 	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
+}
+
+//
+// WriteAppPackageInventoryJson
+//
+// Adds a plain app-package inventory snapshot to the selected command result.
+//
+// Parameters:
+//   inventory  [in] - the package inventory and its collection/SID diagnostics
+//   command    [in] - the JSON command result to update
+//   inventoryKey [in] - the data property that owns the inventory object
+//
+void
+WriteAppPackageInventoryJson(
+    const AppPackageInventoryResult& inventory,
+    PCWSTR command,
+    PCWSTR inventoryKey)
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
+
+	JsonObject inventoryObject;
+	inventoryObject.SetNamedValue(L"status", String(GetAppPackageInventoryStatusName(inventory.status)));
+	inventoryObject.SetNamedValue(
+	    L"packageCount",
+	    JsonValue::CreateNumberValue(static_cast<double>(inventory.packages.size())));
+
+	const auto packagesInDisplayOrder = GetAppPackageRecordsInDisplayOrder(inventory.packages);
+	JsonArray packages;
+	for (const auto& package : packagesInDisplayOrder)
+	{
+		JsonObject version;
+		version.SetNamedValue(L"major", JsonValue::CreateNumberValue(package.version.major));
+		version.SetNamedValue(L"minor", JsonValue::CreateNumberValue(package.version.minor));
+		version.SetNamedValue(L"build", JsonValue::CreateNumberValue(package.version.build));
+		version.SetNamedValue(L"revision", JsonValue::CreateNumberValue(package.version.revision));
+
+		JsonObject entry;
+		entry.SetNamedValue(L"name", String(package.name));
+		entry.SetNamedValue(L"version", version);
+		entry.SetNamedValue(L"architecture", String(package.architecture));
+		entry.SetNamedValue(L"resourceId", String(package.resourceId));
+		entry.SetNamedValue(L"publisher", String(package.publisher));
+		entry.SetNamedValue(L"publisherId", String(package.publisherId));
+		entry.SetNamedValue(L"fullName", String(package.fullName));
+		entry.SetNamedValue(
+		    L"fullNameSid",
+		    package.fullNameSid.has_value() ? String(*package.fullNameSid) : JsonValue::CreateNullValue());
+		entry.SetNamedValue(L"familyName", String(package.familyName));
+		entry.SetNamedValue(
+		    L"familyNameSid",
+		    package.familyNameSid.has_value() ? String(*package.familyNameSid) : JsonValue::CreateNullValue());
+		packages.Append(entry);
+	}
+	inventoryObject.SetNamedValue(L"packages", packages);
+
+	JsonArray diagnostics;
+	for (const auto& entry : inventory.diagnostics)
+	{
+		auto diagnostic =
+		    ReturnJsonDiagnosticObject(L"installedPackages", entry.operation.c_str(), entry.error, entry.message);
+		diagnostic.SetNamedValue(L"code", String(entry.code));
+		diagnostic.SetNamedValue(
+		    L"severity",
+		    String(entry.severity == AppPackageInventoryDiagnosticSeverity::Info ? L"info" : L"error"));
+		if (entry.subjectProperty != L"installedPackages" && !entry.packageName.empty())
+		{
+			diagnostic.GetNamedObject(L"subject")
+			    .SetNamedValue(entry.subjectProperty.c_str(), String(entry.packageName));
+		}
+		diagnostics.Append(diagnostic);
+	}
+	inventoryObject.SetNamedValue(L"diagnostics", diagnostics);
+
+	auto result = ReturnJsonResultObject(command);
+	result.GetNamedObject(L"data").SetNamedValue(inventoryKey, inventoryObject);
+	if (std::wstring_view(command) == L"list_app_packages" &&
+	    inventory.status == AppPackageInventoryStatus::Failed)
+	{
+		result.SetNamedValue(L"status", String(L"failed"));
+	}
+}
+
+//
+// WriteAppPackageReferenceStoreJson
+//
+// Adds one package-reference result or collection status for a firewall policy store.
+//
+// Parameters:
+//   policy   [in] - the policy store and its load status
+//   analysis [in] - the classification result, or nullptr when rule collection failed
+//   command  [in] - the JSON command result to update
+//
+void
+WriteAppPackageReferenceStoreJson(
+    const FirewallPolicyObjects& policy,
+    const AppPackageReferenceAnalysisResult* analysis,
+    PCWSTR command)
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
+
+	JsonObject store;
+	store.SetNamedValue(L"store", String(StoreJsonName(policy.store_type)));
+	store.SetNamedValue(L"displayName", String(winrt::to_hstring(policy.store_type_string)));
+	store.SetNamedValue(L"diagnostics", JsonArray{});
+
+	if (policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+	{
+		store.SetNamedValue(L"status", String(L"not_present"));
+	}
+	else if (FAILED(policy.load_result))
+	{
+		SetJsonStoreLoadFailure(store, policy, L"app-package reference analysis");
+	}
+	else
+	{
+		THROW_HR_IF_MSG(E_UNEXPECTED, analysis == nullptr, "A loaded store needs a package-reference result.");
+		store.SetNamedValue(L"status", String(L"completed"));
+
+		const auto verbose = g_jsonReport.GetNamedObject(L"run").GetNamedBoolean(L"verbose");
+		JsonArray categories;
+		for (const auto* category :
+		     {&analysis->packageFamilyName, &analysis->packageIdWithoutFamilyName, &analysis->packageLikeName})
+		{
+			JsonObject outputCategory;
+			outputCategory.SetNamedValue(L"category", String(GetAppPackageReferenceCategoryName(category->category)));
+			outputCategory.SetNamedValue(
+			    L"count",
+			    JsonValue::CreateNumberValue(static_cast<double>(category->rules.size())));
+			if (verbose)
+			{
+				JsonArray ruleIds;
+				for (const auto& rule : category->rules)
+				{
+					ruleIds.Append(rule.ruleId.has_value() ? String(*rule.ruleId) : JsonValue::CreateNullValue());
+				}
+				outputCategory.SetNamedValue(L"ruleIds", ruleIds);
+			}
+			categories.Append(outputCategory);
+		}
+
+		JsonObject referenceAnalysis;
+		referenceAnalysis.SetNamedValue(L"categories", categories);
+		store.SetNamedValue(L"packageReferenceAnalysis", referenceAnalysis);
+	}
+
+	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
 void

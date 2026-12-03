@@ -27,6 +27,7 @@
 
 #include "NormalizedFirewallRule.h"
 #include "AppContainers.h"
+#include "AppPackageReferenceAnalysis.h"
 #include "InboundProfileAnalysis.h"
 
 #include "ctWmiInstance.hpp"
@@ -853,67 +854,90 @@ try
 }
 CATCH_RETURN()
 
+//
+// AnalyzeFirewallRulesReferencingAppPackages
+//
+// Reports package inventory separately and classifies each collected firewall store without using installed
+// inventory to decide rule-reference categories.
+//
+// Returns:
+//   S_OK after the configured stores have been processed; failures are recorded by store collection.
+//
 HRESULT
 AnalyzeFirewallRulesReferencingAppPackages()
 {
+	WriteAppPackageInventoryJson(
+	    GetAppPackageInventorySnapshot(),
+	    L"analyze_app_package_rules",
+	    L"appPackageInventory");
+
 	for (auto& policy : g_policy_objects)
 	{
 		if (StoreFailedToLoad(policy))
 		{
 			PrintStoreLoadFailure(policy);
+			WriteAppPackageReferenceStoreJson(policy, nullptr, L"analyze_app_package_rules");
+			continue;
+		}
+		if (policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+		{
+			WriteAppPackageReferenceStoreJson(policy, nullptr, L"analyze_app_package_rules");
 			continue;
 		}
 
-		std::vector<std::wstring> rules_with_pfn{};
-		std::vector<std::wstring> rules_with_package_id_without_pfn{};
-		std::vector<std::wstring> rules_with_package_naming_without_package_id_or_pfn{};
+		std::vector<AppPackageRuleInput> inputs;
+		inputs.reserve(policy.normalizedRules.size());
 		for (const auto& rule : policy.normalizedRules)
 		{
-			// a rule whose schema version predates the PFN field is classified as if its PFN were empty
 			const auto package_family_name = rule.PackageFamilyName();
+			AppPackageRuleInput input;
+			input.ruleId = rule.fw_rule->wszRuleId ? std::optional<std::wstring>(rule.fw_rule->wszRuleId) : std::nullopt;
+			input.classificationName = rule.rule_name.value;
 			if (package_family_name && package_family_name[0] != L'\0')
 			{
-				rules_with_pfn.emplace_back(rule.fw_rule->wszRuleId);
+				input.packageFamilyName = package_family_name;
 			}
-			else if (rule.fw_rule->wszPackageId && rule.fw_rule->wszPackageId[0] != L'\0')
+			if (rule.fw_rule->wszPackageId)
 			{
-				rules_with_package_id_without_pfn.emplace_back(rule.fw_rule->wszRuleId);
+				input.packageId = rule.fw_rule->wszPackageId;
 			}
-			else if (!rule.rule_name.value.empty() && rule.rule_name.value[0] == L'@')
-			{
-				rules_with_package_naming_without_package_id_or_pfn.emplace_back(rule.fw_rule->wszRuleId);
-			}
+			inputs.emplace_back(std::move(input));
 		}
 
-		if (rules_with_pfn.empty() && rules_with_package_id_without_pfn.empty() &&
-		    rules_with_package_naming_without_package_id_or_pfn.empty())
+		const auto analysis = GetAppPackageReferenceAnalysis(inputs);
+		WriteAppPackageReferenceStoreJson(policy, &analysis, L"analyze_app_package_rules");
+
+		if (analysis.packageFamilyName.rules.empty() && analysis.packageIdWithoutFamilyName.rules.empty() &&
+		    analysis.packageLikeName.rules.empty())
 		{
 			continue;
 		}
 
-		const auto print_category = [&](PCWSTR description, const std::vector<std::wstring>& rule_ids)
+		const auto print_category = [&](PCWSTR description, const AppPackageReferenceCategoryResult& category)
 		{
 			wprintf(
 			    L"*** Firewall Rules in %hs Store %ws [%zu rules] ***\n",
 			    policy.store_type_string,
 			    description,
-			    rule_ids.size());
+			    category.rules.size());
 			if (VerboseOutputEnabled())
 			{
-				for (const auto& rule_id : rule_ids)
+				for (const auto& rule : category.rules)
 				{
-					wprintf(L"  RuleId: %ws\n", GetEscapedConsoleText(rule_id).c_str());
+					wprintf(
+					    L"  RuleId: %ws\n",
+					    GetEscapedConsoleText(rule.ruleId.has_value() ? rule.ruleId->c_str() : L"").c_str());
 				}
 				wprintf(L"\n\n");
 			}
 		};
 
 		wprintf(L"\n\n");
-		print_category(L"with a Package Family Name", rules_with_pfn);
-		print_category(L"with a Package ID and no Package Family Name", rules_with_package_id_without_pfn);
+		print_category(L"with a Package Family Name", analysis.packageFamilyName);
+		print_category(L"with a Package ID and no Package Family Name", analysis.packageIdWithoutFamilyName);
 		print_category(
 		    L"without a Package ID or Package Family Name but a Firewall name that looks like a package-name",
-		    rules_with_package_naming_without_package_id_or_pfn);
+		    analysis.packageLikeName);
 	}
 
 	return S_OK;

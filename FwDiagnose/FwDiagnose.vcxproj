@@ -239,6 +239,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="AppPackageReferenceAnalysis.cpp" />
     <ClCompile Include="AppContainers.cpp" />
     <ClCompile Include="ApplicationAnalysis.cpp" />
     <ClCompile Include="PackageAnalysis.cpp" />
@@ -264,6 +265,7 @@
     <None Include="packages.config" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="AppPackageReferenceAnalysis.h" />
     <ClInclude Include="AppContainers.h" />
     <ClInclude Include="firewall.h" />
     <ClInclude Include="FirewallRules.h" />

@@ -172,7 +172,7 @@ PrintUsage() noexcept
 	    "  It also has utility functions for:\n"
 	    "     - analyzing Firewall rules allowing Inbound traffic across Firewall profiles\n"
 	    "     - toggling the Shield's Up Windows Firewall setting (blocking all inbound connections)\n"
-	    "     - enumerating and analyzing Firewall rules for App-Packages\n"
+	    "     - listing installed App-Packages and analyzing Firewall rules that reference them\n"
 	    "     - listening for and writing NetEvents from WFP\n"
 	    "     - temporarily removing filters for 3rd party WFP callout drivers\n"
 	    "\n"
@@ -215,10 +215,10 @@ PrintUsage() noexcept
 	    "\n"
 	    "  -verbose : Output additional verbose details of rules and WFP objects\n"
 	    "  -json <path> : Also write the results to UTF-8 JSON (overwrites path)\n"
-	    "                 Currently supports -analyze-rules, -clean-rules, -analyze-inbound-rules, and Shields Up\n"
-	    "                 commands only.\n"
-	    "                 -analyze-rules, -clean-rules, and -analyze-inbound-rules are fully exported; a Shields Up\n"
-	    "                 change exports only the firewall profiles, and its result is marked partial.\n");
+	    "                 Supports -analyze-rules, -clean-rules, -analyze-inbound-rules, -list-app-packages,\n"
+	    "                 -analyze-app-package-rules, and Shields Up commands.\n"
+	    "                 The two app-package commands must be used alone (apart from -verbose).\n"
+	    "                 A Shields Up change exports only the firewall profiles, and its result is marked partial.\n");
 }
 
 static int
@@ -236,7 +236,7 @@ try
 	std::vector<PCWSTR> args(argv + 1, argv + argc);
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-?") == 0;
 	        }) != args.end())
@@ -247,14 +247,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-verbose") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-verbose") == 0;
 		    });
@@ -264,7 +264,7 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-signal-restore-callouts") == 0;
 	        }) != args.end())
@@ -295,14 +295,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-analyze-rules") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-analyze-rules") == 0;
 		    });
@@ -312,14 +312,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-clean-rules") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-clean-rules") == 0;
 		    });
@@ -329,14 +329,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-analyze-wfp") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-analyze-wfp") == 0;
 		    });
@@ -346,14 +346,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-wfp-events") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-wfp-events") == 0;
 		    });
@@ -363,14 +363,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-tcpip-events") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-tcpip-events") == 0;
 		    });
@@ -380,14 +380,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-analyze-inbound-rules") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-analyze-inbound-rules") == 0;
 		    });
@@ -397,14 +397,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-disable-shields-up") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-disable-shields-up") == 0;
 		    });
@@ -416,7 +416,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-disable-shields-up:private") == 0;
 	        }) != args.end())
@@ -429,7 +429,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-disable-shields-up:private") == 0;
 		    });
@@ -439,7 +439,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-disable-shields-up:public") == 0;
 	        }) != args.end())
@@ -452,7 +452,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-disable-shields-up:public") == 0;
 		    });
@@ -462,7 +462,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-disable-shields-up:domain") == 0;
 	        }) != args.end())
@@ -475,7 +475,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-disable-shields-up:domain") == 0;
 		    });
@@ -486,14 +486,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-enable-shields-up") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-enable-shields-up") == 0;
 		    });
@@ -505,7 +505,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-enable-shields-up:private") == 0;
 	        }) != args.end())
@@ -518,7 +518,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-enable-shields-up:private") == 0;
 		    });
@@ -528,7 +528,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-enable-shields-up:public") == 0;
 	        }) != args.end())
@@ -541,7 +541,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-enable-shields-up:public") == 0;
 		    });
@@ -551,7 +551,7 @@ try
 	}
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-enable-shields-up:domain") == 0;
 	        }) != args.end())
@@ -564,7 +564,7 @@ try
 		}
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-enable-shields-up:domain") == 0;
 		    });
@@ -582,14 +582,14 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-remove-callouts") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-remove-callouts") == 0;
 		    });
@@ -598,7 +598,7 @@ try
 
 		if (auto found_driver_iter = std::ranges::find_if(
 		        args,
-		        [&](const auto* lhs)
+		        [](const auto* lhs)
 		        {
 			        return _wcsicmp(lhs, L"-driver") == 0;
 		        });
@@ -621,7 +621,7 @@ try
 
 			auto removed_driver_args = std::ranges::remove_if(
 			    args,
-			    [&](const auto* lhs)
+			    [](const auto* lhs)
 			    {
 				    return _wcsicmp(lhs, L"-driver") == 0;
 			    });
@@ -631,34 +631,35 @@ try
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-list-app-packages") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-list-app-packages") == 0;
 		    });
 		args.erase(removed_args.cbegin(), args.end());
 		LoadAllAppPackages();
 		PrintAllAppPackages();
+		WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), L"list_app_packages", L"inventory");
 		RecordOperationFailure(GetAppPackagesLoadResult());
 		return FirstOperationFailure();
 	}
 
 	if (std::ranges::find_if(
 	        args,
-	        [&](const auto* lhs)
+	        [](const auto* lhs)
 	        {
 		        return _wcsicmp(lhs, L"-analyze-app-package-rules") == 0;
 	        }) != args.end())
 	{
 		auto removed_args = std::ranges::remove_if(
 		    args,
-		    [&](const auto* lhs)
+		    [](const auto* lhs)
 		    {
 			    return _wcsicmp(lhs, L"-analyze-app-package-rules") == 0;
 		    });
