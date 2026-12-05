@@ -83,4 +83,4 @@ New-Item -ItemType Directory -Force $o | Out-Null
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `085ff8e` (JSON output for `-list-app-packages` and `-analyze-app-package-rules`). They were written by reading the code; the Review 10 output examples come from running the tool.
+These documents describe the source at commit `e0917a9` (the `Return` to `Get` rename, `WriteWfpFilters` no longer `noexcept`, and the `WfpEventPrintTests` project). They were written by reading the code; the Review 10 output examples come from running the tool.
