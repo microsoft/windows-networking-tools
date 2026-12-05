@@ -14,7 +14,7 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 | `NormalizedString.h` | Case-insensitive string with an ASCII fast path. |
 | `ApplicationAnalysis.*`, `PackageAnalysis.*`, `UserOwnerAnalysis.*`, `FilterRanking.*`, `DuplicateAnalysis.*`, `InboundProfileAnalysis.*` | Per-store application, app-package, SID-owner, duplicate, and inbound-profile (`-analyze-inbound-rules`) analyses, and filter rankings. Each returns a result that both the console text and the JSON report are written from, so they can be tested with synthetic rules. Package lookups and filter counts are passed in, keeping WinRT and WFP out of these files. |
 | `AnalysisOutput.h` | Summary/verbose selector and the rule label shared by analysis console output. |
-| `AppContainers.*` | Installed-package inventory and SID derivation. Each package records why its full-name or family-name SID could not be derived; `ReturnAppContainerSidFailures` lists them for the app-package analysis. |
+| `AppContainers.*` | Installed-package inventory and SID derivation. Each package records why its full-name or family-name SID could not be derived; `GetAppContainerSidFailures` lists them for the app-package analysis. |
 | `WfpCounters.*` | Shared WFP engine handle, layer names and ordering, shared WFP types. |
 | `WfpCallouts.cpp` | Callout inventory, built-in list, driver names from ETW, filter removal and restoration. |
 | `WfpFilters.cpp`, `WfpSublayers.cpp`, `WfpProviders.cpp` | Inventories, lookups, built-in lists, and printing. |
@@ -27,6 +27,7 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 | `tests/NormalizedStringTests.cpp` | `NormalizedString` comparison checks; separate test project in the solution. |
 | `tests/ProfileJsonReportTests.cpp` | JSON report checks on synthetic data; separate test project in the solution. |
 | `tests/FirewallRulePrintTests.cpp` | `PrintRule` and `PrintRuleContents` checks on synthetic `FW_RULE` data across schema versions and protocols; separate test project in the solution. |
+| `tests/WfpEventPrintTests.cpp` | Console-escaping checks for WFP net-event text on synthetic events; separate test project in the solution. |
 
 ## Execution flow
 
@@ -93,7 +94,7 @@ The firewall APIs are resolved at runtime from `FirewallAPI.dll`. Each store is 
 
 Condition fields: profiles (when all profiles are set), protocol (`FW_IP_PROTOCOL_ANY`, in `PrintRuleContents`), local/remote ports, ICMP type/codes, local/remote addresses, interface IDs, interface types (`0x0`), application, service, package ID, package family name, local user owner, local and remote user/machine authorization lists, platform validity, network names, security realm ID, remote out server names, FQBN, and remote dynamic keyword addresses. Informational fields keep `(none)`/`(empty)`: rule ID, name, description, embedded context, GPO name, metadata, and provider context key. Keyword and flag fields always print their value. A non-empty value prints as is.
 
-`PrintRuleContents` prints the fields `ReturnRuleContentFields` returns, through `FormatRuleContents`. `-analyze-inbound-rules` prints the same fields without the not-installed line, and its JSON `contents` object has the same values keyed by field (Review 10).
+`PrintRuleContents` prints the fields `GetRuleContentFields` returns, through `FormatRuleContents`. `-analyze-inbound-rules` prints the same fields without the not-installed line, and its JSON `contents` object has the same values keyed by field (Review 10).
 
 Ports and ICMP type/code lists share a union in `FW_RULE`, so ports are read only for TCP (6) and UDP (17), ICMPv4 lists only for protocol 1, and ICMPv6 lists only for protocol 58. Flags, profiles, and other bit masks print in hexadecimal with a `0x` prefix. Status prints `FW_RULE_STATUS_OK` or its hexadecimal value.
 
@@ -120,7 +121,7 @@ Comparison (`RuleDetailsComparison`) has separate steps so that a `ComparisonPol
 | Address keywords | `skip_comparing_local_subnet` (ignores only Local Subnet) |
 | `normalized_rule_details` | None |
 
-The rule ID, name, description, and schema version are **excluded**, which is why duplicates can have different names and why deletion may ask which to keep. Status and origin are included, so otherwise identical rules with different statuses are not duplicates. `AnalyzeDuplicateRules` compares with the default policy (nothing relaxed) and returns the sets that the console text, the JSON report, and `-clean-rules` all use. `DeleteDuplicateRules` takes the input stream and the delete function as parameters (`std::wcin` and `FWDeleteFirewallRule` in the tool), so tests can script the answers and use a fake delete function; `ReturnDuplicateKeepChoices` lists the names it offers to keep. All three deletion functions record each rule they propose, with the answer and the outcome, in a `StoreCleanup` (`RuleDeletion.h`); the JSON `cleanup` section is written from it.
+The rule ID, name, description, and schema version are **excluded**, which is why duplicates can have different names and why deletion may ask which to keep. Status and origin are included, so otherwise identical rules with different statuses are not duplicates. `AnalyzeDuplicateRules` compares with the default policy (nothing relaxed) and returns the sets that the console text, the JSON report, and `-clean-rules` all use. `DeleteDuplicateRules` takes the input stream and the delete function as parameters (`std::wcin` and `FWDeleteFirewallRule` in the tool), so tests can script the answers and use a fake delete function; `GetDuplicateKeepChoices` lists the names it offers to keep. All three deletion functions record each rule they propose, with the answer and the outcome, in a `StoreCleanup` (`RuleDeletion.h`); the JSON `cleanup` section is written from it.
 
 `NormalizedString` lowercases ASCII until the first non-ASCII character and leaves the rest unchanged, then compares with `memcmp` when both strings are ASCII and with `CompareStringOrdinal` otherwise. Two consequences: strings of different length never compare equal, and printed rule and filter names appear in lowercase because the normalized text is what gets displayed. Use `fw_rule->wszName` when the original spelling matters, as the JSON report does. Its `operator<` orders shorter strings first, which is fine for lookups and grouping; sort anything a user sees with `NormalizedString::AlphabeticalCompare`, which has the same equality.
 
@@ -163,13 +164,14 @@ Restoration uses `FwpmFilterAdd0` with the original security descriptor. If that
 
 ## Testing
 
-The solution includes three test projects in `tests/`. `NormalizedStringTests` covers `StrStrComparison`. `ProfileJsonReportTests` includes `ProfileJsonReport.cpp` directly, compiles `NormalizedFirewallRule.cpp` to build rule records (and `InboundProfileAnalysis.cpp`, which the inbound JSON writer calls), and checks the JSON report using synthetic data. `FirewallRulePrintTests` compiles `NormalizedFirewallRule.cpp` and checks that `PrintRule` and `PrintRuleContents` print the same labels for every schema version and protocol, that values common to every version match, and that a resolved user name has no embedded null. It also checks the console text and findings of the application, app-package, SID-owner, and duplicate analyses and the filter rankings, and runs duplicate deletion with scripted answers and a fake delete function. It resolves the well-known SYSTEM SID but otherwise does not touch the system. None changes system state. Run them from the build output, or set one as the startup project in Visual Studio; the exit code is nonzero if a test fails:
+The solution includes four test projects in `tests/`. `NormalizedStringTests` covers `StrStrComparison`. `ProfileJsonReportTests` includes `ProfileJsonReport.cpp` directly, compiles `NormalizedFirewallRule.cpp` to build rule records (and `InboundProfileAnalysis.cpp`, which the inbound JSON writer calls), and checks the JSON report using synthetic data. `FirewallRulePrintTests` compiles `NormalizedFirewallRule.cpp` and checks that `PrintRule` and `PrintRuleContents` print the same labels for every schema version and protocol, that values common to every version match, and that a resolved user name has no embedded null. It also checks the console text and findings of the application, app-package, SID-owner, and duplicate analyses and the filter rankings, and runs duplicate deletion with scripted answers and a fake delete function. It resolves the well-known SYSTEM SID but otherwise does not touch the system. `WfpEventPrintTests` compiles `WfpEvents.cpp` and `NormalizedFirewallRule.cpp` with link stubs for the WFP engine lookups, and checks that the net-event header and IKE failure printers escape control characters in AppId, EnterpriseId, EffectiveName, principal-name, and group-SID text. None changes system state. Run them from the build output, or set one as the startup project in Visual Studio; the exit code is nonzero if a test fails:
 
 ```powershell
 msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
 .\x64\Debug\NormalizedStringTests.exe
 .\x64\Debug\ProfileJsonReportTests.exe
 .\x64\Debug\FirewallRulePrintTests.exe
+.\x64\Debug\WfpEventPrintTests.exe
 ```
 
 `NormalizedStringTests` checks millions of combinations and takes about a minute in Debug. Planned coverage for the rest of the tool is in [TESTING-PLAN.md](TESTING-PLAN.md).

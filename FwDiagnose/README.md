@@ -47,7 +47,7 @@ Use the published binaries in `LatestBuilds\` to run the tool, and a fresh build
 
 ## Resuming development
 
-To check a checkout before changing it, build everything, run the three test executables, and save read-only output to compare against after the change. From an elevated Visual Studio Developer PowerShell at the repository root:
+To check a checkout before changing it, build everything, run the four test executables, and save read-only output to compare against after the change. From an elevated Visual Studio Developer PowerShell at the repository root:
 
 ```powershell
 nuget restore WindowsNetworkingTools.sln -NonInteractive
@@ -56,6 +56,7 @@ msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
 .\x64\Debug\NormalizedStringTests.exe
 .\x64\Debug\FirewallRulePrintTests.exe
 .\x64\Debug\ProfileJsonReportTests.exe
+.\x64\Debug\WfpEventPrintTests.exe
 
 $o = "x64\Debug\baseline-$(git rev-parse --short HEAD)"
 New-Item -ItemType Directory -Force $o | Out-Null

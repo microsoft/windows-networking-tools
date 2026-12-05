@@ -369,7 +369,7 @@ enum class MissingPackageNotice : uint8_t
 
 // the fields of the verbose inbound-rule summary, the same for every schema version and protocol
 std::vector<RuleContentField>
-ReturnRuleContentFields(const NormalizedFirewallRule& rule_details);
+GetRuleContentFields(const NormalizedFirewallRule& rule_details);
 
 // one numbered rule: the normalized rule name, then one line per field
 std::wstring

@@ -192,7 +192,7 @@ PrintAllAppPackages()
 }
 
 //
-// ReturnAppContainerSidFailures
+// GetAppContainerSidFailures
 //
 // Lists the installed packages whose app-container SID could not be derived from the full name or the
 // family name.
@@ -202,7 +202,7 @@ PrintAllAppPackages()
 //   were not loaded.
 //
 std::vector<AppContainerSidFailure>
-ReturnAppContainerSidFailures()
+GetAppContainerSidFailures()
 {
 	std::vector<AppContainerSidFailure> failures;
 	for (const auto& package : GetAppPackageInventorySnapshot().packages)

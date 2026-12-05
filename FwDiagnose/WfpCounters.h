@@ -95,7 +95,7 @@ WfpFiltersLoadResult() noexcept;
 const std::vector<FilterDetails>&
 ReadWfpFilters() noexcept;
 void
-WriteWfpFilters() noexcept;
+WriteWfpFilters();
 
 void
 UpdateCalloutsByFilterCounts() noexcept;

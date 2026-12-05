@@ -28,7 +28,7 @@ The solution configurations are `Debug`/`Release` for `x86`, `x64`, and `ARM64`.
 
 `LatestBuilds` contains published executables and symbols linked from `README.md`. Use freshly built output (such as `.\x64\Debug`) to validate source changes rather than those published binaries.
 
-There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, and `FirewallRulePrintTests`: run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, and `.\x64\Debug\FirewallRulePrintTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
+There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, `FirewallRulePrintTests`, and `WfpEventPrintTests`: run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, `.\x64\Debug\FirewallRulePrintTests.exe`, and `.\x64\Debug\WfpEventPrintTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
 
 ```powershell
 .\x64\Debug\FwDiagnose.exe -?
@@ -63,6 +63,7 @@ Apply it to changed C++ files with `clang-format -i <files>`. Exclude restored p
 - Put each `template <...>` declaration on its own line, separate from the following declaration; clang-format enforces this with `BreakTemplateDeclarations: Yes`.
 - Put the opening brace of a `case` or `default` block on its own line (`BraceWrapping.AfterCaseLabel: true`).
 - Put every lambda-body opening brace on its own line (`BraceWrapping.BeforeLambdaBody: true`, `AllowShortLambdasOnASingleLine: None`).
+- Choose lambda captures by lifetime. Use `[]` when the lambda uses nothing from the enclosing scope. Capture by reference (`[&]` or named `&x`), not `[=]`, when the lambda runs synchronously while the enclosing scope is alive. Capture by value or move, never by reference to locals, when the lambda can outlive the scope (threads, thread-pool or Windows callbacks, stored callbacks).
 - Always brace control-statement bodies, including single-statement `if`, `else`, `for`, `while`, and `do` bodies (`InsertBraces: true`). Inspect macro bodies separately because clang-format does not insert braces inside macro definitions.
 - In `FwDiagnose`, `MigrateIpProperties`, `PrintConnectionProfiles`, and `ctl`, put function return types and their leading keywords/attributes on the line before the function name (`BreakAfterReturnType: All`, `BreakAfterAttributes: Never`). Trailing qualifiers such as `noexcept` remain with the declaration; these options are not repository-wide.
 

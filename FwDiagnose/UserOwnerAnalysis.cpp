@@ -223,7 +223,7 @@ DeleteUnresolvedUserAccountRules(
 		}
 
 		// built before the action is added, so a failed copy never leaves an action without its rule
-		auto proposed = ReturnRuleDeletionRecord(rule);
+		auto proposed = GetRuleDeletionRecord(rule);
 		auto& action = cleanup.actions.emplace_back();
 		action.reason = rule.successfully_resolved_user_name.value() ? CleanupReason::MissingLocalProfile
 		                                                             : CleanupReason::UnresolvedUserOwner;

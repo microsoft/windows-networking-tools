@@ -99,10 +99,10 @@ IsInboundAllowRule(const NormalizedFirewallRule& rule) noexcept;
 
 // the profile group of an inbound rule before matching: PrivateOnly, IncludesDomain, or IncludesPublic
 InboundProfileClassification
-ReturnInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept;
+GetInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept;
 
 InboundRuleTarget
-ReturnInboundRuleTarget(const NormalizedFirewallRule& rule);
+GetInboundRuleTarget(const NormalizedFirewallRule& rule);
 
 InboundProfileAnalysis
 AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules);

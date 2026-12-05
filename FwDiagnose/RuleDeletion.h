@@ -101,7 +101,7 @@ struct CleanupAction
 
 // a record for the rule, not yet attempted, with its identity copied
 RuleDeletionRecord
-ReturnRuleDeletionRecord(const NormalizedFirewallRule& rule);
+GetRuleDeletionRecord(const NormalizedFirewallRule& rule);
 
 // what -clean-rules did in one store, in the order it was done
 struct StoreCleanup

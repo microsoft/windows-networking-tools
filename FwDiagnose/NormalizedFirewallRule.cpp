@@ -2189,7 +2189,7 @@ PortKeywordToString(DWORD keyword)
 }
 
 //
-// ReturnRuleContentFields
+// GetRuleContentFields
 //
 // Returns the fields PrintRuleContents prints for a rule, so the console and the JSON report can be
 // written from the same values. Every rule has the same fields: fields that are empty have a placeholder,
@@ -2204,7 +2204,7 @@ PortKeywordToString(DWORD keyword)
 //   The fields in console order, starting with the description; the rule name is not included.
 //
 std::vector<RuleContentField>
-ReturnRuleContentFields(const NormalizedFirewallRule& rule_details)
+GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 {
 	const auto* fw_rule = rule_details.fw_rule;
 	std::vector<RuleContentField> fields;
@@ -2347,7 +2347,7 @@ ReturnRuleContentFields(const NormalizedFirewallRule& rule_details)
 // Parameters:
 //   rule_details [in] - the rule the fields describe
 //   counter      [in] - the rule's number in its list
-//   fields       [in] - the rule's fields, from ReturnRuleContentFields
+//   fields       [in] - the rule's fields, from GetRuleContentFields
 //   notice       [in] - whether to print the line saying the rule's app package is not installed, when an earlier
 //                       analysis marked the package missing
 //
@@ -2403,12 +2403,11 @@ FormatRuleContents(
 std::wstring
 PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 {
-	return FormatRuleContents(
-	    rule_details, counter, ReturnRuleContentFields(rule_details), MissingPackageNotice::Print);
+	return FormatRuleContents(rule_details, counter, GetRuleContentFields(rule_details), MissingPackageNotice::Print);
 }
 
 //
-// ReturnRuleDeletionRecord
+// GetRuleDeletionRecord
 //
 // Copies the fields -clean-rules reports for a rule into a new deletion record, so the record stays
 // correct when the store's rules are reordered or the rule is deleted.
@@ -2420,7 +2419,7 @@ PrintRuleContents(const NormalizedFirewallRule& rule_details, size_t counter)
 //   A record with outcome NotAttempted; each field is nullopt where the rule's field is null.
 //
 RuleDeletionRecord
-ReturnRuleDeletionRecord(const NormalizedFirewallRule& rule)
+GetRuleDeletionRecord(const NormalizedFirewallRule& rule)
 {
 	const auto copy = [](PCWSTR value)
 	{

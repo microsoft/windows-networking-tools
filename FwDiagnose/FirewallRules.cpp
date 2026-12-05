@@ -338,8 +338,8 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy)
 	    {
 		    return std::get<1>(FindPackageFamilyName(package_family_name)) != AppContainerName::None;
 	    }};
-	const auto analysis = AnalyzePackageRules(
-	    policy.normalizedRules, GetAppPackagesLoadResult(), lookups, ReturnAppContainerSidFailures());
+	const auto analysis =
+	    AnalyzePackageRules(policy.normalizedRules, GetAppPackagesLoadResult(), lookups, GetAppContainerSidFailures());
 	if (FAILED(analysis.packagesLoadResult))
 	{
 		RecordOperationFailure(analysis.packagesLoadResult);

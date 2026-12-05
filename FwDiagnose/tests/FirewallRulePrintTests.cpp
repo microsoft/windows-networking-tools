@@ -1420,7 +1420,7 @@ TestDuplicateKeepChoices()
 	{
 		return;
 	}
-	const auto choices = ReturnDuplicateKeepChoices(analysis.duplicateSets[0]);
+	const auto choices = GetDuplicateKeepChoices(analysis.duplicateSets[0]);
 	Check(
 	    choices.size() == 3 && choices[0].label == L"(no Rule Name) RuleId:  {k4}" && choices[0].ruleIndex == 0 &&
 	        choices[1].label == L"alpha" && choices[1].ruleIndex == 1 && choices[2].label == L"zed" &&
@@ -1430,7 +1430,7 @@ TestDuplicateKeepChoices()
 	const auto same_name_rules = MakeDuplicateRules();
 	auto same_name = NormalizeRules(same_name_rules);
 	const auto same_name_analysis = AnalyzeDuplicateRules(same_name);
-	const auto one_choice = ReturnDuplicateKeepChoices(same_name_analysis.duplicateSets.back());
+	const auto one_choice = GetDuplicateKeepChoices(same_name_analysis.duplicateSets.back());
 	Check(
 	    one_choice.size() == 1 && one_choice[0].label == L"zz" && one_choice[0].ruleIndex == 0,
 	    "names differing only in case are one choice");
@@ -3050,8 +3050,8 @@ TestFindingsKeepPackageIdentity()
 	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
 	const auto packages = AnalyzePackageRules(rules, S_OK, InstalledPackageLookups(lookupCount), {});
 	const auto owners = AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Completed});
-	const auto record0 = ReturnRuleDeletionRecord(rules[0]);
-	const auto record1 = ReturnRuleDeletionRecord(rules[1]);
+	const auto record0 = GetRuleDeletionRecord(rules[0]);
+	const auto record1 = GetRuleDeletionRecord(rules[1]);
 	std::ranges::reverse(rules);
 
 	if (!RunningUnderWow64())
@@ -3414,24 +3414,24 @@ TestInboundClassification()
 	for (size_t index = 0; index < std::size(profiles); ++index)
 	{
 		Check(
-		    ReturnInboundProfileCategory(normalized[4 + index]) == profiles[index].second,
+		    GetInboundProfileCategory(normalized[4 + index]) == profiles[index].second,
 		    std::format("profiles 0x{:x} are in the expected group", profiles[index].first).c_str());
 	}
 	const auto first_target = 4 + std::size(profiles);
 	Check(
-	    ReturnInboundRuleTarget(normalized[first_target]) == InboundRuleTarget::Service,
+	    GetInboundRuleTarget(normalized[first_target]) == InboundRuleTarget::Service,
 	    "an NT service takes precedence over the System application");
 	Check(
-	    ReturnInboundRuleTarget(normalized[first_target + 1]) == InboundRuleTarget::System,
+	    GetInboundRuleTarget(normalized[first_target + 1]) == InboundRuleTarget::System,
 	    "the System application is matched without regard to case");
 	Check(
-	    ReturnInboundRuleTarget(normalized[first_target + 2]) == InboundRuleTarget::Application,
+	    GetInboundRuleTarget(normalized[first_target + 2]) == InboundRuleTarget::Application,
 	    "an application path targets an application");
 	Check(
-	    ReturnInboundRuleTarget(normalized[first_target + 3]) == InboundRuleTarget::Application,
+	    GetInboundRuleTarget(normalized[first_target + 3]) == InboundRuleTarget::Application,
 	    "a package family name targets an application");
 	Check(
-	    ReturnInboundRuleTarget(normalized[first_target + 4]) == InboundRuleTarget::NoApplicationOrService,
+	    GetInboundRuleTarget(normalized[first_target + 4]) == InboundRuleTarget::NoApplicationOrService,
 	    "a rule with no application or service targets neither");
 
 	const auto analysis = AnalyzeInboundProfiles(normalized);
@@ -3973,7 +3973,7 @@ TestInboundConsoleText()
 	const auto block = [&](size_t index, size_t counter)
 	{
 		const auto& rule = normalized[index];
-		return FormatRuleContents(rule, counter, ReturnRuleContentFields(rule), MissingPackageNotice::Omit);
+		return FormatRuleContents(rule, counter, GetRuleContentFields(rule), MissingPackageNotice::Omit);
 	};
 	const std::wstring allow = L"           Action: Allow (matching block rules take precedence)\n";
 	Check(
@@ -4266,7 +4266,7 @@ TestRuleTextCannotForgeConsoleLines()
 			fw_rules[index].wszLocalApplication = text_of(3, kind);
 			const NormalizedFirewallRule rule{&fw_rules[index], FW_BINARY_VERSION_33};
 			printed[index] = rule.PrintRule();
-			contents[index] = FormatRuleContents(rule, 1, ReturnRuleContentFields(rule), MissingPackageNotice::Omit);
+			contents[index] = FormatRuleContents(rule, 1, GetRuleContentFields(rule), MissingPackageNotice::Omit);
 		}
 		CheckNoForgedLines("PrintRule", printed[0], printed[1], 4);
 		const auto fields = ParsePrintedRule(printed[0]);
@@ -5433,7 +5433,7 @@ TestRuleTextSurvivesReorder()
 	std::vector<RuleDeletionRecord> records;
 	for (const auto& rule : rules)
 	{
-		records.push_back(ReturnRuleDeletionRecord(rule));
+		records.push_back(GetRuleDeletionRecord(rule));
 	}
 
 	const auto analysis = AnalyzeDuplicateRules(rules);
@@ -5562,7 +5562,7 @@ GetRuleTextKeyOutcome(const std::vector<FW_RULE>& fw_rules, const RuleTextResolv
 		outcome.setNames += DescribeResolution(rule->rule_text.name) + L"|";
 		outcome.consoleNames += rule->GetRuleNameForConsole() + L"|";
 	}
-	for (const auto& choice : ReturnDuplicateKeepChoices(set))
+	for (const auto& choice : GetDuplicateKeepChoices(set))
 	{
 		outcome.choiceLabels.push_back(choice.label);
 	}

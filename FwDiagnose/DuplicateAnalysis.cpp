@@ -212,7 +212,7 @@ PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output)
 }
 
 //
-// ReturnDuplicateKeepChoices
+// GetDuplicateKeepChoices
 //
 // Lists the names a user can choose between when deleting all but one rule of a set.
 //
@@ -225,7 +225,7 @@ PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output)
 //   rule ID of the first of them, so the list never shows an empty entry.
 //
 std::vector<DuplicateKeepChoice>
-ReturnDuplicateKeepChoices(const DuplicateRuleSet& set)
+GetDuplicateKeepChoices(const DuplicateRuleSet& set)
 {
 	std::vector<std::pair<const NormalizedFirewallRule*, size_t>> firstRuleOfEachName;
 	size_t ruleIndex = 0;
@@ -299,7 +299,7 @@ DeleteDuplicateRules(
 		std::vector<RuleDeletionRecord> records;
 		for (auto rule = set.duplicate_rule_begin; rule != set.duplicate_rule_end; ++rule)
 		{
-			records.push_back(ReturnRuleDeletionRecord(*rule));
+			records.push_back(GetRuleDeletionRecord(*rule));
 		}
 		auto& action = cleanup.actions.emplace_back();
 		action.reason = CleanupReason::Duplicate;
@@ -361,7 +361,7 @@ DeleteDuplicateRules(
 
 		// keep the first rule, unless the names differ: then ask the user which name to keep
 		size_t rule_to_keep = 0;
-		const auto choices = ReturnDuplicateKeepChoices(set);
+		const auto choices = GetDuplicateKeepChoices(set);
 		if (choices.size() > 1)
 		{
 			auto& keepChoice = action.keepChoice.emplace();

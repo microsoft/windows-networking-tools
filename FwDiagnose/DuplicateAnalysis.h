@@ -49,7 +49,7 @@ struct DuplicateKeepChoice
 };
 
 std::vector<DuplicateKeepChoice>
-ReturnDuplicateKeepChoices(const DuplicateRuleSet& set);
+GetDuplicateKeepChoices(const DuplicateRuleSet& set);
 
 void
 DeleteDuplicateRules(

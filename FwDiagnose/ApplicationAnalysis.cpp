@@ -197,7 +197,7 @@ DeleteMissingAppRules(
 		}
 
 		// built before the action is added, so a failed copy never leaves an action without its rule
-		auto proposed = ReturnRuleDeletionRecord(rule);
+		auto proposed = GetRuleDeletionRecord(rule);
 		auto& action = cleanup.actions.emplace_back();
 		action.reason = CleanupReason::MissingApplication;
 		action.rules.push_back(std::move(proposed));

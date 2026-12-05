@@ -1256,7 +1256,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	     .domain = L"CONTOSO",
 	     .user = L"alice",
 	     .ruleText = plain.rule_text});
-	auto domRecord = ReturnRuleDeletionRecord(dom);
+	auto domRecord = GetRuleDeletionRecord(dom);
 	domRecord.outcome = DeletionOutcome::Succeeded;
 	StoreCleanup cleanup;
 	cleanup.actions.push_back(
@@ -1268,7 +1268,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	    {.reason = CleanupReason::Duplicate,
 	     .decision = CleanupDecision::Yes,
 	     .approvalSource = ApprovalSource::Prompt,
-	     .rules = {ReturnRuleDeletionRecord(pub), ReturnRuleDeletionRecord(bad)},
+	     .rules = {GetRuleDeletionRecord(pub), GetRuleDeletionRecord(bad)},
 	     .keptRuleIndex = 1});
 	const auto failures = GetRuleTextResolutionFailures(rules);
 
@@ -1961,14 +1961,14 @@ try
 	Check(!IsShieldsCommand(L"-enable-shields-up:invalid", L"-enable-shields-up"), "Invalid suffix accepted.");
 	Check(!IsShieldsCommand(L"-enable-shields-up-extra", L"-enable-shields-up"), "Invalid command prefix accepted.");
 
-	const auto unavailable = ReturnJsonCodedValueObject(std::nullopt, PolicyValueKind::Boolean);
+	const auto unavailable = GetJsonCodedValueObject(std::nullopt, PolicyValueKind::Boolean);
 	Check(unavailable.GetNamedValue(L"code").ValueType() == JsonValueType::Null, "Unavailable code not null.");
 	Check(unavailable.GetNamedString(L"state") == L"unavailable", "Unavailable state incorrect.");
 	Check(
-	    ReturnJsonCodedValueObject(2, PolicyValueKind::Boolean).GetNamedString(L"state") == L"not_configured",
+	    GetJsonCodedValueObject(2, PolicyValueKind::Boolean).GetNamedString(L"state") == L"not_configured",
 	    "Not configured lost.");
 	Check(
-	    ReturnJsonCodedValueObject(999, PolicyValueKind::Action).GetNamedNumber(L"code") == 999,
+	    GetJsonCodedValueObject(999, PolicyValueKind::Action).GetNamedNumber(L"code") == 999,
 	    "Unknown raw code lost.");
 	JsonObject escaped;
 	escaped.SetNamedValue(L"text", String(L"quote\" slash\\ newline\n \u03a9 \u4e2d"));
@@ -1977,8 +1977,7 @@ try
 	    JsonObject::Parse(formatted).GetNamedString(L"text") == L"quote\" slash\\ newline\n \u03a9 \u4e2d",
 	    "Unicode or escaping failed round trip.");
 	Check(
-	    PrettifyJson(ReturnJsonCodedValueObject(1, PolicyValueKind::Boolean)) ==
-	        L"{ \"code\": 1, \"state\": \"true\" }",
+	    PrettifyJson(GetJsonCodedValueObject(1, PolicyValueKind::Boolean)) == L"{ \"code\": 1, \"state\": \"true\" }",
 	    "Coded pair not inline.");
 	JsonObject category;
 	JsonArray ruleDetails;
@@ -3450,7 +3449,7 @@ try
 		        [&]()
 		        {
 			        analyzeCompleted();
-			        auto diagnostic = ReturnJsonDiagnosticObject(L"rules", L"test", E_FAIL, L"Test diagnostic.");
+			        auto diagnostic = GetJsonDiagnosticObject(L"rules", L"test", E_FAIL, L"Test diagnostic.");
 			        diagnostic.SetNamedValue(L"severity", String(severity));
 			        FindJsonStoreObject(L"analyze_rules", FW_STORE_TYPE_LOCAL)
 			            .GetNamedArray(L"diagnostics")
@@ -3605,7 +3604,7 @@ try
 	Check(
 	    interruptedGpo.GetNamedString(L"status") == L"failed" &&
 	        interruptedGpo.GetNamedArray(L"diagnostics").Size() == 2 &&
-	        ReturnJsonResultObject(L"analyze_rules").GetNamedObject(L"data").GetNamedArray(L"stores").Size() == 2,
+	        GetJsonResultObject(L"analyze_rules").GetNamedObject(L"data").GetNamedArray(L"stores").Size() == 2,
 	    "A second interruption must add a diagnostic to the same failed record.");
 	WriteFirewallRuleStatusJson(absentRsop, 0, {}, L"analyze_rules", RuleStatusAnalysis::Performed);
 	WriteStoreInterruptedJson(absentRsop, L"analyze_rules", L"analyze_rules", E_FAIL, nullptr);

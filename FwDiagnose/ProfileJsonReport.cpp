@@ -49,7 +49,7 @@ Timestamp()
 
 // Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
 JsonObject
-ReturnJsonErrorObject(HRESULT error)
+GetJsonErrorObject(HRESULT error)
 {
 	JsonObject details;
 	details.SetNamedValue(L"domain", String(L"hresult"));
@@ -84,7 +84,7 @@ SetJsonPackageIdentity(const JsonObject& entry, const std::optional<RulePackageI
 	    String(identity->packageIdSource == PackageIdSource::Rule ? L"rule" : L"derived_from_family_name"));
 	if (FAILED(identity->packageIdError))
 	{
-		entry.SetNamedValue(L"packageIdError", ReturnJsonErrorObject(identity->packageIdError));
+		entry.SetNamedValue(L"packageIdError", GetJsonErrorObject(identity->packageIdError));
 	}
 	entry.SetNamedValue(
 	    L"packageFamilyName",
@@ -93,7 +93,7 @@ SetJsonPackageIdentity(const JsonObject& entry, const std::optional<RulePackageI
 
 // Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
 JsonObject
-ReturnJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std::wstring_view message)
+GetJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std::wstring_view message)
 {
 	JsonObject diagnostic;
 	diagnostic.SetNamedValue(L"severity", String(L"error"));
@@ -105,13 +105,13 @@ ReturnJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std
 	subject.SetNamedValue(L"property", String(property));
 	diagnostic.SetNamedValue(L"subject", subject);
 
-	diagnostic.SetNamedValue(L"error", ReturnJsonErrorObject(error));
+	diagnostic.SetNamedValue(L"error", GetJsonErrorObject(error));
 
 	return diagnostic;
 }
 
 //
-// ReturnJsonRuleTextDiagnosticObject
+// GetJsonRuleTextDiagnosticObject
 //
 // Builds the diagnostic for a rule name or description whose string resource could not be resolved.
 //
@@ -124,7 +124,7 @@ ReturnJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std
 //   (an invalid reference has none).
 //
 JsonObject
-ReturnJsonRuleTextDiagnosticObject(RuleTextField field, const RuleTextResolution& resolution)
+GetJsonRuleTextDiagnosticObject(RuleTextField field, const RuleTextResolution& resolution)
 {
 	const PCWSTR property = field == RuleTextField::Name ? L"name" : L"description";
 	PCWSTR operation{L"parse_string_resource_reference"};
@@ -155,7 +155,7 @@ ReturnJsonRuleTextDiagnosticObject(RuleTextField field, const RuleTextResolution
 		break;
 	}
 
-	auto diagnostic = ReturnJsonDiagnosticObject(property, operation, resolution.error, message);
+	auto diagnostic = GetJsonDiagnosticObject(property, operation, resolution.error, message);
 	diagnostic.SetNamedValue(L"severity", String(L"warning"));
 	diagnostic.SetNamedValue(L"code", String(GetRuleTextFailureCode(resolution.failure)));
 	if (SUCCEEDED(resolution.error))
@@ -200,7 +200,7 @@ SetJsonRuleText(const JsonObject& entry, const RuleText& ruleText)
 		{
 			JsonObject result;
 			result.SetNamedValue(L"status", String(L"failed"));
-			result.SetNamedValue(L"diagnostic", ReturnJsonRuleTextDiagnosticObject(field, resolution));
+			result.SetNamedValue(L"diagnostic", GetJsonRuleTextDiagnosticObject(field, resolution));
 			entry.SetNamedValue(resolutionKey, result);
 		}
 	};
@@ -261,7 +261,7 @@ State(int32_t code, PolicyValueKind kind)
 }
 
 JsonObject
-ReturnJsonCodedValueObject(const std::optional<int32_t>& code, PolicyValueKind kind)
+GetJsonCodedValueObject(const std::optional<int32_t>& code, PolicyValueKind kind)
 {
 	JsonObject value;
 	value.SetNamedValue(L"code", code.has_value() ? JsonValue::CreateNumberValue(*code) : JsonValue::CreateNullValue());
@@ -292,7 +292,7 @@ IsShieldsCommand(PCWSTR argument, PCWSTR command)
 
 // Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
 JsonObject
-ReturnJsonResultObject(PCWSTR command)
+GetJsonResultObject(PCWSTR command)
 {
 	for (const auto& result : g_jsonResults)
 	{
@@ -375,7 +375,7 @@ StoreJsonName(FW_STORE_TYPE storeType)
 JsonObject
 FindJsonStoreObject(PCWSTR command, FW_STORE_TYPE storeType)
 {
-	const auto stores = ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores");
+	const auto stores = GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores");
 	const std::wstring_view storeName = StoreJsonName(storeType);
 	for (auto index = stores.Size(); index > 0; --index)
 	{
@@ -390,7 +390,7 @@ FindJsonStoreObject(PCWSTR command, FW_STORE_TYPE storeType)
 
 // the most recent record for the store, which WriteFirewallRuleStatusJson writes before any other store analysis
 JsonObject
-ReturnJsonStoreObject(PCWSTR command, FW_STORE_TYPE storeType)
+GetJsonStoreObject(PCWSTR command, FW_STORE_TYPE storeType)
 {
 	auto store = FindJsonStoreObject(command, storeType);
 	THROW_HR_IF_MSG(E_UNEXPECTED, !store, "The store record must be written before its analyses.");
@@ -418,7 +418,7 @@ SetJsonStoreLoadFailure(const JsonObject& store, const FirewallPolicyObjects& po
 	        policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? L"not_present"
 	        : policy.load_result == E_PENDING                              ? L"not_collected"
 	                                                                       : L"failed"));
-	auto diagnostic = ReturnJsonDiagnosticObject(
+	auto diagnostic = GetJsonDiagnosticObject(
 	    L"rules",
 	    L"load_firewall_rules",
 	    policy.load_result,
@@ -517,7 +517,7 @@ IsJsonResultComplete(const JsonObject& result)
 }
 
 JsonObject
-ReturnJsonCleanupCountsObject(const CleanupCounts& counts)
+GetJsonCleanupCountsObject(const CleanupCounts& counts)
 {
 	const auto count = [](size_t value)
 	{
@@ -535,14 +535,14 @@ ReturnJsonCleanupCountsObject(const CleanupCounts& counts)
 
 // Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
 JsonObject
-ReturnJsonCleanupSummaryObject(PCWSTR command)
+GetJsonCleanupSummaryObject(PCWSTR command)
 {
-	auto data = ReturnJsonResultObject(command).GetNamedObject(L"data");
+	auto data = GetJsonResultObject(command).GetNamedObject(L"data");
 	if (!data.HasKey(L"cleanupSummary"))
 	{
 		JsonObject summary;
 		summary.SetNamedValue(L"cleanedStoreCount", JsonValue::CreateNumberValue(0));
-		summary.SetNamedValue(L"counts", ReturnJsonCleanupCountsObject({}));
+		summary.SetNamedValue(L"counts", GetJsonCleanupCountsObject({}));
 		summary.SetNamedValue(L"skippedStores", JsonArray{});
 		data.SetNamedValue(L"cleanupSummary", summary);
 	}
@@ -1341,26 +1341,24 @@ WriteFirewallProfileJson(const FirewallProfileData& profile, PCWSTR command)
 	output.SetNamedValue(L"displayName", name.has_value() ? String(*name) : JsonValue::CreateNullValue());
 	output.SetNamedValue(L"policyStore", String(L"ActiveStore"));
 
-	output.SetNamedValue(L"enabled", ReturnJsonCodedValueObject(profile.enabled, PolicyValueKind::Boolean));
+	output.SetNamedValue(L"enabled", GetJsonCodedValueObject(profile.enabled, PolicyValueKind::Boolean));
 	output.SetNamedValue(
 	    L"defaultInboundAction",
-	    ReturnJsonCodedValueObject(profile.defaultInboundAction, PolicyValueKind::Action));
+	    GetJsonCodedValueObject(profile.defaultInboundAction, PolicyValueKind::Action));
 	output.SetNamedValue(
 	    L"defaultOutboundAction",
-	    ReturnJsonCodedValueObject(profile.defaultOutboundAction, PolicyValueKind::Action));
+	    GetJsonCodedValueObject(profile.defaultOutboundAction, PolicyValueKind::Action));
 	output.SetNamedValue(
 	    L"allowInboundRules",
-	    ReturnJsonCodedValueObject(profile.allowInboundRules, PolicyValueKind::Boolean));
+	    GetJsonCodedValueObject(profile.allowInboundRules, PolicyValueKind::Boolean));
 	output.SetNamedValue(
 	    L"allowLocalFirewallRules",
-	    ReturnJsonCodedValueObject(profile.allowLocalFirewallRules, PolicyValueKind::Boolean));
-	output.SetNamedValue(L"allowUserApps", ReturnJsonCodedValueObject(profile.allowUserApps, PolicyValueKind::Boolean));
-	output.SetNamedValue(
-	    L"allowUserPorts",
-	    ReturnJsonCodedValueObject(profile.allowUserPorts, PolicyValueKind::Boolean));
+	    GetJsonCodedValueObject(profile.allowLocalFirewallRules, PolicyValueKind::Boolean));
+	output.SetNamedValue(L"allowUserApps", GetJsonCodedValueObject(profile.allowUserApps, PolicyValueKind::Boolean));
+	output.SetNamedValue(L"allowUserPorts", GetJsonCodedValueObject(profile.allowUserPorts, PolicyValueKind::Boolean));
 	output.SetNamedValue(
 	    L"allowUnicastResponseToMulticast",
-	    ReturnJsonCodedValueObject(profile.allowUnicastResponseToMulticast, PolicyValueKind::Boolean));
+	    GetJsonCodedValueObject(profile.allowUnicastResponseToMulticast, PolicyValueKind::Boolean));
 
 	const auto& aliases = profile.disabledInterfaceAliases;
 	JsonArray aliasArray;
@@ -1386,7 +1384,7 @@ WriteFirewallProfileJson(const FirewallProfileData& profile, PCWSTR command)
 	JsonArray diagnostics;
 	for (const auto& recorded : profile.diagnostics)
 	{
-		auto diagnostic = ReturnJsonDiagnosticObject(
+		auto diagnostic = GetJsonDiagnosticObject(
 		    recorded.property.c_str(),
 		    recorded.operation.c_str(),
 		    recorded.error,
@@ -1416,7 +1414,7 @@ WriteFirewallProfileJson(const FirewallProfileData& profile, PCWSTR command)
 	output.SetNamedValue(L"status", String(diagnostics.Size() == 0 ? L"completed" : L"partial"));
 
 	// Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
-	JsonObject result = ReturnJsonResultObject(command);
+	JsonObject result = GetJsonResultObject(command);
 	result.GetNamedObject(L"data").GetNamedArray(L"firewallProfiles").Append(output);
 }
 
@@ -1428,17 +1426,14 @@ RecordProfileJsonFailure(PCWSTR command, HRESULT error, PCSTR message)
 		return;
 	}
 
-	auto diagnostic = ReturnJsonDiagnosticObject(
-	    L"firewallProfiles",
-	    L"collect_firewall_profiles",
-	    error,
-	    winrt::to_hstring(message));
+	auto diagnostic =
+	    GetJsonDiagnosticObject(L"firewallProfiles", L"collect_firewall_profiles", error, winrt::to_hstring(message));
 	diagnostic.SetNamedValue(L"code", String(L"firewall_profile_collection_failed"));
 
 	if (command)
 	{
 		// Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
-		JsonObject result = ReturnJsonResultObject(command);
+		JsonObject result = GetJsonResultObject(command);
 		result.SetNamedValue(L"status", String(L"failed"));
 		result.GetNamedArray(L"diagnostics").Append(diagnostic);
 	}
@@ -1556,7 +1551,7 @@ WriteFirewallRuleStatusJson(
 			store.SetNamedValue(L"ruleDetails", analysis);
 		}
 	}
-	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+	GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
 void
@@ -1594,13 +1589,13 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 			case ApplicationFindingReason::FileLookupFailed:
 			{
 				entry.SetNamedValue(L"reason", String(L"file_lookup_failed"));
-				entry.SetNamedValue(L"error", ReturnJsonErrorObject(finding.error));
+				entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
 				break;
 			}
 			case ApplicationFindingReason::EnvironmentExpansionFailed:
 			{
 				entry.SetNamedValue(L"reason", String(L"environment_expansion_failed"));
-				entry.SetNamedValue(L"error", ReturnJsonErrorObject(finding.error));
+				entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
 				break;
 			}
 			case ApplicationFindingReason::ServiceProfileEnvironmentVariable:
@@ -1642,7 +1637,7 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 		section.SetNamedValue(L"missingApplicationRules", ruleEntries(analysis.missingApplicationRules));
 	}
 
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"applicationAnalysis", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"applicationAnalysis", section);
 }
 
 void
@@ -1657,7 +1652,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 	if (FAILED(analysis.packagesLoadResult))
 	{
 		section.SetNamedValue(L"status", String(L"failed"));
-		auto diagnostic = ReturnJsonDiagnosticObject(
+		auto diagnostic = GetJsonDiagnosticObject(
 		    L"installedPackages",
 		    L"load_app_packages",
 		    analysis.packagesLoadResult,
@@ -1666,7 +1661,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		JsonArray diagnostics;
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
-		ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
+		GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
 		return;
 	}
 
@@ -1725,7 +1720,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		for (const auto& failure : analysis.sidFailures)
 		{
 			const bool familyName = failure.kind == PackageNameKind::FamilyName;
-			auto diagnostic = ReturnJsonDiagnosticObject(
+			auto diagnostic = GetJsonDiagnosticObject(
 			    L"installedPackages",
 			    L"derive_app_container_sid",
 			    failure.error,
@@ -1746,7 +1741,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		section.SetNamedValue(L"diagnostics", diagnostics);
 	}
 
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
 }
 
 //
@@ -1809,7 +1804,7 @@ WriteAppPackageInventoryJson(
 	for (const auto& entry : inventory.diagnostics)
 	{
 		auto diagnostic =
-		    ReturnJsonDiagnosticObject(L"installedPackages", entry.operation.c_str(), entry.error, entry.message);
+		    GetJsonDiagnosticObject(L"installedPackages", entry.operation.c_str(), entry.error, entry.message);
 		diagnostic.SetNamedValue(L"code", String(entry.code));
 		diagnostic.SetNamedValue(
 		    L"severity",
@@ -1823,7 +1818,7 @@ WriteAppPackageInventoryJson(
 	}
 	inventoryObject.SetNamedValue(L"diagnostics", diagnostics);
 
-	auto result = ReturnJsonResultObject(command);
+	auto result = GetJsonResultObject(command);
 	result.GetNamedObject(L"data").SetNamedValue(inventoryKey, inventoryObject);
 	if (std::wstring_view(command) == L"list_app_packages" &&
 	    inventory.status == AppPackageInventoryStatus::Failed)
@@ -1898,7 +1893,7 @@ WriteAppPackageReferenceStoreJson(
 		store.SetNamedValue(L"packageReferenceAnalysis", referenceAnalysis);
 	}
 
-	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+	GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
 void
@@ -1945,7 +1940,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 	{
 		section.SetNamedValue(L"localProfileCheck", String(L"failed"));
 		section.SetNamedValue(L"missingLocalProfileRulesRecreated", JsonValue::CreateBooleanValue(true));
-		auto diagnostic = ReturnJsonDiagnosticObject(
+		auto diagnostic = GetJsonDiagnosticObject(
 		    L"localProfiles",
 		    L"read_profile_list",
 		    analysis.localProfilesReadResult,
@@ -1973,7 +1968,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 			    String(
 			        finding.reason == UserOwnerResolveFailure::InvalidSidString ? L"invalid_sid_string"
 			                                                                    : L"account_lookup_failed"));
-			entry.SetNamedValue(L"error", ReturnJsonErrorObject(finding.error));
+			entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
 			SetJsonPackageIdentity(entry, finding.packageIdentity);
 			SetJsonRuleText(entry, finding.ruleText);
 			unresolved.Append(entry);
@@ -1996,7 +1991,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 		section.SetNamedValue(L"missingLocalProfileRules", missing);
 	}
 
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"userOwnerAnalysis", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"userOwnerAnalysis", section);
 }
 
 //
@@ -2028,7 +2023,7 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 	section.SetNamedValue(L"filterScope", String(L"all_wfp_filters"));
 	if (FAILED(rankings.filtersLoadResult))
 	{
-		auto diagnostic = ReturnJsonDiagnosticObject(
+		auto diagnostic = GetJsonDiagnosticObject(
 		    L"wfpFilters",
 		    L"enumerate_wfp_filters",
 		    rankings.filtersLoadResult,
@@ -2037,7 +2032,7 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 		JsonArray diagnostics;
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
-		ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
+		GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
 		return;
 	}
 
@@ -2072,7 +2067,7 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 	section.SetNamedValue(L"limit", JsonValue::CreateNumberValue(static_cast<double>(rankings.limit)));
 	section.SetNamedValue(L"byFilterCount", ranking(rankings.byFilterCount));
 	section.SetNamedValue(L"byFilterConditionCount", ranking(rankings.byFilterConditionCount));
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
 }
 
 //
@@ -2145,7 +2140,7 @@ WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateA
 		}
 		section.SetNamedValue(L"duplicateSets", sets);
 	}
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"duplicateAnalysis", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"duplicateAnalysis", section);
 }
 
 //
@@ -2173,7 +2168,7 @@ WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, PCWSTR com
 	store.SetNamedValue(L"displayName", String(winrt::to_hstring(policy.store_type_string)));
 	store.SetNamedValue(L"diagnostics", JsonArray{});
 	SetJsonStoreLoadFailure(store, policy, L"inbound rule analysis");
-	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+	GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
 //
@@ -2345,7 +2340,7 @@ WriteInboundProfileAnalysisJson(
 	    L"status",
 	    String(policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? L"not_present" : L"completed"));
 	store.SetNamedValue(L"diagnostics", JsonArray{});
-	ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+	GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
 //
@@ -2381,10 +2376,10 @@ WriteRuleTextResolutionFailuresJson(
 		entry.SetNamedValue(
 		    L"raw",
 		    failure.resolution.raw.has_value() ? String(failure.resolution.raw.value()) : JsonValue::CreateNullValue());
-		entry.SetNamedValue(L"diagnostic", ReturnJsonRuleTextDiagnosticObject(failure.field, failure.resolution));
+		entry.SetNamedValue(L"diagnostic", GetJsonRuleTextDiagnosticObject(failure.field, failure.resolution));
 		entries.Append(entry);
 	}
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"ruleTextResolutionFailures", entries);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"ruleTextResolutionFailures", entries);
 }
 
 //
@@ -2421,7 +2416,7 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 	};
 	const auto errorValue = [](const RuleDeletionRecord& record)
 	{
-		return record.outcome == DeletionOutcome::Failed ? IJsonValue(ReturnJsonErrorObject(record.error))
+		return record.outcome == DeletionOutcome::Failed ? IJsonValue(GetJsonErrorObject(record.error))
 		                                                 : IJsonValue(JsonValue::CreateNullValue());
 	};
 
@@ -2540,11 +2535,11 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 	const auto counts = CountCleanup(cleanup);
 	JsonObject section;
 	section.SetNamedValue(L"status", String(FAILED(interruption) ? L"partial" : L"completed"));
-	section.SetNamedValue(L"counts", ReturnJsonCleanupCountsObject(counts));
+	section.SetNamedValue(L"counts", GetJsonCleanupCountsObject(counts));
 	section.SetNamedValue(L"actions", actions);
 	if (FAILED(interruption))
 	{
-		auto diagnostic = ReturnJsonDiagnosticObject(
+		auto diagnostic = GetJsonDiagnosticObject(
 		    L"cleanup",
 		    L"clean_rules",
 		    interruption,
@@ -2554,9 +2549,9 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
 	}
-	ReturnJsonStoreObject(command, policy.store_type).SetNamedValue(L"cleanup", section);
+	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"cleanup", section);
 
-	auto summary = ReturnJsonCleanupSummaryObject(command);
+	auto summary = GetJsonCleanupSummaryObject(command);
 	summary.SetNamedValue(
 	    L"cleanedStoreCount",
 	    count(static_cast<size_t>(summary.GetNamedNumber(L"cleanedStoreCount")) + 1));
@@ -2593,8 +2588,8 @@ WriteCleanupSkippedStoreJson(const FirewallPolicyObjects& policy, PCWSTR command
 		return;
 	}
 
-	auto summary = ReturnJsonCleanupSummaryObject(command);
-	const auto store = ReturnJsonStoreObject(command, policy.store_type);
+	auto summary = GetJsonCleanupSummaryObject(command);
+	const auto store = GetJsonStoreObject(command, policy.store_type);
 	if (store.GetNamedString(L"status") != L"skipped")
 	{
 		return;
@@ -2635,7 +2630,7 @@ WriteStoreInterruptedJson(const FirewallPolicyObjects& policy, PCWSTR command, P
 		message += L" ";
 		message += winrt::to_hstring(detail);
 	}
-	auto diagnostic = ReturnJsonDiagnosticObject(L"store", step, error, message);
+	auto diagnostic = GetJsonDiagnosticObject(L"store", step, error, message);
 	diagnostic.SetNamedValue(L"code", String(L"store_analysis_interrupted"));
 	diagnostic.GetNamedObject(L"subject").SetNamedValue(L"store", String(StoreJsonName(policy.store_type)));
 
@@ -2647,7 +2642,7 @@ WriteStoreInterruptedJson(const FirewallPolicyObjects& policy, PCWSTR command, P
 		store.SetNamedValue(L"displayName", String(winrt::to_hstring(policy.store_type_string)));
 		store.SetNamedValue(L"status", String(L"failed"));
 		store.SetNamedValue(L"diagnostics", JsonArray{});
-		ReturnJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
+		GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 	}
 	else if (store.GetNamedString(L"status") == L"completed")
 	{

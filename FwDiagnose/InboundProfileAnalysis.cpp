@@ -59,7 +59,7 @@ IsOrderedByNameThenId(const NormalizedFirewallRule& lhs, const NormalizedFirewal
 }
 
 //
-// ReturnComparisonPolicy
+// GetComparisonPolicy
 //
 // Parameters:
 //   category [in] - the group of the rule compared with the Public rules: PrivateOnly or IncludesDomain
@@ -69,7 +69,7 @@ IsOrderedByNameThenId(const NormalizedFirewallRule& lhs, const NormalizedFirewal
 //   the Local Subnet address keyword.
 //
 ComparisonPolicy
-ReturnComparisonPolicy(InboundProfileClassification category) noexcept
+GetComparisonPolicy(InboundProfileClassification category) noexcept
 {
 	constexpr auto domain_policy =
 	    comparison_policy_skip_comparing_if_enabled | comparison_policy_skip_comparing_profiles;
@@ -288,7 +288,7 @@ IsInboundAllowRule(const NormalizedFirewallRule& rule) noexcept
 }
 
 //
-// ReturnInboundProfileCategory
+// GetInboundProfileCategory
 //
 // Parameters:
 //   rule [in] - an inbound rule
@@ -298,7 +298,7 @@ IsInboundAllowRule(const NormalizedFirewallRule& rule) noexcept
 //   and otherwise IncludesDomain.
 //
 InboundProfileClassification
-ReturnInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept
+GetInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept
 {
 	if (rule.fw_rule->dwProfiles & FW_PROFILE_TYPE_PUBLIC)
 	{
@@ -312,7 +312,7 @@ ReturnInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept
 }
 
 //
-// ReturnInboundRuleTarget
+// GetInboundRuleTarget
 //
 // Parameters:
 //   rule [in] - an inbound rule
@@ -322,7 +322,7 @@ ReturnInboundProfileCategory(const NormalizedFirewallRule& rule) noexcept
 //   otherwise Application when it names an application or app package; otherwise NoApplicationOrService.
 //
 InboundRuleTarget
-ReturnInboundRuleTarget(const NormalizedFirewallRule& rule)
+GetInboundRuleTarget(const NormalizedFirewallRule& rule)
 {
 	if (rule.RuleTargetsNtService())
 	{
@@ -376,7 +376,7 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 
 	const auto addEntry = [&](InboundProfileClassification group, InboundRuleEntry entry)
 	{
-		entry.contents = ReturnRuleContentFields(*entry.rule);
+		entry.contents = GetRuleContentFields(*entry.rule);
 		analysis.groups[static_cast<size_t>(group)].rules.push_back(std::move(entry));
 	};
 
@@ -392,8 +392,8 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 			continue;
 		}
 
-		const auto category = ReturnInboundProfileCategory(rule);
-		const auto target = ReturnInboundRuleTarget(rule);
+		const auto category = GetInboundProfileCategory(rule);
+		const auto target = GetInboundRuleTarget(rule);
 		if (category == InboundProfileClassification::IncludesPublic)
 		{
 			publicRulesByTarget[static_cast<size_t>(target)].push_back(&rule);
@@ -407,7 +407,7 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 
 	for (const auto& candidate : candidates)
 	{
-		const auto policy = ReturnComparisonPolicy(candidate.category);
+		const auto policy = GetComparisonPolicy(candidate.category);
 		InboundRuleEntry entry{.rule = candidate.rule, .target = candidate.target};
 		for (const auto* publicRule : publicRulesByTarget[static_cast<size_t>(candidate.target)])
 		{

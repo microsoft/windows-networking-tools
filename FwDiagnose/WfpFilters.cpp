@@ -45,7 +45,7 @@ ReadWfpFilters() noexcept
 }
 
 void
-WriteWfpFilters() noexcept
+WriteWfpFilters()
 {
 	std::printf(
 	    "\n"

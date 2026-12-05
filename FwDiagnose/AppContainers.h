@@ -166,4 +166,4 @@ FindPackageFamilyName(const NormalizedString& package_family_name) noexcept;
 
 // the installed packages whose app-container SIDs could not be derived, from LoadAllAppPackages
 std::vector<AppContainerSidFailure>
-ReturnAppContainerSidFailures();
+GetAppContainerSidFailures();
