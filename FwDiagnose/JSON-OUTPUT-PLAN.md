@@ -1,0 +1,500 @@
+# FwDiagnose JSON Output Plan
+
+## Current status and next steps
+
+Last updated 2026-12-04, on branch `khorton/FirewallRuleAnalysis`. Review 11 (resolved rule names) is at commit `95acc5b`, and JSON output for `-list-app-packages` and `-analyze-app-package-rules` at commit `085ff8e`, after the full review and the targeted review of its fixes passed; both are pushed.
+
+### Where we left off
+
+- Reviews 1-7 ([JSON-REVIEWS.md](JSON-REVIEWS.md)) are implemented, tested, documented, and pushed. Every per-store analysis that `-analyze-rules` prints is now in the JSON report: `firewallProfiles`, and per store `ruleDetails`, `applicationAnalysis`, `packageAnalysis`, `userOwnerAnalysis`, `filterRankings`, and `duplicateAnalysis`.
+- Each analysis lives in its own module (`ApplicationAnalysis`, `PackageAnalysis`, `UserOwnerAnalysis`, `FilterRanking`, `DuplicateAnalysis`) and returns one result that both the console text and the JSON are written from.
+- All three `-clean-rules` deletions take the input stream and delete function as parameters and are tested with scripted answers and a fake delete function: `DeleteMissingAppRules` (`ApplicationAnalysis.cpp`), `DeleteUnresolvedUserAccountRules` (`UserOwnerAnalysis.cpp`), and `DeleteDuplicateRules` (`DuplicateAnalysis.cpp`). The shared `DeleteFirewallRuleFunction` type is in `RuleDeletion.h`.
+- `-analyze-rules` and `-clean-rules` are fully exported (Review 9). Their results and the run can now be `completed`; only a Shields Up change keeps the `json_export_incomplete` warning and the console NOTE.
+- Tests: `NormalizedStringTests`, `FirewallRulePrintTests`, `ProfileJsonReportTests`, and `WfpEventPrintTests` all pass.
+- The Resume baseline was run at `450c7e2`: the Debug/x64 solution build, all three test executables, and four read-only `-analyze-rules` / `-analyze-inbound-rules` console+JSON baselines passed. Artifacts are in the ignored `x64\Debug\baseline-450c7e2` folder.
+- **Fixed after resuming:** under `-clean-rules`, duplicate deletion could delete rules the user chose to keep. The missing-application and unresolved-SID phases never set `is_rule_deleted`, and duplicate analysis did not check it; copies of a duplicate share every setting, so the duplicate phase could keep a copy an earlier phase had deleted and delete the copies the user kept. Now all three phases mark the rules they delete, and `AnalyzeDuplicateRules` leaves deleted rules out of the sets (a set with one rule left is not a duplicate). `TestDuplicateAnalysisSkipsDeletedRules` and `TestDeleteDuplicateRulesSkipsDeletedRules` cover the duplicate part; `-analyze-rules` output is unchanged.
+- Review 8 (`19e22a3`): `-clean-rules` reports one action per rule or set of duplicates it proposed, with the decision, approval, and outcome, per-store and total counts, and the read-only stores it skipped. The SID-owner analysis now leaves out rules deleted earlier in the run; filter rankings stay a before-cleanup snapshot.
+- Review 9 (`d1201f7`): computed result and run status, interrupted stores, package identity on every rule entry, path-expansion failures, installed-package SID failures, and `missingLocalProfileRulesRecreated` ([JSON-REVIEWS.md](JSON-REVIEWS.md)).
+- Review 10 (`c1d4855`): `-analyze-inbound-rules` is fully exported. The analysis moved to the `InboundProfileAnalysis` module, records every matching Public rule, sorts its lists, and leaves out rules deleted earlier in the run. Six console tests in `FirewallRulePrintTests` and three JSON tests in `ProfileJsonReportTests` cover it.
+- Review 10 security fix (`c1d4855`): every command escapes control characters in firewall-rule, WFP, app-package, and other externally supplied text it prints to the console, through `GetEscapedConsoleText` (see [Console and JSON agreement](#console-and-json-agreement)). Normal text prints unchanged. Tests: `TestEscapedConsoleText`, `TestRuleTextCannotForgeConsoleLines`, `TestInboundRuleTextCannotForgeConsoleLines`, and `TestInboundRuleTextIsEscapedOnlyOnTheConsole`.
+- Review 11 (`95acc5b`): rule names and descriptions that are indirect strings are resolved, and every JSON rule entry carries `resolvedName` and `resolvedDescription`, plus `nameResolution` or `descriptionResolution` when resolution fails. Each analyzed store lists its failures in `ruleTextResolutionFailures` ([JSON-REVIEWS.md](JSON-REVIEWS.md)).
+- Package reports (`085ff8e`): `AppPackageReferenceAnalysis.{h,cpp}` holds the plain-data package inventory types and the stateless rule classifier; `AppContainers.cpp` publishes a plain-data inventory snapshot; both package commands write JSON. The full Debug/x64 build, all three test executables, and the read-only CLI checks passed. Two verbose `-analyze-rules` JSON `ruleId`s in the Application-Isolation `missingPackageFamilyNameRules` list differed from the stored `450c7e2` baseline; running base and current back to back on 2026-12-01 gave identical output (only `run.id` and timestamps differ), so the difference was a change on the machine, not in the code. Known coverage gap: replacing the published snapshot on a second load is not unit-tested, because `LoadAllAppPackages` calls PackageManager directly and the CLI loads packages once per process; it is checked by source review. No production test seam is added for it.
+- Callout removal and restore signaling are explicitly out of scope for JSON output. Do not change their command behavior, parsing, console output, or restoration paths as part of this plan.
+- Cleanup (2026-12-04, items 4, 5, and 9 below; committed as `e0917a9`): the `Return...` functions are renamed to `Get...`, `WriteWfpFilters` is no longer `noexcept`, WFP net-event text escaping has its own test executable, and the lambda-capture convention is in `.github/copilot-instructions.md`. The read-only baselines at `87f2a28` (`x64\Debug\baseline-87f2a28`) matched after the change except for firewall and WFP state that changed on the machine between runs.
+
+### What to do next, in order
+
+1. **Review 10 commit** (done): committed and pushed as `c1d4855` on 2026-11-29 after review round 3 passed.
+2. **Resolved rule names in the JSON** (requested 2026-11-29; bug-hunter BH-1 in the Review 10 round): done, committed and pushed as `95acc5b` on 2026-11-30 (Review 11 in [JSON-REVIEWS.md](JSON-REVIEWS.md)). Indirect names and descriptions such as `@FirewallAPI.dll,-28502` are resolved by `GetResolvedRuleText` (`NormalizedFirewallRule.cpp`), which returns the raw text, the resolved text in its original case, and a status with a stable failure code. Every JSON rule entry keeps the raw `name` and adds `resolvedName`, `description`, `resolvedDescription`, and, on failure, `nameResolution` or `descriptionResolution`. Every analyzed store has an always-written `ruleTextResolutionFailures` list, and the console prints the same failures with and without `-verbose`. The regression tests and the review round are done.
+3. **Remaining command reports**, consolidating related work when it reduces repeated collection, testing, and review without merging command semantics:
+   - First batch `-list-app-packages` and `-analyze-app-package-rules`: product implementation is authored as described in the schemas below. They share `LoadAllAppPackages()` and inventory, but retain separate result contracts and console behavior. The plain-data, stateless `AppPackageReferenceAnalysis.{h,cpp}` classifier remains separate from missing-installed-package `PackageAnalysis`. The loader collects locally and replaces the published snapshot on every call, including empty and failed loads. Synthetic result tests do not invoke PackageManager.
+   - JSON accepts either package command alone, optionally with `-verbose`; preflight rejects a package command combined with another report command before output creation/truncation or collection. Existing no-JSON early-exit behavior remains unchanged. `run.requestedCommands` uses `list_app_packages` and `analyze_app_package_rules`.
+   - Both outputs use deterministic package/reference ordering. The package-command console-order change is intentional and limited to these commands; callout behavior and other commands are unchanged.
+   - The main project file, `FwDiagnose.cpp::PrintUsage()`, command-line documentation, Tester-owned regression tests, and test-project metadata are updated. Done: reviewed, committed and pushed as `085ff8e` on 2026-12-02. The dedicated-VM phase remains deferred and requires separate authorization.
+   - Then `-analyze-wfp`, followed by Shields Up outcomes.
+4. **Rename `Return` functions to `Get`** (requested 2026-11-29): done. All 15 `Return...` functions in FwDiagnose and its tests are now `Get...` (for example `GetJsonResultObject` and `GetJsonRuleTextDiagnosticObject` in `ProfileJsonReport.cpp`), with no behavior change; the build, all test executables, and the read-only baselines are unchanged.
+5. **Exception-safety and test follow-ups** (Review 10, round 3, all Low or suggestions): done.
+   - `WriteWfpFilters` (`WfpFilters.cpp` and `WfpCounters.h`) is no longer `noexcept`. With `-verbose` it calls `PrintSublayerFilterDetails` and `PrintProviderFilterDetails`, which allocate; an exception now reaches the `wmain` handlers instead of terminating the process.
+   - The new `WfpEventPrintTests` executable builds synthetic WFP net events with CR, LF, tab, ESC, DEL, C1 controls, and U+2028/U+2029 in the AppId, EnterpriseId, EffectiveName, and IKE principal-name and group-SID text, and checks every printed line. The WFP object printers that read live engine state are a recorded coverage gap ([TESTING-PLAN.md](TESTING-PLAN.md)).
+   - Checked from the source: the `-analyze-inbound-rules` console total is computed per store from that store's result and printed under that store's banner; there is no cross-store total, so nothing changed.
+6. **Restrict string-resource loading to local paths** (Review 11 round, finding SR-1, Low; the behavior predates Review 11). FwDiagnose usually runs elevated, and `LoadStringResourceModule` (`NormalizedFirewallRule.cpp`) passes the expanded path from a rule's name or description to `LoadLibraryExW` without checking it. A UNC path would make the process connect and authenticate to a remote host (an NTLM relay risk). Writing such a rule normally needs administrator rights. As a separate hardening change, reject UNC and other remote paths before loading, report them with a stable failure code, and test with the injected loader. Consider adding `LOAD_LIBRARY_AS_IMAGE_RESOURCE` only after checking that language and MUI resolution are unchanged.
+7. **Normalize package names once in the inventory snapshot** (requested 2026-12-02; performance and simplicity, no behavior change). `AppPackageRecord` stores plain `std::wstring` names, so `FindPackageFamilyName` (`AppContainers.cpp`) compares each rule's normalized PFN to every package's `familyName` and `fullName` through `PackageNameMatches`, which calls `CompareStringOrdinal` and avoids a per-package `NormalizedString` temporary only to keep the lookup `noexcept`. Normalize once when `LoadAllAppPackages` builds the snapshot instead: add normalized family and full names next to the display strings, or build a sorted lookup table, so the lookup returns to plain `==` (or a binary search), regains the ASCII `memcmp` fast path, and allocates nothing per call. Then delete `PackageNameMatches`. Keep the display strings unchanged for console and JSON output, and get a targeted review.
+8. **Stable order for rules with the same name in `-analyze-rules`** (noticed 2026-12-01 in the package-report review's build-and-test run; the behavior predates `085ff8e`). Rules that share a name can appear in a different order from run to run, at least in the missing-application list and the filter rankings, in both console and JSON. This breaks the agreed rule that user-visible order never depends on enumeration order and uses the rule ID as the tie-break (see [Agreed behavior](#agreed-behavior)). Confirm each affected sort from the source, add the rule-ID tie-break, and add a test that reverses the input order.
+9. **Lambda-capture convention in `.github/copilot-instructions.md`** (requested 2026-12-02): done. The rule is under "Codebase conventions": `[]` when a lambda uses nothing from the enclosing scope; by reference, not `[=]`, when it runs synchronously; by value or move, never by reference to locals, when it can outlive the scope.
+10. **Later:** `-jsonl` for `-wfp-events` and `-tcpip-events` (sections 4-6), and formal JSON Schema files (section 7, step 1).
+
+### How each review is done
+
+1. Propose the console and JSON design (a worked example like Reviews 1-7), and get the user's approval before coding.
+2. Put the analysis in its own module that returns a result. Write both the console text and the JSON from that result, never by querying again. The two outputs must agree (see [Console and JSON agreement](#console-and-json-agreement)).
+3. Add console tests to `tests\FirewallRulePrintTests.cpp` and JSON tests to `tests\ProfileJsonReportTests.cpp`. Unit tests use synthetic rules only and never change firewall/WFP state. Separately, follow the dedicated-VM end-to-end plan in [TESTING-PLAN.md](TESTING-PLAN.md#phase-5---end-to-end-command-and-output-validation-dedicated-test-vm). Check that console and JSON report the same counts, classifications, and rules.
+4. Build the solution, run every test executable, and compare live read-only output before and after the change. Run every baseline command in README.md, [Resuming development](README.md#resuming-development), plus the command the review changes, each with and without `-verbose`, and save the output under a git-ignored folder such as `x64\Debug\review-<short hash>\`. The independent build-and-test check in the review round runs the same list of commands. Commands that change firewall state (`-clean-rules`, Shields Up) run only on a dedicated test VM, with the user's approval.
+5. Add a Review section to [JSON-REVIEWS.md](JSON-REVIEWS.md) and update COMMAND-LINE.md, ARCHITECTURE.md, and TESTING-PLAN.md.
+6. In the review commit, update "Where we left off" and "What to do next" above and the TESTING-PLAN.md status, so the next session does not start from stale status. A commit cannot contain its own hash, so record the new commit hash (in "Where we left off" and in the README.md "Documentation" paragraph) in a docs-only follow-up commit right after it.
+7. Commit only when the user asks. The user pushes.
+
+Every code review also includes an explicit code-structure review, independent
+of the implementation author and design author. Check existing helpers and
+callers for reusable logic before adding code; identify duplicated behavior;
+assess whether each responsibility belongs at its current module/class
+boundary; and challenge stateful encapsulation where a stateless free function
+would be clearer. Record the evidence and any accepted or deferred findings.
+Assign this lens to Cipher when Cipher did not author the design; otherwise
+assign it to Vault or another independent qualified reviewer. It supplements,
+and does not replace, the Vault, bug-hunter, and security-sdl review gates.
+Do not broaden a feature review into unrelated cleanup.
+
+### Squad agents for each step
+
+Every round that changes code ends with an independent review by **vault** and **bug-hunter**, plus the mandatory **security-sdl** gate. No agent reviews its own work.
+
+| Step | Agents |
+|---|---|
+| Resume (done at `450c7e2`) | **build** ran the solution build, three test executables, and the read-only baseline commands with and without `-verbose`; artifacts are in `x64\Debug\baseline-450c7e2`. |
+| Deletion bug (done) | **forge** fixed it; **tester** wrote the duplicate-phase tests; reviewed by vault, bug-hunter, and security-sdl. |
+| Testable deletions (done) | **forge** added the parameters and moved the functions; **tester** wrote the scripted-answer tests; reviewed by vault, bug-hunter, sal-contracts, and security-sdl. |
+| Review 8 (done) | **cipher** proposed the design; **forge** implemented it; **tester** wrote the tests; reviewed by vault, bug-hunter, and security-sdl. |
+| Review 9 | **forge** audited for unexported output and implemented the design; **tester** wrote the tests; reviewed by code-review and security-review. |
+| Review 11 (done) | **cipher** proposed the design; **forge** implemented it; **tester** wrote the tests; reviewed by vault, bug-hunter, and security-sdl. |
+| 3. Package reports | **forge** and **tester** for both commands in one batch; retain separate result contracts and include the independent code-structure/reuse review described above. |
+| Remaining reports | **forge** and **tester** for `-analyze-wfp` and Shields Up outcomes; include the independent code-structure/reuse review described above. |
+| Later | **sal-contracts** for thread-safe `-jsonl` event recording; **vm-deployer**, only with approval, for the firewall-changing tests (TESTING-PLAN Phases 3-5). |
+
+Follow `.github/copilot-instructions.md`: tabs, CRLF, no BOM; format only the changed lines with clang-format; `.has_value()`; `enum class` rather than bool parameters; `NormalizedString::AlphabeticalCompare` for any sort a user sees. Every new function gets a comment banner with its purpose, its `[in]`/`[out]` parameters, and its return value, and unusual C++ constructs are explained. A function whose purpose is to return a value is named with the `Get` prefix, not `Return` (for example `GetInboundProfileCategory`, not `ReturnInboundProfileCategory`; added 2026-11-29 at the user's request). Existing `Return` names were renamed in a separate cleanup (What to do next, item 4). Source files, tests and documentation are plain ASCII (added 2026-11-29 at the user's request): non-ASCII test data is written as `\uXXXX` escapes, and prose uses ASCII punctuation (no em dashes or curly quotes).
+
+## Agreed behavior
+
+Add structured reporting alongside the existing console output. Do not redirect or parse console text.
+
+- `-json <path>` writes an indented, standard JSON report and overwrites that path.
+- `-jsonl <path>` optionally writes JSON Lines for live event captures.
+- `-verbose` controls additional information in both the console and the file.
+- Existing console output, command execution order, prompts, and event filtering remain unchanged, except where a review explicitly changes them.
+
+### Console and JSON agreement
+
+The console output and the JSON report must match semantically. They must never report different or contrary data.
+
+- Both are written from the same analysis result. Every count, classification, status, finding, and rule list the console prints has the same value and meaning in the JSON, and nothing in the JSON contradicts the console.
+- The JSON may add detail the console does not print, such as rule IDs, raw codes, error domains, and diagnostics. Added detail must not contradict anything the console says.
+- The JSON must not leave out anything the console reports. The exceptions are a section marked with a `json_export_incomplete` warning, and the console-only debug trace (Review 9, "Not exported").
+- Representation may differ without changing meaning: the console prints normalized (lowercased) rule names, and the `ruleId` and `name` of JSON rule entries keep the original spelling. Some JSON fields carry the normalized text the console prints, such as `filterRankings.ruleName`.
+  - Rule text on the console is escaped. Every command passes firewall-rule text it prints (names, descriptions, application and service paths, users, owner SIDs, package names, rule IDs, and the other rule fields) through `GetEscapedConsoleText` (`NormalizedFirewallRule.*`), so a rule cannot forge console lines. The same applies to other externally supplied text: WFP object names, descriptions, and driver names (`-analyze-wfp`, `-remove-callouts`), WFP event fields (`-wfp-events`), installed-package names (`-list-app-packages` and the package analysis), interface names, and registry profile SIDs. The `-tcpip-events` fields are numbers, addresses, and codes and are printed as they are. Line feed, carriage return, and tab print as `\n`, `\r`, and `\t`; other C0 and C1 control characters, DEL, and U+2028/U+2029 print as `\uXXXX` with uppercase hex, the same form the JSON uses. Text with none of these prints unchanged. Backslashes are not escaped, because rule paths are full of them, so a literal `\n` in a rule prints the same as an escaped line feed; the JSON is the unambiguous record. Unicode format characters, such as bidirectional marks, are not escaped, because localized rule names use them. The JSON writes the original text, escaped by the JSON serializer.
+  - Rule names and descriptions that are indirect strings such as `@FirewallAPI.dll,-28502` are resolved once, when the rule is loaded. The console prints the resolved text (rule names normalized, as above), and the JSON writes the raw `name` and `description` and the `resolvedName` and `resolvedDescription` in their original case. When a string resource cannot be resolved, the console prints the raw text followed by ` (string resource resolution failed: <code>)`, and the JSON has a null resolved value, a `nameResolution` or `descriptionResolution` diagnostic with the same code, and a store-level `ruleTextResolutionFailures` entry (Review 11). The comparison and grouping keys, and `filterRankings.ruleName`, use the resolved text, or the raw text when the resolution failed, never the marker.
+- Wording counts too. Console explanations, notes, and headings must not claim more than the analysis computes, and they use the same terms as the JSON. For example, `-analyze-inbound-rules` uses `equivalent_to_public` in the JSON and "Equivalent to Public" in the console.
+- Order a user sees must not depend on rule enumeration order, or on whether another command reordered the rules earlier in the run. Sort with `NormalizedString::AlphabeticalCompare`, and use the rule ID to break ties, in both outputs.
+
+This plan covers the in-scope commands, shared policy summaries, interactive prompts and outcomes, and all currently handled event variants. `-remove-callouts` and `-signal-restore-callouts` are explicitly excluded; their behavior and outputs are not to be changed. The schemas below are proposed field-level contracts; formal JSON Schema definitions are the first implementation deliverable.
+
+## 1. Common report structure
+
+Use one versioned envelope, with an ordered `results` array so commands that run together can share one report.
+
+```json
+{
+  "schemaVersion": "1.0",
+  "tool": "FwDiagnose",
+  "run": {
+    "id": "a-generated-guid",
+    "startedAt": "2026-10-11T01:30:00.000Z",
+    "finishedAt": "2026-10-11T01:30:04.000Z",
+    "requestedCommands": ["analyze_rules"],
+    "verbose": false,
+    "status": "completed",
+    "exitCode": 0
+  },
+  "results": [
+    {
+      "command": "analyze_rules",
+      "status": "completed",
+      "data": {
+        "firewallProfiles": [],
+        "stores": []
+      },
+      "diagnostics": []
+    }
+  ],
+  "diagnostics": []
+}
+```
+
+Important distinctions:
+
+- `run.status` describes execution: `completed`, `partial`, `failed`, or `interrupted`. It does not mean that the firewall configuration is healthy.
+- Per-command and per-store statuses distinguish successful empty results from inaccessible, unsupported, missing, or partially enumerated data.
+- `exitCode` records the actual process result separately. Some current functions print errors and return without propagating failure.
+- Requested commands and actually executed results remain distinct. Several commands currently return early; JSON must not claim other requested commands ran.
+- The package commands are early-exit commands. With `-json`, preflight accepts exactly one report-producing command for either package command (plus `-verbose`) and rejects combinations before creating/truncating the report or collecting data. Do not silently omit a requested command or synthesize an unrun command as completed. Without `-json`, preserve the current early-exit behavior.
+- `IsJsonResultComplete` must handle each command's declared data shape: inspect `stores` only when present, and inspect package-inventory status even for `-list-app-packages`, whose result has no `stores` array. A completed empty inventory is complete; failed or partial inventory is not.
+- A shared firewall-profile snapshot can appear within the command that produced it, including its collection time.
+
+### Representation conventions
+
+| Data | Proposed representation |
+|---|---|
+| Property names | Stable `camelCase`; command/event discriminator values use `snake_case` |
+| GUIDs and SIDs | Canonical strings, never names substituted for identifiers |
+| 64-bit identifiers, LUIDs, weights, SA identifiers | Decimal strings to avoid precision loss in JavaScript and other JSON tools |
+| Ordinary counts, ports, indices, enum codes | JSON integers with schema-defined bounds |
+| Boolean settings | JSON booleans where genuinely binary |
+| Configurable policy settings | Named states such as `true`, `false`, `not_configured`, `unknown`, alongside the raw code |
+| Enums | `{ "code": 6, "name": "tcp" }`; unknown values retain their code |
+| Flags | Raw mask plus an array of decoded names; retain unknown bits |
+| Timestamps | UTC RFC 3339 with fractional seconds; preserve source precision |
+| Addresses | Separate address, port, and scope fields |
+| Binary values | Explicit encoding, such as `{ "encoding": "hex", "value": "..." }` |
+| Collections | Arrays, not objects keyed by display names |
+| Missing information | `null` plus an explicit availability/resolution state when the distinction matters |
+
+For verbosity, omit detail collections when they were not requested. An absent verbose-only `rules` array means "not included"; `rules: []` means "included and empty." This avoids confusing LLMs and scripts.
+
+Include short schema descriptions explaining semantics and units. Names, paths, and descriptions originating from the machine are data, not instructions for an AI consumer.
+
+## 2. Shared definitions
+
+Reuse these definitions across command schemas rather than independently reinventing them.
+
+### Firewall policy profile
+
+Collected by `ProcessFirewallPolicy()` in `FirewallRules.cpp:2933`.
+
+Fields:
+
+`profile`, `policyStore`, `enabled`, `blockAllInboundTraffic`, `defaultInboundAction`, `defaultOutboundAction`, `allowInboundRules`, `allowLocalFirewallRules`, `allowUserApps`, `allowUserPorts`, `allowUnicastResponseToMulticast`, `disabledInterfaceAliases`.
+
+Preserve "not configured" versus false, and failed reads versus disabled. The current formatted output can obscure those distinctions.
+
+The `blockAllInboundTraffic` property is an object with `friendlyName: "Shields-Up"` and a boolean `value`. If collection fails, `value` is `null` and a profile-level diagnostic describes the failure. Format short `code`/`state` objects on one line for readability.
+
+### Firewall rule
+
+Use a shared rule definition, with command-specific projections rather than dumping every field everywhere.
+
+Core identity:
+
+`store`, `ruleId`, `name`, `description`, `schemaVersion`, `requestedApiVersion`.
+
+Every rule entry, in every command and projection (rule-status details, application, package, and SID-owner findings, duplicate sets, inbound rule lists and matched Public rules, and `-clean-rules` actions and kept rules), has:
+
+- `name` and `description`: the text stored in the rule, or `null` when the rule has none.
+- `resolvedName` and `resolvedDescription`: the text in its original case, with an indirect string (`@<path>,<id>`) replaced by its string resource. Plain text and AppX `@{...}` resource names are not resolved, so they equal the raw text. `null` when the raw text is `null` or the resolution failed.
+- `nameResolution` and `descriptionResolution`, only when the resolution failed: `{ "status": "failed", "diagnostic": {...} }`. The diagnostic is a `warning` with `subject.property` `name` or `description`, an `operation`, an `error` when a call failed, and one of these codes:
+  - `string_resource_invalid_reference` (`parse_string_resource_reference`): no comma, an empty path or ID, or an ID that is not an optional `-` followed by ASCII digits up to 65535. Checked before anything is loaded; no `error`.
+  - `string_resource_path_expansion_failed` (`expand_string_resource_path`).
+  - `string_resource_dll_load_failed` (`load_string_resource_module`).
+  - `string_resource_not_found` (`load_string_resource`): `LoadStringW` returned 0.
+
+The first failure in that order is reported. Each analyzed store also has `ruleTextResolutionFailures`, written with and without `-verbose`: one `{ ruleId, field, raw, diagnostic }` entry per failed name or description, sorted by rule ID. The inbound `contents.description` stays the console presentation value.
+
+When the corresponding details are presented:
+
+- Classification: `direction`, `action`, `profiles`, `enabled`, `origin`, `status`.
+- Targets: `applicationPath`, `serviceName`, `packageSid`, `packageFamilyName`, `localUserOwnerSid`, resolved user/domain.
+- Constraints: protocol, address keywords, address ranges/subnets, port keywords/ranges, ICMP type/code lists, interface constraints, authorization lists.
+- Extended fields: flags, platform validity, GPO name, metadata counts, network names, security realm, remote server names, FQBN, compartment, provider context, dynamic keyword address IDs.
+
+Version-dependent fields must respect both the negotiated API version and the rule version, as the existing code does.
+
+Use original display strings for export where available. `NormalizedString` is an internal comparison representation; it should not become the authoritative exported spelling.
+
+### Diagnostic
+
+```json
+{
+  "severity": "warning",
+  "code": "referenced_callout_not_found",
+  "message": "A filter references a callout not found in the collected inventory.",
+  "operation": "resolve_callout",
+  "subject": {
+    "filterId": "12345",
+    "calloutKey": "a-guid"
+  },
+  "error": null
+}
+```
+
+Errors include the originating API, raw code, formatted code, and error domain when known. Format all codes as base-16 with a `0x` prefix. Convert Win32 (`DWORD`) codes with `HRESULT_FROM_WIN32` and leave `NTSTATUS` codes unconverted. WFP APIs can return both Win32 errors and HRESULT-style values, so convert every error from `Fwpm*` and `Fwps*` functions the same way; `HRESULT_FROM_WIN32` leaves an existing `HRESULT` unchanged.
+
+## 3. Command-specific schemas
+
+### `-analyze-rules`
+
+This command produces active firewall-profile configuration plus several analyses for each policy store.
+
+Proposed `data`:
+
+| Section | Contents |
+|---|---|
+| `firewallProfiles` | Shared policy-profile records |
+| `stores` | Store identity, negotiated API version, collection/analysis status |
+| `ruleDetails` | Total/error rule counts and nonzero partially ignored, ignored, parsing, semantic, runtime, and unknown status categories |
+| `applicationAnalysis` | Counts of application-targeted rules, rules whose executable was reported missing, and rules using service-profile variables (implemented; see Review 3) |
+| `packageAnalysis` | Package-SID/PFN reference counts and unresolved references (implemented; see Review 4) |
+| `userOwnerAnalysis` | SID-owner counts, unresolved owners, and missing local-profile findings (implemented; see Review 5) |
+| `filterRankings` | Top rule names by WFP filter count and filter-condition count (implemented; see Review 6) |
+| `duplicateAnalysis` | Number of duplicate sets and number of rules in those sets (implemented; see Review 7) |
+
+Under `-verbose`, include the corresponding finding records and rule details, not merely their formatted names.
+
+Two particularly important semantics:
+
+- Duplicate membership is not the same as redundant copies. The current duplicate total includes all members of each duplicate group.
+- Rule-to-filter correlation is by name, not a unique rule identifier. Export `correlationMethod: "rule_name"` and the number of rules sharing that name; do not imply an exact one-to-one mapping.
+
+Rankings retain the current top 3 versus top 10 behavior controlled by `-verbose`.
+
+Store identities cover all ten configured stores: Local, Group Policy, RSOP, static/configurable service hardening, static/dynamic interface isolation, application isolation, MDM, and tenant restrictions.
+
+### `-clean-rules`
+
+Use the analysis sections above, plus an ordered action history per store and a summary. Implemented as Review 8 in [JSON-REVIEWS.md](JSON-REVIEWS.md), which has the field-level contract.
+
+Record:
+
+- Duplicate deletion and which rule was selected to keep.
+- Missing-executable deletion.
+- Unresolved-owner and missing-local-profile deletion.
+- User decisions: yes, no, skip remaining, and approve all.
+- Stores skipped because they cannot be modified locally.
+- Attempted, successful, failed, and skipped action counts.
+
+Keep findings observed before an action separate from the action outcome. Do not describe a successful API return as a fresh post-cleanup inventory unless the tool actually re-enumerates.
+
+### `-analyze-inbound-rules`
+
+Implemented in Review 10 in [JSON-REVIEWS.md](JSON-REVIEWS.md), which has the worked example. The result command is `analyze_inbound_rules`; its `data` has `stores` and no `firewallProfiles`. Each store record has an `inboundRuleAnalysis` section with the comparison policy, `totalRuleCount`, `excludedDeletedRuleCount`, and `groups`: four classifications, in console order:
+
+`private_only`, `includes_domain`, `includes_public`, `equivalent_to_public`.
+
+The console names the fourth group "Equivalent to Public". Each group contains:
+
+- Total, enabled, disabled, allow, and allow-bypass counts. There is no block count: only inbound Allow and Allow-bypass rules are analyzed, so it is always 0, and the console stops printing it.
+- Counts targeting applications, System, services, neither application nor service, and individual users.
+- For `equivalent_to_public`, `onlyMatchesIgnoredLocalSubnetCount`: the rules none of whose matches is exact, so they are equivalent only because the Local Subnet keyword was ignored.
+- Verbose-only rule lists (`ruleLists`) grouped by target category. Each rule entry has `ruleId`, `name`, package identity, `enabled`, `action`, `targetsLocalUser`, and `contents`: the same fields, with the same values, as the console's verbose rule lines. Each `equivalent_to_public` entry lists every Public rule it matches (`matchedPublicRules`), with the matching rule's `ruleId`, `name`, `enabled`, and `matchIgnoredLocalSubnet`. The console `-verbose` output prints the same matches.
+
+The schema must describe that this is an analysis classification, not a rewrite of the rule's configured profiles. Equivalence is a content heuristic: it ignores profiles and the enabled state of both rules, and for Private-only rules also the Local Subnet keyword. A rule can be `equivalent_to_public` while every Public rule it matches is disabled. Export the comparison policy as structured metadata, and word the console note the same way. Disabled inbound-allow rules are included and counted separately.
+
+### `-list-app-packages`
+
+A `list_app_packages` result has `data.inventory`, with:
+
+- `status`: `completed`, `partial`, or `failed`.
+- `packageCount` and `packages`: records containing `name`, structured `version` (`major`, `minor`, `build`, `revision`), `architecture`, `resourceId`, `publisher`, `publisherId`, `fullName`, `fullNameSid`, `familyName`, and `familyNameSid`.
+
+The command result status mirrors the inventory status. A completed enumeration with no packages is `completed` and has `packages: []`. Enumeration failure before yielding a package is `failed`; failure after yielding at least one package is `partial` and retains the collected records. A completed enumeration with any family-name SID derivation failure is `partial`. A full-name SID derivation failure does not change the status, as in `-analyze-rules`: a full name longer than 64 characters is never a valid app-container name, so most machines have many of these. A failed SID derivation is represented as JSON `null`; it is never represented as an empty string. Reuse the existing `app_container_sid_not_derived` diagnostic code and `derive_app_container_sid` operation. Distinguish the kind with `subject.packageFullName` or `subject.packageFamilyName`; preserve the existing `info` severity for full-name failure and `error` severity for family-name failure. Include package identity and HRESULT. Enumeration failure uses `app_package_enumeration_failed`. An empty SID string is not a failure sentinel. Preserve the current console diagnostic and exit-code behavior for enumeration failure; JSON makes the empty-versus-failed and partial distinctions explicit.
+
+The inventory is a plain-data snapshot, not an exposed `AppContainerPackage`/WinRT object. `LoadAllAppPackages` builds each new snapshot locally and replaces the published snapshot on every load, including an empty or failed load; it does not append to or retain stale package rows. Preserve collection order in the shared snapshot so existing package-analysis consumers do not change output order. Sort a copy for the package command's console and JSON projections through the same display-order helper. Tests use `GetAppPackageInventoryResult` with synthetic records, without PackageManager; the `LoadAllAppPackages` publication path is source-reviewed, not unit-tested (see TESTING-PLAN.md).
+
+All package details are printed without requiring `-verbose`. Sort both console and JSON package rows by family name with `NormalizedString::AlphabeticalCompare`, then full name, version tuple, architecture, and publisher ID as deterministic tie-breaks. This is an intentional change from PackageManager enumeration order.
+
+### `-analyze-app-package-rules`
+
+This is a package-reference classification, not the missing-installed-package analysis from `-analyze-rules`; it is not the existing `packageAnalysis` section. Implement it in stateless `AppPackageReferenceAnalysis.{h,cpp}` free functions with plain-data rule inputs and a result value. It does not use installed-package inventory to classify a rule.
+
+`analyze_app_package_rules` has `data.appPackageInventory` (the separate inventory status and diagnostics) and a `data.stores` array. The existing `LoadAllAppPackages()` call is currently ignored by the classifier; keep it in this batch to preserve its current diagnostic behavior, but capture its outcome under `appPackageInventory`, never `packageAnalysis`. Inventory failure does not skip or alter reference classification. The classification result is still emitted; the command result is `partial` when the separately reported inventory is partial or failed, and the run cannot be marked completed in that case.
+
+Each configured store has its collection status and, when rules were collected, a `packageReferenceAnalysis` containing three categories in fixed order with a count and verbose-only `ruleIds`:
+
+1. `package_family_name`: nonempty PFN.
+2. `package_id_without_family_name`: no PFN and nonempty package ID/SID.
+3. `package_like_name`: no PFN or package ID/SID and the classification name begins with `@`.
+
+The classifier input preserves current source semantics: use `rule.rule_name.value`, which is the resolved key on successful resource resolution and the raw text on resolution failure. Do not parse the resource-reference syntax or append the console resolution-failure marker to the key. Classification precedence is mutually exclusive: PFN, then package ID, then package-like name. A rule whose schema predates the PFN field has no PFN and proceeds to the next category. Use `packageLikeName` terminology for the heuristic; do not assert that the name proves package ownership.
+
+Keep all configured stores in JSON. A successfully collected zero-match store has all three categories with count zero; if `-verbose` is set, each category has `ruleIds: []`. The console retains its current behavior of omitting stores with no matching rules. A failed or not-collected store includes its status and diagnostic but no invented zero counts or category lists.
+
+Sort matching rule references by `NormalizedString::AlphabeticalCompare` on the classification name, then by rule ID as the stable tie-break. Console and JSON must use the same result and order. The categories, per-store counts, and rule IDs must agree across both outputs.
+
+#### Package batch implementation and test boundary
+
+- Add `list_app_packages` and `analyze_app_package_rules` to JSON command recognition, `run.requestedCommands`, command-result creation, usage/help text, and option validation. Accept each command individually with optional `-verbose` and `-json <path>`. Reject either command combined with another report-producing command before the destination is opened/truncated; test both package commands combined with each other and with an existing report command. Preserve legacy non-JSON early-exit behavior.
+- `IsJsonResultComplete` must not require `data.stores`. For an inventory result, check the inventory's status; for reference results, check the inventory status plus every present store and section status/diagnostic. Thus a zero-row completed inventory is completed, a failed empty inventory is failed at the result level, and partial inventory makes the result partial. `FinishProfileJsonReport` must still run after the package command's early return so it writes `finishedAt`, `exitCode`, result status, and `run.status`. A run stopped by exception is failed; a run reaching the end with an incomplete/failed operation is not completed.
+- Keep WinRT enumeration inside `AppContainers`; pass value snapshots/results to the stateless package-reference analysis and JSON writers. `AppPackageReferenceAnalysis.{h,cpp}` holds the plain-data inventory types (`AppPackageRecord`, `AppPackageInventoryResult`, and their status/diagnostic types), `GetAppPackageInventoryResult`, `GetAppPackageRecordsInDisplayOrder`, and the stateless rule classifier. It has no WinRT dependency and no state.
+- `LoadAllAppPackages` keeps the existing `winrt::hresult_error` and `std::exception` HRESULT mapping and stderr messages, collects records locally, and publishes the result through `GetAppPackageInventoryResult`; if building the result throws, it publishes an empty `Failed` inventory with the caught HRESULT. `GetAppPackagesLoadResult()` and `GetAppPackageInventorySnapshot()` read the published snapshot. Use is single-threaded: readers run after the load returns or its thread is joined, and do not keep references across a reload.
+- Add `AppPackageReferenceAnalysis.{h,cpp}` to `FwDiagnose\FwDiagnose.vcxproj` and the two existing test projects. Add no solution project. Tester owns test source and test-project edits.
+- Tester independently authors focused tests for package inventory and classification values in `FirewallRulePrintTests`, and schema/status/CLI-finalization tests in `ProfileJsonReportTests`. The test matrix is in [TESTING-PLAN.md](TESTING-PLAN.md). No dedicated-VM real firewall/WFP test runs in this batch; Phase 5 remains a later, separately authorized activity.
+
+### `-enable-shields-up[:profile]` / `-disable-shields-up[:profile]`
+
+Shared `shields_up_change` result:
+
+- Requested enabled state and target profiles.
+- Per-profile set attempt, outcome, and error.
+- The subsequent firewall-profile configuration currently printed by `ProcessFirewallPolicy()`.
+
+Distinguish `requestedState`, `setOutcome`, and `observedState`. A failed readback is unknown, not false.
+
+### `-analyze-wfp`
+
+The report has related collections and aggregate summaries.
+
+| Collection | Principal fields |
+|---|---|
+| `callouts` | Key, runtime ID, name, symbolic name, driver name, layer, third-party classification, enabled/disabled referencing-filter counts |
+| `sublayers` | Key, display name, weight, classification; verbose filter counts |
+| `providers` | Key, display/service name, classification; verbose filter counts |
+| `filters` | Selected third-party-callout filter listings: ID, name, layer, sublayer |
+| `summary` | Total/third-party object counts; total/disabled/persistent filters; enabled/disabled callout-filter counts; third-party callout-filter counts |
+| Verbose breakdowns | Filters per callout, sublayer, and provider; filters without a provider |
+
+Nonverbose JSON contains the selected third-party listings currently printed. `-verbose` adds the broader inventories and breakdowns.
+
+Two safeguards:
+
+- Label third-party classification as the tool's classification, not verified publisher attribution.
+- Preserve unresolved references and unavailable driver names explicitly.
+
+Full WFP filter-condition export would be a separate extension, because it is not currently printed. It also cannot safely serialize the current shallow-copied condition values after their enumeration buffers are freed. Any such extension must create owning, typed condition records while the native data is valid.
+
+### `-?`
+
+A `help` result with usage, command descriptions, modifiers, privilege notes, and interaction notes. Generate console help and JSON help from shared definitions to keep them consistent.
+
+Argument-validation failures use structured diagnostics, including the offending arguments and applicable usage information.
+
+## 4. WFP event schema: `-wfp-events`
+
+Use a discriminated event record:
+
+```json
+{
+  "type": "classify_drop",
+  "timestamp": "2026-10-11T01:30:02.123Z",
+  "header": {
+    "ipVersion": "ipv4",
+    "protocol": { "code": 6, "name": "tcp" },
+    "localEndpoint": {
+      "address": "192.0.2.10",
+      "port": 443,
+      "scopeId": null
+    },
+    "remoteEndpoint": {
+      "address": "198.51.100.20",
+      "port": 50000,
+      "scopeId": null
+    }
+  },
+  "details": {
+    "direction": "inbound",
+    "filterId": "12345",
+    "layerId": 44,
+    "isLoopback": false
+  },
+  "context": {},
+  "diagnostics": []
+}
+```
+
+The shared header additionally supports:
+
+Header flags/presence, reauthorization indication, address family, ICMP type/code, application ID, user SID and resolution, package SID, enterprise ID, policy flags, effective name, and local-interface information.
+
+ICMP type/code must not be mislabeled as TCP/UDP ports. Header presence flags remain authoritative; any displayed value without its flag must be marked as unconfirmed.
+
+Every variant currently handled in `WfpEvents.h` gets its own `details` schema:
+
+| Event type | Additional payload |
+|---|---|
+| `ike_mm_failure` | Error, failure point, flags, keying module, MM state, SA role, authentication method, certificate hash, MM/filter IDs, principal names/group SIDs, provider context |
+| `ike_qm_failure` | Error, failure point, keying module, QM state, SA role/traffic type, QM filter ID, MM SA LUID, provider context |
+| `ike_em_failure` | Error, failure point, flags, EM state/authentication, certificate hash, identities/group SIDs, MM ID, SA traffic type |
+| `classify_drop` / `classify_allow` | Direction, filter/layer IDs, reauthorization reasons, original/current profiles, loopback; drop-specific virtual-switch fields |
+| `ipsec_kernel_drop` | Failure status, direction, SPI, filter/layer IDs |
+| `ipsec_dos_drop` | IP version, public/internal host addresses, failure status, direction |
+| `capability_drop` / `capability_allow` | Capability code/name, filter ID, loopback |
+| `classify_drop_mac` | MAC addresses, direction, media/interface/EtherType, NDIS port, VLAN, LUID, classification and virtual-switch fields |
+| `lpm_packet_arrival` | SPI |
+| `unknown` | Raw event-type code and explicit unsupported-payload status |
+
+Classify-drop context contains the filter name/description, invoked callout, layer, and sublayer currently printed. Local-interface context contains alias, description, LUID, index, GUID, interface type, and tunnel type where available.
+
+Record context-resolution status and collection time: the inventory is collected earlier, so it is not necessarily current at the moment an event arrives.
+
+## 5. TCP/IP event schema: `-tcpip-events`
+
+Use the same event envelope, with ETW provider identity, event ID/version, source timestamp, and a typed payload.
+
+| Currently subscribed event | Fields |
+|---|---|
+| Transport drop, ID 1214 | Protocol, address family, inbound direction, local/remote endpoints, discard reason |
+| Network drop, ID 1215 | Protocol, address family, direction, source/destination addresses, discard reason, interface index |
+| Framing drop, ID 1478 | Address family, direction, interface, discard reason |
+
+Reason codes retain both numeric values and symbolic names, with a reason domain distinguishing transport, network, and framing.
+
+The callback also has cases for IDs 1025, 1055-1058, and 1063, but the session does not subscribe to them, so they are never received. Define their payload (SYN attacks, reassembly violations, connection-rate backlog/violations/depth, and land-attack drops), but do not broaden the subscription as part of JSON support.
+
+Preserve existing noise filtering in both outputs. Capture metadata should describe those exclusions so consumers do not mistake the file for all TCP/IP drops. Missing or malformed ETW properties become diagnostics, not strings such as `"<etw-field-not-set>"`.
+
+## 6. Standard JSON and JSON Lines lifecycle
+
+For `-json`, live events are spooled to disk, then assembled into the normal indented report on graceful shutdown. This bounds memory use. Interrupted or failed finalization must be reported explicitly, with recoverable spool data retained.
+
+For `-jsonl`, each line is a complete record:
+
+```jsonl
+{"schemaVersion":"1.0","runId":"a-guid","sequence":1,"kind":"capture_started","command":"wfp_events","data":{}}
+{"schemaVersion":"1.0","runId":"a-guid","sequence":2,"kind":"event","command":"wfp_events","data":{"type":"classify_drop"}}
+{"schemaVersion":"1.0","runId":"a-guid","sequence":3,"kind":"capture_finished","command":"wfp_events","data":{"status":"interrupted"}}
+```
+
+Include start, event, diagnostic, and finish records. Complete flushed lines survive abrupt termination; a missing finish record indicates an incomplete capture. Sequence numbers describe recording order, not guaranteed chronological source-event order.
+
+Open the requested destination before executing operations. File failures must be explicit.
+
+## 7. Implementation sequence
+
+1. Define the contracts: formal JSON Schema Draft 2020-12 definitions, representative fixtures, shared types, and a command/output/verbosity coverage matrix that also maps each in-scope CLI option to end-to-end VM scenarios.
+2. Add reporting infrastructure: option parsing, UTF-16-to-UTF-8 serialization, structured diagnostics, lifecycle management, and a JSON library suitable for the native build.
+3. Implement finite read-only reports: packages, package-rule classification, profile configuration, rule analysis, inbound analysis, and WFP summaries.
+4. Implement mutation reporting: cleanup decisions and Shields Up outcomes.
+5. Implement live captures: owned event records, thread-safe recording, disk spooling, JSON Lines, graceful stop, and explicit callback/write failures.
+6. Close coverage gaps: early returns, loader failures, cleanup prompts, warnings, unsupported values, and live-capture termination paths; update command help and documentation. For the package batch, update `PrintUsage()`, JSON command recognition/validation, and `COMMAND-LINE.md` together.
+
+Keep collection/analysis, structured reporting, and console rendering separate. Extend the existing collection and analysis paths to pass their already-retrieved values and failures to both renderers; JSON writers must not query WMI/COM, enumerate again, or independently repeat classification. For each output section, produce one semantic record and apply the same verbosity decision to both renderers. Avoid broad reformatting or unrelated changes to analysis behavior.
+
+## 8. Acceptance criteria
+
+The implementation should demonstrate:
+
+- Every in-scope command works with `-json`; live event commands additionally support `-jsonl`. Callout removal and restore signaling are excluded and their existing behavior is unchanged.
+- Both verbosity levels preserve console behavior and equivalent file detail.
+- Console and JSON never report different or contrary data; the JSON may add detail ([Console and JSON agreement](#console-and-json-agreement)).
+- Output order a user sees does not depend on rule enumeration order.
+- The package commands have one JSON result per requested command, reject unsupported report-command combinations before file creation or data collection, distinguish complete-empty from failed/partial inventory, and always finalize JSON after their early-exit path.
+- Package inventory and rule-reference categories/counts agree between console and JSON, including the intentional deterministic-order change; callout removal and restore signaling remain unchanged.
+- Files parse with PowerShell `ConvertFrom-Json` and `jq`, and validate against the schemas.
+- Unicode, escaping, unknown enums, absent fields, and 64-bit values round-trip correctly.
+- Counts, duplicate membership, top-3/top-10 rankings, and inbound classifications retain their current meaning.
+- Access denial and partial enumeration never appear as successful empty inventories.
+- Mutation reports distinguish cleanup and Shields Up decisions, attempts, successes, and failures.
+- Ctrl-C and live event-capture termination paths finalize reports where possible.
+- Live captures stay bounded in memory and never silently discard records.
+- Every implementation review records whether existing logic was reused, whether new code duplicates existing behavior, whether responsibilities are encapsulated at the right boundary, and whether stateless logic should be a free function.
+
+This document is a plan, not an implementation of the feature. The design uses shared typed schemas, command-specific detail projections, matching verbosity, and separate standard-JSON versus streaming lifecycles. Callout removal and restore signaling are not JSON goals and must not be changed by this work.
+
+## 9. Worked output reviews
+
+The worked examples for Reviews 1-11 (console output, JSON, and the decisions each review settled) are in [JSON-REVIEWS.md](JSON-REVIEWS.md). References to "Review N" in this plan point there.
