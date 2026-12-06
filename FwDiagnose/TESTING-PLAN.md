@@ -18,7 +18,7 @@ Principles: tests use synthetic data only, never read or change system firewall/
 | Package and application analysis | `AnalyzePackageRules`, `PrintPackageAnalysis`, `AnalyzeApplicationRules`, `PrintApplicationAnalysis`, `ProcessPackageIdentity` (done: `FirewallRulePrintTests`) | SID failures kept only when the packages loaded, in order; a family-name failure prints a WARNING, a full-name failure prints only with `-verbose`; a rule's package ID, or the SID derived from a family-name-only rule, including a family name over 64 characters and schema version 31; findings and deletion records keep their rule's identity after reordering; a rule whose path could not be expanded is unchecked, not missing |
 | Same-name rule order | `IsOrderedByNameThenId` (`NormalizedFirewallRule.*`), `AnalyzeFilterRankings`, and the analyses that report the rules in the order `SortRulesByName` leaves them | rules with the same name, including names differing only in case and empty names, ordered by rule ID with a missing ID first; the same order for forward and reversed input; a filter-ranking entry's `ruleIds` in rule-ID order for either input order |
 | WFP formatting | `FwpmLayerToString`, `Built-in*ToString`, `IpProtocolToString`, discard-reason and ICMP type/code strings, `PrintNetEvent*` with synthetic events (console escaping done: `WfpEventPrintTests`, see below) | known GUIDs, unknown/third-party paths, version-specific event fields |
-| JSON report | `ProfileJsonReportTests` (done for `-analyze-rules`, `-clean-rules`, `-analyze-inbound-rules`, and Shields Up) | result and run status computation: completed, partial for each incomplete store, section, error diagnostic, family-name SID failure, or interrupted store, failed when stopped early; `json_export_incomplete` only for a Shields Up change; `WriteStoreInterruptedJson` on completed, missing, and not_present stores and after the report finishes; package identity keys and order on every rule entry; unchecked application rules; `app_container_sid_not_derived` severity by name kind; a failed `InitializeProfileJsonReport` (output path not openable, or a failure after the output opens) and a failed `FinishProfileJsonReport` (flush fails on `NUL`) leave no report open, so the report globals are released before COM uninitializes (`TestFailedInitializeLeavesNoReportOpen`, `TestFailedFinishClosesReport`); the test harness closes the report with `CloseProfileJsonReport` and catches `winrt::hresult_error`, so a failed check prints its message and exits 1 instead of crashing |
+| JSON report | `ProfileJsonReportTests` (done for `-analyze-rules`, `-clean-rules`, `-analyze-inbound-rules`, and `-analyze-wfp`; Shields Up change in [Shields Up change](#shields-up-change)) | result and run status computation: completed, partial for each incomplete store, section, error diagnostic, family-name SID failure, or interrupted store, failed when stopped early; no `json_export_incomplete` diagnostic for any command; `WriteStoreInterruptedJson` on completed, missing, and not_present stores and after the report finishes; package identity keys and order on every rule entry; unchecked application rules; `app_container_sid_not_derived` severity by name kind; a failed `InitializeProfileJsonReport` (output path not openable, or a failure after the output opens) and a failed `FinishProfileJsonReport` (flush fails on `NUL`) leave no report open, so the report globals are released before COM uninitializes (`TestFailedInitializeLeavesNoReportOpen`, `TestFailedFinishClosesReport`); the test harness closes the report with `CloseProfileJsonReport` and catches `winrt::hresult_error`, so a failed check prints its message and exits 1 instead of crashing |
 
 Known coverage gap: `SortRulesByName` (`FirewallRules.cpp`) and its call before the `-analyze-rules` phases are not unit-tested; it sorts with the shared `IsOrderedByNameThenId`, which the same-name rule order tests check directly, and the orchestration is checked by source review and live output.
 
@@ -61,6 +61,46 @@ JSON (`ProfileJsonReportTests`):
 Test functions: T11 `TestWfpJsonShapeAndOrder`, T12 `TestWfpJsonVerbosity`, T13 `TestWfpJsonStatus` and `TestWfpJsonNothingCollectedIsFailed`, T14 `TestWfpJsonPreflight`, T15 `TestWfpJsonEarlyFailure`; the data is published once: `TestWfpJsonDataIsPublishedOnce`.
 
 Checked by the live byte comparison and source review instead: the `OutputWfpDetails` wiring, the load-step tracking, and the live string helpers (see the list above). A non-elevated live run, and the WFP load-failure paths (including the Q6 classification change), were not run.
+
+### Shields Up change
+
+The Shields Up change JSON (Review 13, JSON-REVIEWS.md) is implemented; these tests are tester-owned and written. Everything is synthetic: a fake setter function, no `INetFwPolicy2`, and no change to the firewall. `ApplyShieldsUpChange` takes the profiles, the requested state, the policy-creation HRESULT and the setter as parameters. `GetShieldsUpChangeResult` takes the readback as `FirewallProfileData` records. The JSON tests build `ShieldsUpChangeResult` directly. The writer's profile names are a local lookup in `ProfileJsonReport.cpp`, so `ProfileJsonReportTests` needs `ShieldsUpChange.cpp` only if its tests call the module's functions.
+
+Module (`FirewallRulePrintTests`, compiling `..\ShieldsUpChange.cpp`):
+
+- The fake setter is called once per profile, in input order, with the requested value. The outcomes and HRESULTs match what it returned.
+- With a failed policy HRESULT, the setter is never called, and every profile is `Failed`/`CreatePolicy` with that HRESULT.
+- The console lines are byte-exact for success (true and false) and for failure (lowercase hex, no padding), for Public, Private and Domain, one element per profile, in order.
+- `GetShieldsUpChangeResult`:
+  - A matched record with a value is `Observed`.
+  - A matched record whose value could not be read is `Unavailable`, with no value (never false).
+  - No matching record, or a record with no name, is `NotCollected`.
+  - The name match ignores case, and profiles that were not targeted are ignored.
+
+Test functions: setter calls and outcomes `TestApplyShieldsUpChangeCallsTheSetterPerProfile`; failed policy creation `TestApplyShieldsUpChangePolicyCreationFailure`; console lines `TestShieldsUpChangeConsoleLines`; readback `TestShieldsUpChangeReadback`.
+
+JSON (`ProfileJsonReportTests`):
+
+- Shape: `requestedState`, `targetProfiles` (lowercase, in order), and one entry per target with `setOutcome.status`, `operation` and `error` (`null` on success, the `hresult` object on failure).
+- Key order: `data` has `firewallProfiles`, then `change`. `change` has `status`, `setting`, `friendlyName`, `requestedState`, `targetProfiles`, `profiles`. Each entry has `profile`, `setOutcome`, `observedState`, `observedStateStatus`. `setOutcome` is on one line.
+- `observedState` is `null` whenever `observedStateStatus` is not `observed`, and an observed `false` stays `false`.
+- Status:
+  - Every set succeeded and every target observed: result and run `completed`.
+  - Some sets failed: `partial`.
+  - Every set failed: `failed`, and it stays `failed` after `FinishProfileJsonReport`.
+  - A target unavailable or not collected: `partial`.
+  - A `RecordProfileJsonFailure` on `shields_up_change`: stays `failed`.
+- No `json_export_incomplete` diagnostic and no `stores` key.
+- An exception from `WriteShieldsUpChangeJson` before it publishes (a profile value other than Public, Private or Domain): a `wil::ResultException`, the file is still written, the result is `partial` with no `change`, and the run is `failed`.
+- Combined with `-analyze-rules`: two results, and each status is computed separately.
+
+Test functions: shape, `observedState` and the lowercase target profiles `TestShieldsUpChangeJsonShape`; status `TestShieldsUpChangeJsonStatus`; writer exception `TestShieldsUpChangeJsonWriterException`; the key orders of `data`, `change` and each entry, `setting` and `friendlyName`, the exact one-line `setOutcome` (success and failure), no `json_export_incomplete` and no `stores`, and the combined run: the Shields Up block in `wmain`.
+
+Not covered by unit tests, checked by source review:
+
+- The `ProcessShieldsUp` wiring.
+- Translating a WinRT `hresult_error` to a WIL error in the writer; a test cannot make `Windows.Data.Json` throw on demand.
+- The end-to-end set and readback, which needs a dedicated VM (Phase 5).
 
 ### App-package batch (implemented and reviewed)
 

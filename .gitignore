@@ -42,6 +42,8 @@
 /FwDiagnose/Release
 /FwDiagnose/x64
 /FwDiagnose/FwDiagnose/
+/FwDiagnose/tests/x64/
+/FwDiagnose/tests/ARM64/
 
 /QueryFirewallProperties/.vs
 /QueryFirewallProperties/packages

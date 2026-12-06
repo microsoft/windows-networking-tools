@@ -6,6 +6,7 @@
 #include <string>
 #include <tuple>
 #include "NormalizedFirewallRule.h"
+#include "ProfileJsonReport.h"
 
 struct FirewallPolicyObjects
 {
@@ -32,11 +33,12 @@ GetRulesWithAppPackages();
 bool
 HasFirewallAdminAccess();
 
-void
+// prints and writes the active firewall profiles; returns the records printed, in print order
+std::vector<FirewallProfileData>
 ProcessFirewallPolicy(PCWSTR command = L"analyze_rules") noexcept;
 void
 ProcessFirewallRules();
 void
 ProcessInboundRules();
 void
-ProcessShieldsUp() noexcept;
+ProcessShieldsUp();

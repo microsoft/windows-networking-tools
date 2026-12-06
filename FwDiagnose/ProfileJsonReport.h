@@ -22,6 +22,7 @@
 struct FirewallPolicyObjects;
 struct NormalizedFirewallRule;
 struct WfpAnalysisResult;
+struct ShieldsUpChangeResult;
 struct RuleStatusCategory
 {
 	PCWSTR name;
@@ -81,9 +82,6 @@ bool
 ProfileJsonReportEnabled() noexcept;
 void
 InitializeProfileJsonReport(PCWSTR path, const std::vector<PCWSTR>& arguments);
-// true when a requested command is a Shields Up change, whose change is not yet exported
-bool
-ProfileJsonReportHasIncompleteCommand();
 void
 FinishProfileJsonReport(int exitCode, ReportRunOutcome outcome);
 // releases the report without writing it; call before COM is uninitialized, since the report holds WinRT objects
@@ -171,3 +169,8 @@ RecordWfpAnalysisFailure(HRESULT error, std::wstring_view message);
 // writes the analyze_wfp result data; verbose adds the callouts, sublayers, providers and filtersWithoutProviderCount
 void
 WriteWfpAnalysisJson(const WfpAnalysisResult& analysis, bool verbose);
+
+// adds the change to the shields_up_change result's data and marks the result failed when no target profile was set;
+// a WinRT JSON error is rethrown as a WIL exception; does nothing without -json
+void
+WriteShieldsUpChangeJson(const ShieldsUpChangeResult& change);

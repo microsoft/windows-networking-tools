@@ -4,6 +4,7 @@
 #include "ProfileJsonReport.h"
 #include "FirewallRules.h"
 #include "WfpAnalysis.h"
+#include "ShieldsUpChange.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -319,27 +320,14 @@ GetJsonResultObject(PCWSTR command)
 	{
 		data.SetNamedValue(L"firewallProfiles", JsonArray{});
 	}
-	if (commandName != L"list_app_packages" && commandName != L"analyze_wfp")
+	// list_app_packages and analyze_wfp report no store, and Shields Up has none
+	if (commandName != L"list_app_packages" && commandName != L"analyze_wfp" && commandName != L"shields_up_change")
 	{
 		data.SetNamedValue(L"stores", JsonArray{});
 	}
 	result.SetNamedValue(L"data", data);
 
-	JsonArray diagnostics;
-	if (std::wstring_view(command) == L"shields_up_change")
-	{
-		JsonObject pending;
-		pending.SetNamedValue(L"severity", String(L"warning"));
-		pending.SetNamedValue(L"code", String(L"json_export_incomplete"));
-		pending.SetNamedValue(
-		    L"message",
-		    String(
-		        L"Only the firewall-profile configuration is exported for a Shields Up change. The change itself is "
-		        L"not yet exported."));
-		diagnostics.Append(pending);
-	}
-
-	result.SetNamedValue(L"diagnostics", diagnostics);
+	result.SetNamedValue(L"diagnostics", JsonArray{});
 	g_jsonResults.Append(result);
 	return result;
 }
@@ -437,7 +425,7 @@ SetJsonStoreLoadFailure(const JsonObject& store, const FirewallPolicyObjects& po
 // Decides whether everything a command's result reports finished: no result diagnostic, every
 // firewall profile completed (when the result reports them), every store completed, not present, or
 // skipped, every reported app-package inventory completed, no store section partial or failed, and
-// no error diagnostic on a store.
+// no error diagnostic on a store. A WFP collection or a Shields Up change must be written and completed.
 //
 // Parameters:
 //   result [in] - one entry of the report's results
@@ -479,6 +467,12 @@ IsJsonResultComplete(const JsonObject& result)
 	{
 		return data.HasKey(L"collection") &&
 		       data.GetNamedObject(L"collection").GetNamedString(L"status") == L"completed";
+	}
+
+	// the profiles alone do not complete a Shields Up result: only a written, completed change does
+	if (result.GetNamedString(L"command") == L"shields_up_change")
+	{
+		return data.HasKey(L"change") && data.GetNamedObject(L"change").GetNamedString(L"status") == L"completed";
 	}
 
 	if (!data.HasKey(L"stores"))
@@ -648,6 +642,23 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		{
 			return L"{ \"code\": " + std::wstring(object.GetNamedValue(L"code").Stringify()) + L", \"state\": " +
 			       std::wstring(object.GetNamedValue(L"state").Stringify()) + L" }";
+		}
+
+		// a Shields Up set outcome is written on one line, with its error null or an hresult error object
+		if (object.Size() == 3 && object.HasKey(L"status") && object.HasKey(L"operation") && object.HasKey(L"error"))
+		{
+			const auto error = object.GetNamedValue(L"error");
+			std::wstring errorText = L"null";
+			if (error.ValueType() == JsonValueType::Object)
+			{
+				const auto errorObject = error.GetObject();
+				errorText = L"{ \"domain\": " + std::wstring(errorObject.GetNamedValue(L"domain").Stringify()) +
+				            L", \"code\": " + std::wstring(errorObject.GetNamedValue(L"code").Stringify()) +
+				            L", \"hex\": " + std::wstring(errorObject.GetNamedValue(L"hex").Stringify()) + L" }";
+			}
+			return L"{ \"status\": " + std::wstring(object.GetNamedValue(L"status").Stringify()) +
+			       L", \"operation\": " + std::wstring(object.GetNamedValue(L"operation").Stringify()) +
+			       L", \"error\": " + errorText + L" }";
 		}
 
 		uint32_t index = 0;
@@ -1003,6 +1014,21 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 
 		constexpr std::wstring_view wfpObjectSubjectOrder[]{L"objectType",
 		                                                    L"inventory"};
+
+		constexpr std::wstring_view shieldsUpDataOrder[]{L"firewallProfiles",
+		                                                 L"change"};
+
+		constexpr std::wstring_view shieldsUpChangeOrder[]{L"status",
+		                                                   L"setting",
+		                                                   L"friendlyName",
+		                                                   L"requestedState",
+		                                                   L"targetProfiles",
+		                                                   L"profiles"};
+
+		constexpr std::wstring_view shieldsUpProfileOrder[]{L"profile",
+		                                                    L"setOutcome",
+		                                                    L"observedState",
+		                                                    L"observedStateStatus"};
 		// clang-format on
 		std::span<const std::wstring_view> fieldOrder;
 		if (isProfile)
@@ -1075,6 +1101,20 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		else if (object.HasKey(L"objectType"))
 		{
 			fieldOrder = wfpObjectSubjectOrder;
+		}
+		// the shields_up_change data, its change, and the change's profile entries; their keys requestedState,
+		// setOutcome and change are not in any other object
+		else if (object.HasKey(L"firewallProfiles") && object.HasKey(L"change"))
+		{
+			fieldOrder = shieldsUpDataOrder;
+		}
+		else if (object.HasKey(L"requestedState"))
+		{
+			fieldOrder = shieldsUpChangeOrder;
+		}
+		else if (object.HasKey(L"setOutcome"))
+		{
+			fieldOrder = shieldsUpProfileOrder;
 		}
 		else if (object.HasKey(L"firewallProfiles") && object.HasKey(L"stores"))
 		{
@@ -1351,32 +1391,6 @@ InitializeProfileJsonReport(PCWSTR path, const std::vector<PCWSTR>& arguments)
 	g_jsonResults = std::move(results);
 	g_jsonReport = std::move(report);
 	g_output = std::move(output);
-}
-
-//
-// ProfileJsonReportHasIncompleteCommand
-//
-// Checks the requested commands for one whose console output is not fully exported, which is only a
-// Shields Up change.
-//
-// Returns:
-//   true when JSON output is enabled and a Shields Up change was requested.
-//
-bool
-ProfileJsonReportHasIncompleteCommand()
-{
-	if (!ProfileJsonReportEnabled())
-	{
-		return false;
-	}
-	for (const auto& command : g_jsonReport.GetNamedObject(L"run").GetNamedArray(L"requestedCommands"))
-	{
-		if (command.GetString() == L"shields_up_change")
-		{
-			return true;
-		}
-	}
-	return false;
 }
 
 void
@@ -3302,4 +3316,140 @@ WriteWfpAnalysisJson(const WfpAnalysisResult& analysis, bool verbose)
 	{
 		result.SetNamedValue(L"status", String(L"failed"));
 	}
+}
+
+namespace
+{
+// the profile token firewallProfiles uses; only a single target profile has one
+PCWSTR
+ShieldsUpProfileJsonName(NET_FW_PROFILE_TYPE2 profile)
+{
+	switch (profile)
+	{
+	case NET_FW_PROFILE2_PUBLIC:
+		return L"public";
+	case NET_FW_PROFILE2_PRIVATE:
+		return L"private";
+	case NET_FW_PROFILE2_DOMAIN:
+		return L"domain";
+	default:
+		THROW_HR_MSG(E_UNEXPECTED, "Unknown Shields Up target profile.");
+	}
+}
+
+PCWSTR
+ShieldsUpSetOperationName(ShieldsUpSetOperation operation)
+{
+	switch (operation)
+	{
+	case ShieldsUpSetOperation::CreatePolicy:
+		return L"CoCreateInstance(NetFwPolicy2)";
+	case ShieldsUpSetOperation::PutBlockAllInboundTraffic:
+		return L"INetFwPolicy2::put_BlockAllInboundTraffic";
+	}
+	THROW_HR_MSG(E_UNEXPECTED, "Unknown Shields Up set operation.");
+}
+
+PCWSTR
+ShieldsUpObservationName(ShieldsUpObservation observation)
+{
+	switch (observation)
+	{
+	case ShieldsUpObservation::Observed:
+		return L"observed";
+	case ShieldsUpObservation::Unavailable:
+		return L"unavailable";
+	case ShieldsUpObservation::NotCollected:
+		return L"not_collected";
+	}
+	THROW_HR_MSG(E_UNEXPECTED, "Unknown Shields Up observation.");
+}
+} // namespace
+
+//
+// WriteShieldsUpChangeJson
+//
+// Adds the change to the shields_up_change result's data: the requested state, the target profiles, and each
+// profile's set outcome and observed state. The change object is built completely before it is added, so an
+// exception leaves the result partial (IsJsonResultComplete) with no change. The change is failed when no target
+// profile was set, completed when every set succeeded and every target's state was observed, and partial otherwise;
+// a failed change marks the result failed.
+//
+// A winrt::hresult_error from the JSON calls is rethrown as a WIL exception, which RunFwDiagnose catches, so the
+// report is still written.
+//
+// Parameters:
+//   change [in] - the change with its readback (GetShieldsUpChangeResult)
+//
+void
+WriteShieldsUpChangeJson(const ShieldsUpChangeResult& change)
+try
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
+
+	bool anySetSucceeded = false;
+	bool allCompleted = true;
+	JsonArray targetProfiles;
+	JsonArray profiles;
+	for (const auto& profile : change.profiles)
+	{
+		const auto* profileName = ShieldsUpProfileJsonName(profile.profile);
+		targetProfiles.Append(String(profileName));
+
+		const bool setSucceeded = profile.setStatus == ShieldsUpSetStatus::Succeeded;
+		anySetSucceeded = anySetSucceeded || setSucceeded;
+		allCompleted = allCompleted && setSucceeded && profile.observation == ShieldsUpObservation::Observed;
+
+		JsonObject setOutcome;
+		setOutcome.SetNamedValue(L"status", String(setSucceeded ? L"succeeded" : L"failed"));
+		setOutcome.SetNamedValue(L"operation", String(ShieldsUpSetOperationName(profile.operation)));
+		if (setSucceeded)
+		{
+			setOutcome.SetNamedValue(L"error", JsonValue::CreateNullValue());
+		}
+		else
+		{
+			setOutcome.SetNamedValue(L"error", GetJsonErrorObject(profile.error));
+		}
+
+		JsonObject entry;
+		entry.SetNamedValue(L"profile", String(profileName));
+		entry.SetNamedValue(L"setOutcome", setOutcome);
+		// a state that was not observed is unknown, never false
+		if (profile.observation == ShieldsUpObservation::Observed && profile.observedState.has_value())
+		{
+			entry.SetNamedValue(L"observedState", JsonValue::CreateBooleanValue(*profile.observedState));
+		}
+		else
+		{
+			entry.SetNamedValue(L"observedState", JsonValue::CreateNullValue());
+		}
+		entry.SetNamedValue(L"observedStateStatus", String(ShieldsUpObservationName(profile.observation)));
+		profiles.Append(entry);
+	}
+
+	const bool changeFailed = !anySetSucceeded;
+	JsonObject changeObject;
+	changeObject.SetNamedValue(L"status", String(changeFailed ? L"failed" : allCompleted ? L"completed" : L"partial"));
+	changeObject.SetNamedValue(L"setting", String(L"blockAllInboundTraffic"));
+	changeObject.SetNamedValue(L"friendlyName", String(L"Shields-Up"));
+	changeObject.SetNamedValue(L"requestedState", JsonValue::CreateBooleanValue(change.requestedState));
+	changeObject.SetNamedValue(L"targetProfiles", targetProfiles);
+	changeObject.SetNamedValue(L"profiles", profiles);
+
+	// Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
+	JsonObject result = GetJsonResultObject(L"shields_up_change");
+	result.GetNamedObject(L"data").SetNamedValue(L"change", changeObject);
+	if (changeFailed)
+	{
+		result.SetNamedValue(L"status", String(L"failed"));
+	}
+}
+catch (const winrt::hresult_error& ex)
+{
+	// RunFwDiagnose catches only WIL and standard exceptions
+	THROW_HR_MSG(static_cast<HRESULT>(ex.code()), "%ls", ex.message().c_str());
 }

@@ -242,3 +242,93 @@ Some first attempts differed because a third-party product re-created its WFP fi
 ### Review round
 
 Done. The tester-owned tests (T1-T17 and T3b) pass, and the full review passed after three documentation fixes; committed as `86badaf`.
+
+## Review 13: Shields Up change
+
+Status: implemented 2026-12-05; review pending.
+
+`-enable-shields-up[:profile]` and `-disable-shields-up[:profile]` with `-json` write one `shields_up_change` result. The new stateless `ShieldsUpChange` module (`ShieldsUpChange.h`, `ShieldsUpChange.cpp`) has:
+
+- `ApplyShieldsUpChange`: runs the set for each target profile through a setter function and records each outcome.
+- `GetShieldsUpChangeConsoleLines`: renders the existing set lines from that result.
+- `GetShieldsUpChangeResult`: adds the observed state from the profile records that `ProcessFirewallPolicy` read back and returned.
+
+`ProcessShieldsUp` (`FirewallRules.cpp`) prints the lines, records each failure, reads the profiles back, and passes the result to `WriteShieldsUpChangeJson` (`ProfileJsonReport.cpp`). `SetShieldsUp` is removed. `PrintFirewallProfileBitmask` moved into the module as `GetFirewallProfileConsoleName`. The last `json_export_incomplete` producer and the console NOTE are removed, so every exported command can now be `completed`.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Policy creation fails | `ProcessShieldsUp` keeps the `CoCreateInstance(NetFwPolicy2)` HRESULT and records every target profile as failed with that error and operation, then reads the profiles back. Before this change the process terminated with no output. |
+| D2 | The whole readback throws | The existing `RecordProfileJsonFailure` behavior stays: the result is `failed` with a `firewall_profile_collection_failed` diagnostic. `change` is still written, so the set outcomes are kept, and the profiles not read back are `not_collected`. |
+| D3 | Conflicting Shields Up options with `-json` | Deferred. The file is still created, the CLI rejects the options with its existing message and usage, and the run is `failed`. Moving the check earlier needs its own console decision. |
+| D4 | Change-level diagnostics | None. The error is on `setOutcome`. The reason a profile could not be read back is in that profile's `firewallProfiles[].diagnostics`. |
+| D5 | Observed value differs from the request | No effect on status and no new field. A succeeded set whose readback differs is still `observed`. Follow-up: `observedMatchesRequest`. |
+| D6 | `stores` | A `shields_up_change` result has no `stores` key. `data` has `firewallProfiles` and then `change`. |
+
+### JSON
+
+`data.firewallProfiles` is unchanged: every profile read back, with its `blockAllInboundTraffic` object. `data.change` refers to it and does not copy it:
+
+```json
+"change": {
+  "status": "partial",
+  "setting": "blockAllInboundTraffic",
+  "friendlyName": "Shields-Up",
+  "requestedState": true,
+  "targetProfiles": ["public", "private", "domain"],
+  "profiles": [
+    {
+      "profile": "public",
+      "setOutcome": { "status": "succeeded", "operation": "INetFwPolicy2::put_BlockAllInboundTraffic", "error": null },
+      "observedState": true,
+      "observedStateStatus": "observed"
+    },
+    {
+      "profile": "private",
+      "setOutcome": { "status": "failed", "operation": "INetFwPolicy2::put_BlockAllInboundTraffic", "error": { "domain": "hresult", "code": 2147942405, "hex": "0x80070005" } },
+      "observedState": false,
+      "observedStateStatus": "observed"
+    },
+    ...
+  ]
+}
+```
+
+- `targetProfiles` and `profile` are lowercase (`public`, `private`, `domain`), in the order the console prints them: Public, Private, Domain.
+- `setOutcome.operation` is `INetFwPolicy2::put_BlockAllInboundTraffic`, or `CoCreateInstance(NetFwPolicy2)` when the policy object could not be created (D1). `error` is `null` when the set succeeded.
+- `observedStateStatus` is `observed`, `unavailable` (the profile was read back, but its Shields-Up value could not be read), or `not_collected` (no profile record with that name). `observedState` is `null` unless it is `observed`; a failed readback is unknown, never `false`.
+- Key order: `data` has `firewallProfiles`, then `change`. `change` has `status`, `setting`, `friendlyName`, `requestedState`, `targetProfiles`, `profiles`. Each profile entry has `profile`, `setOutcome`, `observedState`, `observedStateStatus`. `setOutcome` (`status`, `operation`, `error`) is written on one line, and so is its `error` (`domain`, `code`, `hex`).
+
+Status:
+
+- `change.status` is `failed` when no target profile's set succeeded, `completed` when every set succeeded and every target is `observed`, and `partial` otherwise.
+- The result is `failed` when `change.status` is `failed`. Otherwise it is `completed` only when `change` is completed, every `firewallProfiles` record is completed, and the result has no diagnostics; otherwise it is `partial`.
+- If writing the JSON throws, the result has no `change`, the result is `partial` and the run is `failed`. The writer rethrows a WinRT JSON error as a WIL error, so the existing `RunFwDiagnose` catch finishes the report.
+- Combined with `-analyze-rules`, `-clean-rules` or `-analyze-inbound-rules`, each result's status is computed separately.
+
+### Console-to-JSON mapping
+
+| Console | JSON |
+|---|---|
+| ` ** Successfully set BlockAllInboundTraffic to <true or false> for profile <Name>` | `requestedState`; that profile's `setOutcome.status` `succeeded` |
+| ` ** Failed to set BlockAllInboundTraffic for profile <Name> from INetFwPolicy2 (0x<hex>) **` | That profile's `setOutcome.status` `failed`, with `error` |
+| The firewall-profile configuration printed after the sets | `firewallProfiles` (unchanged), and each target's `observedState` and `observedStateStatus` |
+
+### Console compatibility
+
+The console output is byte-identical to the base for every invocation, except:
+
+1. With `-json` and a Shields Up command, the line `  NOTE: JSON export of a Shields Up change currently includes only the firewall profiles.` is no longer printed.
+2. `-?`: the last usage line, about a Shields Up change exporting only the firewall profiles, is removed.
+3. When the policy object cannot be created, the existing failure line prints for each target profile with that HRESULT, followed by the readback, instead of the process terminating (D1).
+
+The set lines print in the same order before the readback, but now as a batch after all the sets, instead of one after each set.
+
+### On the development machine
+
+No Shields Up enable or disable command was run on the development machine. The end-to-end set and readback needs a dedicated VM ([TESTING-PLAN.md](TESTING-PLAN.md), Phase 5). The saved base binary and the new binary were run back to back, with stdout and stderr redirected by `cmd.exe` to separate files:
+
+- The README baseline commands (`-analyze-rules`, `-analyze-inbound-rules`, `-analyze-wfp`, each with and without `-verbose`, with `-json`): console and stderr byte-identical, the same exit code, and the JSON identical apart from `run.id`, `startedAt` and `finishedAt`.
+- `-?`: identical apart from the removed line (change 2).
+- Rejection paths, which stop before any firewall change: `-enable-shields-up -disable-shields-up -json` creates the file with the run `failed`, and differs from the base only by the NOTE and usage lines. `-enable-shields-up:invalid -json` and `-enable-shields-up -analyze-wfp -json` fail with `E_INVALIDARG` without creating the file, as before. In those two runs the only console difference is the source line number, address and thread ID in the WIL error text.

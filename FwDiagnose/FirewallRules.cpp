@@ -29,6 +29,7 @@
 #include "AppContainers.h"
 #include "AppPackageReferenceAnalysis.h"
 #include "InboundProfileAnalysis.h"
+#include "ShieldsUpChange.h"
 
 #include "ctWmiInstance.hpp"
 
@@ -997,33 +998,6 @@ StringToEnum(PCWSTR profile_string)
 	THROW_HR_MSG(E_INVALIDARG, "Invalid profile string: %ls", profile_string);
 }
 
-static std::string
-PrintFirewallProfileBitmask(uint32_t profile_bitmask)
-{
-	std::string result;
-	if (profile_bitmask & NET_FW_PROFILE2_DOMAIN)
-	{
-		result += "Domain ";
-	}
-	if (profile_bitmask & NET_FW_PROFILE2_PRIVATE)
-	{
-		result += "Private ";
-	}
-	if (profile_bitmask & NET_FW_PROFILE2_PUBLIC)
-	{
-		result += "Public ";
-	}
-
-	if (result.empty())
-	{
-		return "<No Profiles>";
-	}
-
-	// trim trailing space
-	result.pop_back();
-	return result;
-}
-
 namespace
 {
 enum class NullProfileProperty : uint8_t
@@ -1122,162 +1096,145 @@ ReadShieldsUp(FirewallProfileData& data)
 	return std::nullopt;
 }
 
-static void
-SetShieldsUp(const std::vector<NET_FW_PROFILE_TYPE2>& profiles, bool enabled)
-{
-	const VARIANT_BOOL isShieldsUpEnabled{enabled ? VARIANT_TRUE : VARIANT_FALSE};
-
-	wil::com_ptr<INetFwPolicy2> firewallPolicy2 = wil::CoCreateInstance<NetFwPolicy2, INetFwPolicy2>();
-	for (const auto& profile : profiles)
-	{
-		HRESULT hr = firewallPolicy2->put_BlockAllInboundTraffic(profile, isShieldsUpEnabled);
-		if (SUCCEEDED(hr))
-		{
-			std::printf(
-			    " ** Successfully set BlockAllInboundTraffic to %s for profile %hs\n",
-			    enabled ? "true" : "false",
-			    PrintFirewallProfileBitmask(profile).c_str());
-		}
-		else
-		{
-			std::printf(
-			    " ** Failed to set BlockAllInboundTraffic for profile %hs from INetFwPolicy2 (0x%lx) **\n",
-			    PrintFirewallProfileBitmask(profile).c_str(),
-			    hr);
-			RecordOperationFailure(hr);
-		}
-	}
-}
-
-void
+std::vector<FirewallProfileData>
 ProcessFirewallPolicy(PCWSTR command) noexcept
-try
 {
-	// PolicyStore is a context object to be passed to MSFT_NetFirewallProfile
-	// analogous to the powershell command: Get-NetFirewallProfile -PolicyStore ActiveStore
-	constexpr auto* policyStoreValue = L"ActiveStore";
-	const wil::com_ptr<IWbemContext> policyStoreContext = wil::CoCreateInstance<WbemContext, IWbemContext>();
-	THROW_IF_FAILED(
-	    policyStoreContext->SetValue(L"PolicyStore", 0, wil::make_variant_bstr(policyStoreValue).addressof()));
-
-	std::wstring banner_header;
-	banner_header.insert(banner_header.begin(), g_minimumBannerSize, L'*');
-
-	auto banner_output =
-	    wil::str_printf<std::wstring>(L"Analyzing the currently active Firewall Profile configuration");
-	const size_t prefix_spaces =
-	    banner_header.size() > banner_output.size() ? (banner_header.size() - banner_output.size()) / 2 : 0;
-	banner_output.insert(0, prefix_spaces, L' ');
-
-	if (banner_output.size() > banner_header.size())
+	// the records printed before an exception are still returned
+	std::vector<FirewallProfileData> profiles;
+	try
 	{
-		banner_header.insert(banner_header.end(), banner_output.size() - banner_header.size(), L'*');
-	}
+		// PolicyStore is a context object to be passed to MSFT_NetFirewallProfile
+		// analogous to the powershell command: Get-NetFirewallProfile -PolicyStore ActiveStore
+		constexpr auto* policyStoreValue = L"ActiveStore";
+		const wil::com_ptr<IWbemContext> policyStoreContext = wil::CoCreateInstance<WbemContext, IWbemContext>();
+		THROW_IF_FAILED(
+		    policyStoreContext->SetValue(L"PolicyStore", 0, wil::make_variant_bstr(policyStoreValue).addressof()));
 
-	std::printf(
-	    "\n"
-	    "%ls\n"
-	    "%ls\n"
-	    "%ls\n",
-	    banner_header.c_str(),
-	    banner_output.c_str(),
-	    banner_header.c_str());
+		std::wstring banner_header;
+		banner_header.insert(banner_header.begin(), g_minimumBannerSize, L'*');
 
-	for (const auto& profile :
-	     ctl::ctWmiEnumerateInstance::Query(L"SELECT * FROM MSFT_NetFirewallProfile", policyStoreContext))
-	{
-		FirewallProfileData data;
-		data.name = ReadFirewallProfileProperty<std::wstring>(profile, L"Name", L"profile", data);
-		data.enabled = ReadFirewallProfileProperty<int32_t>(profile, L"Enabled", L"enabled", data, {0, 1, 2});
-		data.defaultInboundAction = ReadFirewallProfileProperty<int32_t>(
-		    profile,
-		    L"DefaultInboundAction",
-		    L"defaultInboundAction",
-		    data,
-		    {0, 2, 4});
-		data.defaultOutboundAction = ReadFirewallProfileProperty<int32_t>(
-		    profile,
-		    L"DefaultOutboundAction",
-		    L"defaultOutboundAction",
-		    data,
-		    {0, 2, 4});
-		data.allowInboundRules =
-		    ReadFirewallProfileProperty<int32_t>(profile, L"AllowInboundRules", L"allowInboundRules", data, {0, 1, 2});
-		data.allowLocalFirewallRules = ReadFirewallProfileProperty<int32_t>(
-		    profile,
-		    L"AllowLocalFirewallRules",
-		    L"allowLocalFirewallRules",
-		    data,
-		    {0, 1, 2});
-		data.allowUserApps =
-		    ReadFirewallProfileProperty<int32_t>(profile, L"AllowUserApps", L"allowUserApps", data, {0, 1, 2});
-		data.allowUserPorts =
-		    ReadFirewallProfileProperty<int32_t>(profile, L"AllowUserPorts", L"allowUserPorts", data, {0, 1, 2});
-		data.allowUnicastResponseToMulticast = ReadFirewallProfileProperty<int32_t>(
-		    profile,
-		    L"AllowUnicastResponseToMulticast",
-		    L"allowUnicastResponseToMulticast",
-		    data,
-		    {0, 1, 2});
+		auto banner_output =
+		    wil::str_printf<std::wstring>(L"Analyzing the currently active Firewall Profile configuration");
+		const size_t prefix_spaces =
+		    banner_header.size() > banner_output.size() ? (banner_header.size() - banner_output.size()) / 2 : 0;
+		banner_output.insert(0, prefix_spaces, L' ');
 
-		// Null aliases mean no interfaces are disabled, not a failed property read.
-		data.disabledInterfaceAliases = ReadFirewallProfileProperty<std::vector<std::wstring>>(
-		    profile,
-		    L"DisabledInterfaceAliases",
-		    L"disabledInterfaceAliases",
-		    data,
-		    {},
-		    NullProfileProperty::EmptyValue);
-		data.blockAllInboundTraffic = ReadShieldsUp(data);
+		if (banner_output.size() > banner_header.size())
+		{
+			banner_header.insert(banner_header.end(), banner_output.size() - banner_header.size(), L'*');
+		}
 
 		std::printf(
-		    "Firewall Policies for profile: %ls\n"
-		    "    Enabled: %ls\n"
-		    "    Shield's Up (block all inbound traffic): %hs\n"
-		    "    Default Inbound Action: %hs\n"
-		    "    Default Outbound Action: %hs\n"
-		    "    Allow Inbound Rules: %hs\n"
-		    "    Allow Local Firewall Rules: %hs\n"
-		    "    Allow User Apps: %hs\n"
-		    "    Allow User Ports: %hs\n"
-		    "    Allow Unicast Response To Multicast: %hs\n",
-		    data.name.has_value() ? data.name->c_str() : L"Unavailable",
-		    data.enabled.has_value() ? std::to_wstring(*data.enabled).c_str() : L"Unavailable",
-		    data.blockAllInboundTraffic.has_value() ? (*data.blockAllInboundTraffic ? "Enabled" : "Disabled")
-		                                            : "Unavailable",
-		    PrintFirewallAction(data.defaultInboundAction).c_str(),
-		    PrintFirewallAction(data.defaultOutboundAction).c_str(),
-		    PrintFirewallBoolean(data.allowInboundRules).c_str(),
-		    PrintFirewallBoolean(data.allowLocalFirewallRules).c_str(),
-		    PrintFirewallBoolean(data.allowUserApps).c_str(),
-		    PrintFirewallBoolean(data.allowUserPorts).c_str(),
-		    PrintFirewallBoolean(data.allowUnicastResponseToMulticast).c_str());
-		if (!data.disabledInterfaceAliases.has_value())
-		{
-			wprintf(L"    Disabled Interface Aliases: Unavailable\n");
-		}
-		else if (data.disabledInterfaceAliases->empty())
-		{
-			wprintf(L"    Disabled Interface Aliases: None\n");
-		}
-		else
-		{
-			wprintf(L"    Disabled Interface Aliases:\n");
-			for (const auto& name : *data.disabledInterfaceAliases)
-			{
-				wprintf(L"    %ws\n", name.c_str());
-			}
-		}
+		    "\n"
+		    "%ls\n"
+		    "%ls\n"
+		    "%ls\n",
+		    banner_header.c_str(),
+		    banner_output.c_str(),
+		    banner_header.c_str());
 
-		std::printf("\n");
-		WriteFirewallProfileJson(data, command);
+		for (const auto& profile :
+		     ctl::ctWmiEnumerateInstance::Query(L"SELECT * FROM MSFT_NetFirewallProfile", policyStoreContext))
+		{
+			FirewallProfileData data;
+			data.name = ReadFirewallProfileProperty<std::wstring>(profile, L"Name", L"profile", data);
+			data.enabled = ReadFirewallProfileProperty<int32_t>(profile, L"Enabled", L"enabled", data, {0, 1, 2});
+			data.defaultInboundAction = ReadFirewallProfileProperty<int32_t>(
+			    profile,
+			    L"DefaultInboundAction",
+			    L"defaultInboundAction",
+			    data,
+			    {0, 2, 4});
+			data.defaultOutboundAction = ReadFirewallProfileProperty<int32_t>(
+			    profile,
+			    L"DefaultOutboundAction",
+			    L"defaultOutboundAction",
+			    data,
+			    {0, 2, 4});
+			data.allowInboundRules = ReadFirewallProfileProperty<int32_t>(
+			    profile,
+			    L"AllowInboundRules",
+			    L"allowInboundRules",
+			    data,
+			    {0, 1, 2});
+			data.allowLocalFirewallRules = ReadFirewallProfileProperty<int32_t>(
+			    profile,
+			    L"AllowLocalFirewallRules",
+			    L"allowLocalFirewallRules",
+			    data,
+			    {0, 1, 2});
+			data.allowUserApps =
+			    ReadFirewallProfileProperty<int32_t>(profile, L"AllowUserApps", L"allowUserApps", data, {0, 1, 2});
+			data.allowUserPorts =
+			    ReadFirewallProfileProperty<int32_t>(profile, L"AllowUserPorts", L"allowUserPorts", data, {0, 1, 2});
+			data.allowUnicastResponseToMulticast = ReadFirewallProfileProperty<int32_t>(
+			    profile,
+			    L"AllowUnicastResponseToMulticast",
+			    L"allowUnicastResponseToMulticast",
+			    data,
+			    {0, 1, 2});
+
+			// Null aliases mean no interfaces are disabled, not a failed property read.
+			data.disabledInterfaceAliases = ReadFirewallProfileProperty<std::vector<std::wstring>>(
+			    profile,
+			    L"DisabledInterfaceAliases",
+			    L"disabledInterfaceAliases",
+			    data,
+			    {},
+			    NullProfileProperty::EmptyValue);
+			data.blockAllInboundTraffic = ReadShieldsUp(data);
+
+			std::printf(
+			    "Firewall Policies for profile: %ls\n"
+			    "    Enabled: %ls\n"
+			    "    Shield's Up (block all inbound traffic): %hs\n"
+			    "    Default Inbound Action: %hs\n"
+			    "    Default Outbound Action: %hs\n"
+			    "    Allow Inbound Rules: %hs\n"
+			    "    Allow Local Firewall Rules: %hs\n"
+			    "    Allow User Apps: %hs\n"
+			    "    Allow User Ports: %hs\n"
+			    "    Allow Unicast Response To Multicast: %hs\n",
+			    data.name.has_value() ? data.name->c_str() : L"Unavailable",
+			    data.enabled.has_value() ? std::to_wstring(*data.enabled).c_str() : L"Unavailable",
+			    data.blockAllInboundTraffic.has_value() ? (*data.blockAllInboundTraffic ? "Enabled" : "Disabled")
+			                                            : "Unavailable",
+			    PrintFirewallAction(data.defaultInboundAction).c_str(),
+			    PrintFirewallAction(data.defaultOutboundAction).c_str(),
+			    PrintFirewallBoolean(data.allowInboundRules).c_str(),
+			    PrintFirewallBoolean(data.allowLocalFirewallRules).c_str(),
+			    PrintFirewallBoolean(data.allowUserApps).c_str(),
+			    PrintFirewallBoolean(data.allowUserPorts).c_str(),
+			    PrintFirewallBoolean(data.allowUnicastResponseToMulticast).c_str());
+			if (!data.disabledInterfaceAliases.has_value())
+			{
+				wprintf(L"    Disabled Interface Aliases: Unavailable\n");
+			}
+			else if (data.disabledInterfaceAliases->empty())
+			{
+				wprintf(L"    Disabled Interface Aliases: None\n");
+			}
+			else
+			{
+				wprintf(L"    Disabled Interface Aliases:\n");
+				for (const auto& name : *data.disabledInterfaceAliases)
+				{
+					wprintf(L"    %ws\n", name.c_str());
+				}
+			}
+
+			std::printf("\n");
+			const auto& recorded = profiles.emplace_back(std::move(data));
+			WriteFirewallProfileJson(recorded, command);
+		}
 	}
-}
-catch (const std::exception& ex)
-{
-	std::printf("An unexpected error occurred while processing firewall policies: %s\n", ex.what());
-	RecordProfileJsonFailure(command, wil::ResultFromCaughtException(), ex.what());
-	RecordOperationFailure(wil::ResultFromCaughtException());
+	catch (const std::exception& ex)
+	{
+		std::printf("An unexpected error occurred while processing firewall policies: %s\n", ex.what());
+		RecordProfileJsonFailure(command, wil::ResultFromCaughtException(), ex.what());
+		RecordOperationFailure(wil::ResultFromCaughtException());
+	}
+	return profiles;
 }
 
 void
@@ -1592,21 +1549,46 @@ ProcessInboundRules()
 }
 
 void
-ProcessShieldsUp() noexcept
+ProcessShieldsUp()
 {
-	const auto profile = GetShieldsUpProfiles();
+	const auto profiles = GetShieldsUpProfiles();
+	bool enabled{};
 	if (TurnOffShieldsUpSet())
 	{
-		SetShieldsUp(profile, false);
+		enabled = false;
 	}
 	else if (TurnOnShieldsUpSet())
 	{
-		SetShieldsUp(profile, true);
+		enabled = true;
 	}
 	else
 	{
 		FAIL_FAST();
 	}
 
-	ProcessFirewallPolicy(L"shields_up_change");
+	// a failure to create the policy is reported as the outcome of every profile, rather than ending the run
+	wil::com_ptr<INetFwPolicy2> firewallPolicy2;
+	const HRESULT policyError =
+	    CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(firewallPolicy2.put()));
+	const auto change = ApplyShieldsUpChange(
+	    profiles,
+	    enabled,
+	    policyError,
+	    [&firewallPolicy2](NET_FW_PROFILE_TYPE2 profile, bool value)
+	    {
+		    return firewallPolicy2->put_BlockAllInboundTraffic(profile, value ? VARIANT_TRUE : VARIANT_FALSE);
+	    });
+
+	// one printf per element, as the -analyze-wfp output does
+	for (const auto& line : GetShieldsUpChangeConsoleLines(change))
+	{
+		std::printf("%ls", line.c_str());
+	}
+	for (const auto& profile : change.profiles)
+	{
+		RecordOperationFailure(profile.error);
+	}
+
+	const auto readback = ProcessFirewallPolicy(L"shields_up_change");
+	WriteShieldsUpChangeJson(GetShieldsUpChangeResult(change, readback));
 }

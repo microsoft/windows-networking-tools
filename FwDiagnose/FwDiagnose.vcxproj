@@ -252,6 +252,7 @@
     <ClCompile Include="IpProperties.cpp" />
     <ClCompile Include="NormalizedFirewallRule.cpp" />
     <ClCompile Include="ProfileJsonReport.cpp" />
+    <ClCompile Include="ShieldsUpChange.cpp" />
     <ClCompile Include="TcpipEvents.cpp" />
     <ClCompile Include="WfpAnalysis.cpp" />
     <ClCompile Include="WfpCallouts.cpp" />
@@ -275,6 +276,7 @@
     <ClInclude Include="NormalizedFirewallRule.h" />
     <ClInclude Include="NormalizedString.h" />
     <ClInclude Include="ProfileJsonReport.h" />
+    <ClInclude Include="ShieldsUpChange.h" />
     <ClInclude Include="ApplicationAnalysis.h" />
     <ClInclude Include="AnalysisOutput.h" />
     <ClInclude Include="PackageAnalysis.h" />

@@ -109,6 +109,7 @@
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
     <ClCompile Include="..\AppPackageReferenceAnalysis.cpp" />
     <ClCompile Include="..\WfpAnalysis.cpp" />
+    <ClCompile Include="..\ShieldsUpChange.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ApplicationAnalysis.h" />
@@ -124,6 +125,8 @@
     <ClInclude Include="..\RuleDeletion.h" />
     <ClInclude Include="..\NormalizedFirewallRule.h" />
     <ClInclude Include="..\NormalizedString.h" />
+    <ClInclude Include="..\ProfileJsonReport.h" />
+    <ClInclude Include="..\ShieldsUpChange.h" />
     <ClInclude Include="..\firewall.h" />
   </ItemGroup>
   <ItemGroup>

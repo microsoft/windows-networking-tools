@@ -36,6 +36,8 @@
 #include "..\InboundProfileAnalysis.h"
 #include "..\AppPackageReferenceAnalysis.h"
 #include "..\WfpAnalysis.h"
+#include "..\ProfileJsonReport.h"
+#include "..\ShieldsUpChange.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -7191,6 +7193,297 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 	            std::string::npos,
 	    "the WFP element after each cut line is printed");
 }
+
+// one call the fake BlockAllInboundTraffic setter received
+struct ShieldsUpSetterCall
+{
+	NET_FW_PROFILE_TYPE2 profile;
+	bool enabled;
+
+	bool
+	operator==(const ShieldsUpSetterCall&) const = default;
+};
+
+ShieldsUpProfileChange
+MakeShieldsUpProfileChange(
+    NET_FW_PROFILE_TYPE2 profile,
+    ShieldsUpSetStatus setStatus,
+    HRESULT error,
+    ShieldsUpSetOperation operation = ShieldsUpSetOperation::PutBlockAllInboundTraffic)
+{
+	ShieldsUpProfileChange change{};
+	change.profile = profile;
+	change.setStatus = setStatus;
+	change.operation = operation;
+	change.error = error;
+	return change;
+}
+
+FirewallProfileData
+MakeShieldsUpReadback(std::optional<std::wstring> name, std::optional<bool> blockAllInboundTraffic)
+{
+	FirewallProfileData profile;
+	profile.name = std::move(name);
+	profile.blockAllInboundTraffic = blockAllInboundTraffic;
+	return profile;
+}
+
+// Shields Up behavior 1: one setter call per profile, in input order, with the requested value; each profile's
+// outcome and HRESULT are what the setter returned for it
+void
+TestApplyShieldsUpChangeCallsTheSetterPerProfile()
+{
+	const auto denied = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+	const auto unavailable = HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
+	for (const auto enabled : {true, false})
+	{
+		// not the Public, Private, Domain order the command line builds, so the order comes from the input
+		const std::vector<NET_FW_PROFILE_TYPE2> profiles{
+		    NET_FW_PROFILE2_DOMAIN,
+		    NET_FW_PROFILE2_PUBLIC,
+		    NET_FW_PROFILE2_PRIVATE};
+		const std::vector<HRESULT> returned{S_OK, denied, unavailable};
+		std::vector<ShieldsUpSetterCall> calls;
+		const auto result = ApplyShieldsUpChange(
+		    profiles,
+		    enabled,
+		    S_OK,
+		    [&](NET_FW_PROFILE_TYPE2 profile, bool requested) -> HRESULT
+		    {
+			    calls.push_back({profile, requested});
+			    return calls.size() <= returned.size() ? returned[calls.size() - 1] : E_UNEXPECTED;
+		    });
+		const std::vector<ShieldsUpSetterCall> expectedCalls{
+		    {NET_FW_PROFILE2_DOMAIN, enabled},
+		    {NET_FW_PROFILE2_PUBLIC, enabled},
+		    {NET_FW_PROFILE2_PRIVATE, enabled}};
+		Check(
+		    calls == expectedCalls,
+		    "ApplyShieldsUpChange calls the setter once per profile, in order, with the request");
+		Check(result.requestedState == enabled, "ApplyShieldsUpChange records the requested state");
+		Check(result.profiles.size() == profiles.size(), "ApplyShieldsUpChange records one change per profile");
+		if (result.profiles.size() != profiles.size())
+		{
+			continue;
+		}
+		for (size_t index = 0; index < profiles.size(); ++index)
+		{
+			const auto& change = result.profiles[index];
+			Check(
+			    change.profile == profiles[index] &&
+			        change.operation == ShieldsUpSetOperation::PutBlockAllInboundTraffic &&
+			        change.error == returned[index] &&
+			        change.setStatus ==
+			            (SUCCEEDED(returned[index]) ? ShieldsUpSetStatus::Succeeded : ShieldsUpSetStatus::Failed),
+			    "each profile's set outcome and HRESULT are what the setter returned, in input order");
+			Check(
+			    change.observation == ShieldsUpObservation::NotCollected && !change.observedState.has_value(),
+			    "ApplyShieldsUpChange does not invent a readback");
+		}
+	}
+
+	// every set failing keeps each profile's own HRESULT
+	std::vector<HRESULT> allFailed{E_ACCESSDENIED, E_UNEXPECTED};
+	size_t callIndex = 0;
+	const auto failed = ApplyShieldsUpChange(
+	    {NET_FW_PROFILE2_PUBLIC, NET_FW_PROFILE2_PRIVATE},
+	    true,
+	    S_OK,
+	    [&](NET_FW_PROFILE_TYPE2, bool) -> HRESULT
+	    {
+		    return callIndex < allFailed.size() ? allFailed[callIndex++] : S_OK;
+	    });
+	Check(
+	    callIndex == 2 && failed.profiles.size() == 2 && failed.profiles[0].setStatus == ShieldsUpSetStatus::Failed &&
+	        failed.profiles[0].error == E_ACCESSDENIED && failed.profiles[1].setStatus == ShieldsUpSetStatus::Failed &&
+	        failed.profiles[1].error == E_UNEXPECTED,
+	    "a failed set does not stop the next profile's set, and each failure keeps its own HRESULT");
+}
+
+// Shields Up behavior 2: when the policy object could not be created, nothing is set and every profile failed at
+// CreatePolicy with the creation HRESULT
+void
+TestApplyShieldsUpChangePolicyCreationFailure()
+{
+	for (const auto enabled : {true, false})
+	{
+		size_t calls = 0;
+		const auto result = ApplyShieldsUpChange(
+		    {NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_PROFILE2_DOMAIN},
+		    enabled,
+		    REGDB_E_CLASSNOTREG,
+		    [&](NET_FW_PROFILE_TYPE2, bool) -> HRESULT
+		    {
+			    ++calls;
+			    return S_OK;
+		    });
+		Check(calls == 0, "a failed policy creation never calls the setter");
+		Check(result.requestedState == enabled, "a failed policy creation keeps the requested state");
+		const std::vector<NET_FW_PROFILE_TYPE2> expectedProfiles{
+		    NET_FW_PROFILE2_PRIVATE,
+		    NET_FW_PROFILE2_PUBLIC,
+		    NET_FW_PROFILE2_DOMAIN};
+		Check(result.profiles.size() == expectedProfiles.size(), "a failed policy creation records every profile");
+		for (size_t index = 0; index < result.profiles.size() && index < expectedProfiles.size(); ++index)
+		{
+			const auto& change = result.profiles[index];
+			Check(
+			    change.profile == expectedProfiles[index] && change.setStatus == ShieldsUpSetStatus::Failed &&
+			        change.operation == ShieldsUpSetOperation::CreatePolicy && change.error == REGDB_E_CLASSNOTREG,
+			    "each profile failed at CreatePolicy with the creation HRESULT, in input order");
+		}
+	}
+}
+
+// Shields Up behavior 3: the set lines are byte for byte the printf lines FirewallRules.cpp printed before (one per
+// profile, in order): lowercase hex with no padding, and the Public, Private and Domain names
+void
+TestShieldsUpChangeConsoleLines()
+{
+	ShieldsUpChangeResult enabledResult;
+	enabledResult.requestedState = true;
+	enabledResult.profiles = {
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_PUBLIC, ShieldsUpSetStatus::Succeeded, S_OK),
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_PRIVATE, ShieldsUpSetStatus::Failed, E_UNEXPECTED),
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_DOMAIN, ShieldsUpSetStatus::Succeeded, S_OK)};
+	const std::vector<std::wstring> expectedEnabled{
+	    L" ** Successfully set BlockAllInboundTraffic to true for profile Public\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x8000ffff) **\n",
+	    L" ** Successfully set BlockAllInboundTraffic to true for profile Domain\n"};
+	Check(
+	    GetShieldsUpChangeConsoleLines(enabledResult) == expectedEnabled,
+	    "the Shields Up set lines for true and a failure match the earlier printf lines");
+
+	ShieldsUpChangeResult disabledResult;
+	disabledResult.requestedState = false;
+	disabledResult.profiles = {
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_DOMAIN, ShieldsUpSetStatus::Succeeded, S_OK),
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_PUBLIC, ShieldsUpSetStatus::Succeeded, S_OK),
+	    MakeShieldsUpProfileChange(
+	        NET_FW_PROFILE2_PRIVATE,
+	        ShieldsUpSetStatus::Failed,
+	        HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE))};
+	const std::vector<std::wstring> expectedDisabled{
+	    L" ** Successfully set BlockAllInboundTraffic to false for profile Domain\n",
+	    L" ** Successfully set BlockAllInboundTraffic to false for profile Public\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x800706ba) **\n"};
+	Check(
+	    GetShieldsUpChangeConsoleLines(disabledResult) == expectedDisabled,
+	    "the Shields Up set lines for false keep the profile order");
+
+	// a failed policy creation prints the same failure line, with the creation HRESULT, for every profile
+	ShieldsUpChangeResult createFailed;
+	createFailed.requestedState = true;
+	for (const auto profile : {NET_FW_PROFILE2_PUBLIC, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_DOMAIN})
+	{
+		createFailed.profiles.push_back(MakeShieldsUpProfileChange(
+		    profile,
+		    ShieldsUpSetStatus::Failed,
+		    REGDB_E_CLASSNOTREG,
+		    ShieldsUpSetOperation::CreatePolicy));
+	}
+	const std::vector<std::wstring> expectedCreateFailed{
+	    L" ** Failed to set BlockAllInboundTraffic for profile Public from INetFwPolicy2 (0x80040154) **\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x80040154) **\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Domain from INetFwPolicy2 (0x80040154) **\n"};
+	Check(
+	    GetShieldsUpChangeConsoleLines(createFailed) == expectedCreateFailed,
+	    "a failed policy creation prints the failure line for each profile");
+
+	// the expected failure line is what the earlier printf format (FirewallRules.cpp at 2bd5781) produced for an
+	// HRESULT with letters in its hex digits
+	char earlier[200]{};
+	std::snprintf(
+	    earlier,
+	    sizeof(earlier),
+	    " ** Failed to set BlockAllInboundTraffic for profile %hs from INetFwPolicy2 (0x%lx) **\n",
+	    "Private",
+	    E_UNEXPECTED);
+	const std::string_view earlierLine(earlier);
+	Check(
+	    expectedEnabled[1] == std::wstring(earlierLine.begin(), earlierLine.end()),
+	    "the expected failure line is what the earlier %lx printf produced");
+	Check(GetShieldsUpChangeConsoleLines(ShieldsUpChangeResult{}).empty(), "no target profile prints no set line");
+}
+
+// Shields Up behavior 4: each target profile's readback comes from the first record with its name, ignoring case; a
+// record without the value is unavailable, never false; no record (or only a nameless one) is not collected
+void
+TestShieldsUpChangeReadback()
+{
+	ShieldsUpChangeResult change;
+	change.requestedState = true;
+	change.profiles = {
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_PUBLIC, ShieldsUpSetStatus::Succeeded, S_OK),
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_PRIVATE, ShieldsUpSetStatus::Succeeded, S_OK),
+	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_DOMAIN, ShieldsUpSetStatus::Failed, E_ACCESSDENIED)};
+	// a nameless record with a value must not stand in for the Domain profile, which has no record
+	const std::vector<FirewallProfileData> readback{
+	    MakeShieldsUpReadback(std::nullopt, true),
+	    MakeShieldsUpReadback(L"PRIVATE", std::nullopt),
+	    MakeShieldsUpReadback(L"public", false)};
+	const auto result = GetShieldsUpChangeResult(change, readback);
+	Check(
+	    result.requestedState && result.profiles.size() == 3,
+	    "the readback keeps the request and every target profile");
+	if (result.profiles.size() == 3)
+	{
+		const auto& publicProfile = result.profiles[0];
+		const auto& privateProfile = result.profiles[1];
+		const auto& domainProfile = result.profiles[2];
+		Check(
+		    publicProfile.profile == NET_FW_PROFILE2_PUBLIC && privateProfile.profile == NET_FW_PROFILE2_PRIVATE &&
+		        domainProfile.profile == NET_FW_PROFILE2_DOMAIN,
+		    "the readback keeps the target order, not the readback order");
+		Check(
+		    publicProfile.observation == ShieldsUpObservation::Observed && publicProfile.observedState == false,
+		    "a matched record's false value is observed as false, even though true was requested");
+		Check(
+		    privateProfile.observation == ShieldsUpObservation::Unavailable &&
+		        !privateProfile.observedState.has_value(),
+		    "a matched record without the value is unavailable with no value, never false");
+		Check(
+		    domainProfile.observation == ShieldsUpObservation::NotCollected && !domainProfile.observedState.has_value(),
+		    "a profile with no record, beside a nameless record, is not collected");
+		Check(
+		    publicProfile.setStatus == ShieldsUpSetStatus::Succeeded && publicProfile.error == S_OK &&
+		        domainProfile.setStatus == ShieldsUpSetStatus::Failed && domainProfile.error == E_ACCESSDENIED &&
+		        domainProfile.operation == ShieldsUpSetOperation::PutBlockAllInboundTraffic,
+		    "the readback keeps each profile's set outcome");
+	}
+
+	// profiles that were not targeted are ignored, and a matched true value is observed
+	ShieldsUpChangeResult domainOnly;
+	domainOnly.requestedState = false;
+	domainOnly.profiles = {MakeShieldsUpProfileChange(NET_FW_PROFILE2_DOMAIN, ShieldsUpSetStatus::Succeeded, S_OK)};
+	const auto domainResult = GetShieldsUpChangeResult(
+	    domainOnly,
+	    {MakeShieldsUpReadback(L"Public", false),
+	     MakeShieldsUpReadback(L"Private", std::nullopt),
+	     MakeShieldsUpReadback(L"dOmAiN", true)});
+	Check(
+	    !domainResult.requestedState && domainResult.profiles.size() == 1 &&
+	        domainResult.profiles[0].profile == NET_FW_PROFILE2_DOMAIN &&
+	        domainResult.profiles[0].observation == ShieldsUpObservation::Observed &&
+	        domainResult.profiles[0].observedState == true,
+	    "only the target profile is read back, matched by name in any case");
+
+	// only nameless records, or none at all
+	ShieldsUpChangeResult publicOnly;
+	publicOnly.requestedState = true;
+	publicOnly.profiles = {MakeShieldsUpProfileChange(NET_FW_PROFILE2_PUBLIC, ShieldsUpSetStatus::Succeeded, S_OK)};
+	for (const auto& records :
+	     {std::vector<FirewallProfileData>{MakeShieldsUpReadback(std::nullopt, true)},
+	      std::vector<FirewallProfileData>{}})
+	{
+		const auto publicResult = GetShieldsUpChangeResult(publicOnly, records);
+		Check(
+		    publicResult.profiles.size() == 1 &&
+		        publicResult.profiles[0].observation == ShieldsUpObservation::NotCollected &&
+		        !publicResult.profiles[0].observedState.has_value(),
+		    "a target with no named record is not collected");
+	}
+}
 } // namespace
 int
 wmain()
@@ -7278,6 +7571,10 @@ wmain()
 	TestWfpAnalysisLeavesInputsUnchanged();
 	TestWfpPartialCalloutEnumeration();
 	TestWfpConsoleBytesMatchTheEarlierPrintfCalls();
+	TestApplyShieldsUpChangeCallsTheSetterPerProfile();
+	TestApplyShieldsUpChangePolicyCreationFailure();
+	TestShieldsUpChangeConsoleLines();
+	TestShieldsUpChangeReadback();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

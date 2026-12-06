@@ -217,8 +217,7 @@ PrintUsage() noexcept
 	    "  -json <path> : Also write the results to UTF-8 JSON (overwrites path)\n"
 	    "                 Supports -analyze-rules, -clean-rules, -analyze-inbound-rules, -list-app-packages,\n"
 	    "                 -analyze-app-package-rules, -analyze-wfp, and Shields Up commands.\n"
-	    "                 -analyze-wfp and the two app-package commands must be used alone (apart from -verbose).\n"
-	    "                 A Shields Up change exports only the firewall profiles, and its result is marked partial.\n");
+	    "                 -analyze-wfp and the two app-package commands must be used alone (apart from -verbose).\n");
 }
 
 static int
@@ -809,10 +808,6 @@ try
 	if (jsonPath)
 	{
 		InitializeProfileJsonReport(jsonPath, std::vector<PCWSTR>(arguments.begin() + 1, arguments.end()));
-		if (ProfileJsonReportHasIncompleteCommand())
-		{
-			std::printf("  NOTE: JSON export of a Shields Up change currently includes only the firewall profiles.\n");
-		}
 	}
 	const auto exitCode = RunFwDiagnose(static_cast<int>(arguments.size()), arguments.data());
 
