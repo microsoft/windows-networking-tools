@@ -150,7 +150,7 @@ AnalyzeFilterRankings(
 	    byName,
 	    [](const NormalizedFirewallRule* lhs, const NormalizedFirewallRule* rhs)
 	    {
-		    return NormalizedString::AlphabeticalCompare(lhs->rule_name, rhs->rule_name) < 0;
+		    return IsOrderedByNameThenId(*lhs, *rhs);
 	    });
 
 	std::vector<RankedRuleName> ruleNames;

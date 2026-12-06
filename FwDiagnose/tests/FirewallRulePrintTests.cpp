@@ -1167,8 +1167,8 @@ TestFilterRankingsGroupAndOrderRuleNames()
 	const auto& alpha = summary.byFilterCount[1];
 	Check(
 	    alpha.ruleCount == 2 && alpha.filterCount == 5 && alpha.filterConditionCount == 0 &&
-	        alpha.ruleIds == std::vector<PCWSTR>{g_alpha_rule_id, nullptr},
-	    "rule names differing only in case are one entry with every rule ID, including null IDs");
+	        alpha.ruleIds == std::vector<PCWSTR>{nullptr, g_alpha_rule_id},
+	    "rule names differing only in case are one entry with every rule ID, a null ID first");
 	Check(
 	    PrintFilterRankings(summary) == L"\n  * Top 3 rule names by WFP filter count:\n"
 	                                    L"    [9 filters] 'gamma'\n"
@@ -1227,6 +1227,150 @@ TestFilterRankingsWithoutFilters()
 	Check(
 	    noRules.byFilterCount.empty() && PrintFilterRankings(noRules).empty(),
 	    "nothing is printed for a store without rules");
+}
+
+wchar_t g_same_name[] = L"Same";
+wchar_t g_same_upper_name[] = L"SAME";
+wchar_t g_same_lower_name[] = L"same";
+wchar_t g_order_rule_ids[6][8]{L"{o-a}", L"{o-b}", L"{o-c}", L"{o-d}", L"{o-e}", L"{o-f}"};
+
+//
+// MakeOrderRules
+//
+// Returns:
+//   Rules in an order no sort would produce: Same {o-c}, beta {o-a}, SAME (no ID), "" {o-e},
+//   same {o-b}, Alpha {o-f}, "" {o-d}. Three share the name "same" in different cases, and two
+//   have an empty name.
+//
+std::vector<FW_RULE>
+MakeOrderRules()
+{
+	const std::pair<PWSTR, PWSTR> rules[]{
+	    {g_same_name, g_order_rule_ids[2]},
+	    {g_beta_name, g_order_rule_ids[0]},
+	    {g_same_upper_name, nullptr},
+	    {g_empty_string, g_order_rule_ids[4]},
+	    {g_same_lower_name, g_order_rule_ids[1]},
+	    {g_alpha_name, g_order_rule_ids[5]},
+	    {g_empty_string, g_order_rule_ids[3]}};
+	std::vector<FW_RULE> fw_rules;
+	for (const auto& [name, rule_id] : rules)
+	{
+		auto fw_rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fw_rule.wszName = name;
+		fw_rule.wszRuleId = rule_id;
+		fw_rules.push_back(fw_rule);
+	}
+	return fw_rules;
+}
+
+//
+// SortedRuleIds
+//
+// Parameters:
+//   rules [in] - the rules to sort, in the order to present them to the sort
+//
+// Returns:
+//   The rule IDs after sorting the rules with IsOrderedByNameThenId.
+//
+std::vector<PCWSTR>
+SortedRuleIds(std::vector<const NormalizedFirewallRule*> rules)
+{
+	std::ranges::sort(
+	    rules,
+	    [](const NormalizedFirewallRule* lhs, const NormalizedFirewallRule* rhs)
+	    {
+		    return IsOrderedByNameThenId(*lhs, *rhs);
+	    });
+	std::vector<PCWSTR> rule_ids;
+	for (const auto rule : rules)
+	{
+		rule_ids.push_back(rule->fw_rule->wszRuleId);
+	}
+	return rule_ids;
+}
+
+//
+// TestRulesOrderedByNameThenId
+//
+// Checks that IsOrderedByNameThenId orders rules by name, ignoring case, then by rule ID with a
+// missing ID first, and that sorting with it gives the same order for forward and reversed input.
+//
+void
+TestRulesOrderedByNameThenId()
+{
+	const auto fw_rules = MakeOrderRules();
+	const auto rules = NormalizeRules(fw_rules);
+	const auto& same_c = rules[0];
+	const auto& beta_a = rules[1];
+	const auto& same_null = rules[2];
+	const auto& empty_e = rules[3];
+	const auto& same_b = rules[4];
+	const auto& alpha_f = rules[5];
+	const auto& empty_d = rules[6];
+
+	Check(
+	    IsOrderedByNameThenId(same_b, same_c) && !IsOrderedByNameThenId(same_c, same_b),
+	    "rules whose names differ only in case are ordered by rule ID, in either argument order");
+	Check(
+	    IsOrderedByNameThenId(same_null, same_b) && !IsOrderedByNameThenId(same_b, same_null),
+	    "a rule without a rule ID is ordered before a rule with the same name and a rule ID");
+	Check(
+	    !IsOrderedByNameThenId(same_null, same_null) && !IsOrderedByNameThenId(same_b, same_b),
+	    "a rule is not ordered before itself, with or without a rule ID");
+	Check(
+	    IsOrderedByNameThenId(alpha_f, beta_a) && !IsOrderedByNameThenId(beta_a, alpha_f) &&
+	        IsOrderedByNameThenId(beta_a, same_null) && !IsOrderedByNameThenId(same_null, beta_a),
+	    "different names are ordered by name, whatever their rule IDs");
+	Check(
+	    IsOrderedByNameThenId(empty_d, empty_e) && !IsOrderedByNameThenId(empty_e, empty_d) &&
+	        IsOrderedByNameThenId(empty_e, alpha_f),
+	    "rules with empty names are ordered by rule ID, before every named rule");
+
+	std::vector<const NormalizedFirewallRule*> forward;
+	for (const auto& rule : rules)
+	{
+		forward.push_back(&rule);
+	}
+	const std::vector<const NormalizedFirewallRule*> reversed(forward.rbegin(), forward.rend());
+	const std::vector<PCWSTR> expected{
+	    g_order_rule_ids[3],
+	    g_order_rule_ids[4],
+	    g_order_rule_ids[5],
+	    g_order_rule_ids[0],
+	    nullptr,
+	    g_order_rule_ids[1],
+	    g_order_rule_ids[2]};
+	Check(
+	    SortedRuleIds(forward) == expected && SortedRuleIds(reversed) == expected,
+	    "sorting by name then rule ID gives the same order for forward and reversed input");
+}
+
+//
+// TestFilterRankingsOrderSameNameRuleIds
+//
+// Checks that a filter-ranking entry lists the rule IDs of rules sharing its name in rule-ID
+// order, a missing ID first, whichever order the rules are given in.
+//
+void
+TestFilterRankingsOrderSameNameRuleIds()
+{
+	const auto fw_rules = MakeOrderRules();
+	const auto rules = NormalizeRules(fw_rules);
+	std::vector<FW_RULE> reversed_fw_rules(fw_rules.rbegin(), fw_rules.rend());
+	const auto reversed_rules = NormalizeRules(reversed_fw_rules);
+	const auto counter = [](const NormalizedString& name)
+	{
+		return std::wstring_view{name.value} == L"same" ? FilterCounts{9, 0} : FilterCounts{1, 0};
+	};
+
+	const std::vector<PCWSTR> expected{nullptr, g_order_rule_ids[1], g_order_rule_ids[2]};
+	const auto forward = AnalyzeFilterRankings(rules, S_OK, AnalysisOutput::Summary, counter);
+	const auto reversed = AnalyzeFilterRankings(reversed_rules, S_OK, AnalysisOutput::Summary, counter);
+	Check(
+	    !forward.byFilterCount.empty() && forward.byFilterCount[0].ruleIds == expected &&
+	        !reversed.byFilterCount.empty() && reversed.byFilterCount[0].ruleIds == expected,
+	    "a ranked rule name lists its rules' IDs in rule-ID order, a missing ID first, for either input order");
 }
 
 wchar_t g_duplicate_rule_ids[9][8]{L"{d1}", L"{d2}", L"{d3}", L"{d4}", L"{d5}", L"{d6}", L"{d7}", L"{d8}", L"{d9}"};
@@ -5992,6 +6136,8 @@ wmain()
 	TestUserOwnerAnalysisWithNullFindingFields();
 	TestFilterRankingsGroupAndOrderRuleNames();
 	TestFilterRankingsWithoutFilters();
+	TestRulesOrderedByNameThenId();
+	TestFilterRankingsOrderSameNameRuleIds();
 	TestDuplicateAnalysisFindsAndOrdersSets();
 	TestDuplicateAnalysisWithoutDuplicates();
 	TestDuplicateKeepChoices();

@@ -25,7 +25,7 @@ struct RankedRuleName
 	size_t ruleCount{};
 	size_t filterCount{};
 	size_t filterConditionCount{};
-	// in rule order; the pointers refer to the analyzed rules, which must outlive the rankings
+	// in rule ID order, a missing ID first; the pointers refer to the analyzed rules, which must outlive the rankings
 	std::vector<PCWSTR> ruleIds;
 };
 

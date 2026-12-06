@@ -422,6 +422,23 @@ GetRuleTextResolutionFailures(const std::vector<NormalizedFirewallRule>& rules);
 std::wstring
 PrintRuleTextResolutionFailures(const std::vector<RuleTextResolutionFailure>& failures);
 
+//
+// IsOrderedByNameThenId
+//
+// The order rules are reported in: by name, then by rule ID, so the order never depends on the order the
+// store enumerated the rules in.
+//
+// Parameters:
+//   lhs [in] - a rule
+//   rhs [in] - another rule
+//
+// Returns:
+//   true when lhs belongs before rhs: alphabetically by normalized name (NormalizedString::AlphabeticalCompare),
+//   then by rule ID as for wcscmp, a missing rule ID first.
+//
+bool
+IsOrderedByNameThenId(const NormalizedFirewallRule& lhs, const NormalizedFirewallRule& rhs) noexcept;
+
 inline int
 CompareFlagsIgnoringActive(_In_ const FW_RULE* lhs, _In_ const FW_RULE* rhs) noexcept
 {

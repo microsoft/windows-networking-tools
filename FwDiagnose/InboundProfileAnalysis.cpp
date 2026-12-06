@@ -4,7 +4,6 @@
 #include "InboundProfileAnalysis.h"
 
 #include <algorithm>
-#include <cwchar>
 #include <format>
 #include <string_view>
 #include <utility>
@@ -13,51 +12,6 @@
 
 namespace
 {
-//
-// CompareRuleIds
-//
-// Orders two rule IDs, treating a missing ID as before any other.
-//
-// Parameters:
-//   lhs [in] - a rule ID, or nullptr
-//   rhs [in] - a rule ID, or nullptr
-//
-// Returns:
-//   A negative value, zero, or a positive value, as for wcscmp.
-//
-int
-CompareRuleIds(PCWSTR lhs, PCWSTR rhs) noexcept
-{
-	if (!lhs || !rhs)
-	{
-		return (lhs ? 1 : 0) - (rhs ? 1 : 0);
-	}
-	return std::wcscmp(lhs, rhs);
-}
-
-//
-// IsOrderedByNameThenId
-//
-// The order of matched Public rules and of the rules in each target list.
-//
-// Parameters:
-//   lhs [in] - a rule
-//   rhs [in] - another rule
-//
-// Returns:
-//   true when lhs belongs before rhs: alphabetically by normalized name, then by rule ID.
-//
-bool
-IsOrderedByNameThenId(const NormalizedFirewallRule& lhs, const NormalizedFirewallRule& rhs) noexcept
-{
-	const auto names = NormalizedString::AlphabeticalCompare(lhs.rule_name, rhs.rule_name);
-	if (names != 0)
-	{
-		return names < 0;
-	}
-	return CompareRuleIds(lhs.fw_rule->wszRuleId, rhs.fw_rule->wszRuleId) < 0;
-}
-
 //
 // GetComparisonPolicy
 //

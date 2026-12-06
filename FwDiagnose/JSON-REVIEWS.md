@@ -990,4 +990,4 @@ The store record, after `cleanup` and before `ruleCount`:
 
 - The build had no warnings, all three test executables passed, and the read-only `-analyze-rules -json` runs, with and without `-verbose`, completed. The verbose JSON had 269 rule entries, each with `resolvedName` and `resolvedDescription` and none with a resolution diagnostic, and every analyzed store's `ruleTextResolutionFailures` list was empty.
 - V-1 (Low): the new `ReturnJsonRuleTextDiagnosticObject` uses the `Return` prefix. Accepted by the user and deferred to the `Return` to `Get` rename (JSON-OUTPUT-PLAN.md, What to do next, item 4).
-- SR-1 (Low, predates this change): string-resource paths are not restricted to local files before `LoadLibraryExW`. Deferred to a separate hardening change (JSON-OUTPUT-PLAN.md, What to do next, item 6).
+- SR-1 (Low, predates this change): string-resource paths are not restricted to local files before `LoadLibraryExW`. Dropped by the user's decision on 2026-12-05: FwDiagnose does not check whether a referenced file is local or remote; it resolves whatever the rule specifies and reports the string or an error (JSON-OUTPUT-PLAN.md, What to do next, item 6).

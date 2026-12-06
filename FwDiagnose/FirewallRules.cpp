@@ -575,7 +575,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 //
 // SortRulesByName
 //
-// Sorts rules alphabetically by name, ignoring case, the order the later analyses report them in.
+// Sorts rules alphabetically by name, ignoring case, then by rule ID (IsOrderedByNameThenId), the order the later
+// analyses report them in.
 //
 // Parameters:
 //   normalized_rules [in, out] - the store's rules, sorted in place
@@ -583,13 +584,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 static void
 SortRulesByName(std::vector<NormalizedFirewallRule>& normalized_rules)
 {
-	// the analyses that follow report rules in name order
-	std::ranges::sort(
-	    normalized_rules,
-	    [](const NormalizedFirewallRule& lhs, const NormalizedFirewallRule& rhs) noexcept
-	    {
-		    return NormalizedString::AlphabeticalCompare(lhs.rule_name, rhs.rule_name) < 0;
-	    });
+	// the analyses that follow report rules in this order
+	std::ranges::sort(normalized_rules, IsOrderedByNameThenId);
 }
 
 //

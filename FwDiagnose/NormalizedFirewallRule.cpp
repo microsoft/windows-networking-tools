@@ -2,6 +2,7 @@
 #include <span>
 #include <string>
 #include <cstdint>
+#include <cwchar>
 #include <string_view>
 #include <vector>
 
@@ -2530,4 +2531,51 @@ PrintRuleTextResolutionFailures(const std::vector<RuleTextResolutionFailure>& fa
 		text += L'\n';
 	}
 	return text;
+}
+
+//
+// CompareRuleIds
+//
+// Orders two rule IDs, treating a missing ID as before any other.
+//
+// Parameters:
+//   lhs [in] - a rule ID, or nullptr
+//   rhs [in] - a rule ID, or nullptr
+//
+// Returns:
+//   A negative value, zero, or a positive value, as for wcscmp.
+//
+static int
+CompareRuleIds(PCWSTR lhs, PCWSTR rhs) noexcept
+{
+	if (!lhs || !rhs)
+	{
+		return (lhs ? 1 : 0) - (rhs ? 1 : 0);
+	}
+	return std::wcscmp(lhs, rhs);
+}
+
+//
+// IsOrderedByNameThenId
+//
+// The order rules are reported in: by name, then by rule ID, so the order never depends on the order the
+// store enumerated the rules in.
+//
+// Parameters:
+//   lhs [in] - a rule
+//   rhs [in] - another rule
+//
+// Returns:
+//   true when lhs belongs before rhs: alphabetically by normalized name (NormalizedString::AlphabeticalCompare),
+//   then by rule ID as for wcscmp, a missing rule ID first.
+//
+bool
+IsOrderedByNameThenId(const NormalizedFirewallRule& lhs, const NormalizedFirewallRule& rhs) noexcept
+{
+	const auto names = NormalizedString::AlphabeticalCompare(lhs.rule_name, rhs.rule_name);
+	if (names != 0)
+	{
+		return names < 0;
+	}
+	return CompareRuleIds(lhs.fw_rule->wszRuleId, rhs.fw_rule->wszRuleId) < 0;
 }

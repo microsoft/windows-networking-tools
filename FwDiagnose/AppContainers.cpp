@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <tuple>
@@ -18,6 +19,19 @@
 #include "NormalizedFirewallRule.h"
 
 static AppPackageInventoryResult g_app_package_inventory;
+
+namespace
+{
+// the normalized names of one package in g_app_package_inventory, for FindPackageFamilyName
+struct PackageLookupNames
+{
+	NormalizedString familyName;
+	NormalizedString fullName;
+};
+} // namespace
+
+// index-aligned with g_app_package_inventory.packages; both are replaced together by LoadAllAppPackages
+static std::vector<PackageLookupNames> g_app_package_lookup_names;
 
 //
 // GetAppPackagesLoadResult
@@ -87,7 +101,8 @@ GetAppPackageRecord(const AppContainerPackage& package)
 // LoadAllAppPackages
 //
 // Collects packages into a fresh local result and replaces the shared inventory snapshot, including on empty
-// success or collection failure.
+// success or collection failure. The normalized package names used by FindPackageFamilyName are built from the
+// same result and replaced with it.
 //
 void
 LoadAllAppPackages() noexcept
@@ -148,11 +163,20 @@ LoadAllAppPackages() noexcept
 
 	try
 	{
-		g_app_package_inventory =
-		    GetAppPackageInventoryResult(std::move(records), enumerationStatus, enumerationError);
+		auto inventory = GetAppPackageInventoryResult(std::move(records), enumerationStatus, enumerationError);
+		std::vector<PackageLookupNames> lookupNames;
+		lookupNames.reserve(inventory.packages.size());
+		for (const auto& package : inventory.packages)
+		{
+			lookupNames.push_back(
+			    {NormalizedString::Create(package.familyName), NormalizedString::Create(package.fullName)});
+		}
+		g_app_package_inventory = std::move(inventory);
+		g_app_package_lookup_names = std::move(lookupNames);
 	}
 	catch (...)
 	{
+		g_app_package_lookup_names.clear();
 		g_app_package_inventory = {};
 		g_app_package_inventory.status = AppPackageInventoryStatus::Failed;
 		g_app_package_inventory.enumerationError = wil::ResultFromCaughtException();
@@ -239,54 +263,25 @@ FindPackageSid(PCWSTR package_sid) noexcept
 	return {{}, AppContainerName::None};
 }
 
-//
-// PackageNameMatches
-//
-// Compares a plain package name to a normalized lookup name without allocating, preserving the lookup's noexcept
-// contract.
-//
-// Parameters:
-//   package_name    [in] - the package name from the plain-data snapshot
-//   normalized_name [in] - the normalized value used by package analysis
-//
-// Returns:
-//   true when the names compare equal ignoring case.
-//
-static bool
-PackageNameMatches(const std::wstring& package_name, const NormalizedString& normalized_name) noexcept
-{
-	if (package_name.size() != normalized_name.value.size())
-	{
-		return false;
-	}
-	if (package_name.empty())
-	{
-		return true;
-	}
-
-	return CompareStringOrdinal(
-	           package_name.c_str(),
-	           static_cast<int>(package_name.size()),
-	           normalized_name.value.c_str(),
-	           static_cast<int>(normalized_name.value.size()),
-	           TRUE) == CSTR_EQUAL;
-}
-
 // return {family_name, AppContainerName}
+// compares against the normalized names built with the inventory snapshot, ignoring case; no comparison allocates
 std::tuple<std::wstring, AppContainerName>
 FindPackageFamilyName(const NormalizedString& package_family_name) noexcept
 {
 	const auto& app_packages = GetAppPackageInventorySnapshot().packages;
-	for (const auto& package : app_packages)
+	WI_ASSERT(app_packages.size() == g_app_package_lookup_names.size());
+	const auto package_count = std::min(app_packages.size(), g_app_package_lookup_names.size());
+	for (size_t index = 0; index < package_count; ++index)
 	{
-		if (PackageNameMatches(package.familyName, package_family_name))
+		const auto& lookup_names = g_app_package_lookup_names[index];
+		if (lookup_names.familyName == package_family_name)
 		{
-			return {package.familyName, AppContainerName::FamilyName};
+			return {app_packages[index].familyName, AppContainerName::FamilyName};
 		}
-		if (PackageNameMatches(package.fullName, package_family_name))
+		if (lookup_names.fullName == package_family_name)
 		{
 			WI_ASSERT(false);
-			return {package.fullName, AppContainerName::FullName};
+			return {app_packages[index].fullName, AppContainerName::FullName};
 		}
 	}
 	return {{}, AppContainerName::None};

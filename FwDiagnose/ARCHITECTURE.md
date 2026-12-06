@@ -127,7 +127,7 @@ The rule ID, name, description, and schema version are **excluded**, which is wh
 
 ### Rules and filters
 
-The only link from a firewall rule to its WFP filters is the display name, so filter counts are by name and not exact. `AnalyzeFilterRankings` groups rules by normalized name and counts filters once per name. The counts span every WFP filter on the machine, not only the store being analyzed. `WfpFiltersLoadResult` reports whether the last `LoadWfpFilters` read every filter, so a failure is reported rather than producing empty rankings.
+The only link from a firewall rule to its WFP filters is the display name, so filter counts are by name and not exact. `AnalyzeFilterRankings` groups rules by normalized name and counts filters once per name, and lists each name's rule IDs in rule-ID order. The counts span every WFP filter on the machine, not only the store being analyzed. `WfpFiltersLoadResult` reports whether the last `LoadWfpFilters` read every filter, so a failure is reported rather than producing empty rankings.
 
 ### WFP notes
 
@@ -198,7 +198,7 @@ Found by reading the code; none were reproduced by running the tool. The rows we
 | Issue | Location |
 |---|---|
 | `DebugBreak()` in the shared ETW record parser; without a debugger the process crashes, and a C++ `try` does not catch it. | `ctl\ctEtwRecord.hpp` |
-| Output order may depend on enumeration order. Order independence is a tool-wide goal ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "Console and JSON agreement"), but only `-analyze-inbound-rules` (Review 10) has been checked. The load-time sort uses `RuleDetailsComparison` with an unstable `std::ranges::sort` and no rule-ID tie-break, so rules that compare equal (such as duplicates, which differ only in rule ID, name, or description) keep enumeration order. Audit the other commands' lists. | `LoadFirewallRulesFromStore` |
+| Output order may depend on enumeration order. Order independence is a tool-wide goal ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "Console and JSON agreement"). `-analyze-inbound-rules` (Review 10), `-analyze-rules`, and `-clean-rules` have been checked: their rule lists use `IsOrderedByNameThenId` (name, then rule ID), and `SortRulesByName` reorders the rules that way before the `-analyze-rules` phases. The load-time sort still uses `RuleDetailsComparison` with an unstable `std::ranges::sort` and no rule-ID tie-break, so rules that compare equal (such as duplicates, which differ only in rule ID, name, or description) keep enumeration order until they are reordered. Audit the other commands' lists. | `LoadFirewallRulesFromStore` |
 | The deletion header says `s` skips deleting any more rules from this store, but it skips only the rest of that category; the next category prompts again. | `PrintDeletionHeader` |
 | After `a` in the duplicate phase, each set whose rules have different names still asks which name to keep, so `a` does not mean no more prompts. | `DeleteDuplicateRules` |
 | Under `-clean-rules`, the read-only stores are skipped without analysis, although the `StoreAllowsOnlyReadAccess` comment and the skip message suggest they are still reported on. | `ProcessFirewallRules` |
