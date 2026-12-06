@@ -245,7 +245,7 @@ Done. The tester-owned tests (T1-T17 and T3b) pass, and the full review passed a
 
 ## Review 13: Shields Up change
 
-Status: implemented 2026-12-05; review pending.
+Status: implemented 2026-12-05 on top of `2bd5781`, committed as `96dda2b` after the full review passed. `2e24b04` then creates the policy object with `wil::CoCreateInstance` instead of a direct `CoCreateInstance` call, with no change in behavior. The tester-owned tests ([TESTING-PLAN.md](TESTING-PLAN.md)) are written and pass.
 
 `-enable-shields-up[:profile]` and `-disable-shields-up[:profile]` with `-json` write one `shields_up_change` result. The new stateless `ShieldsUpChange` module (`ShieldsUpChange.h`, `ShieldsUpChange.cpp`) has:
 

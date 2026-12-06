@@ -89,4 +89,4 @@ New-Item -ItemType Directory -Force $o | Out-Null
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `86badaf`. They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.
+These documents describe the source at commit `2e24b04`. They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.

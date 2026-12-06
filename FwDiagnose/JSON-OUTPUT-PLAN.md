@@ -2,7 +2,7 @@
 
 ## Current status and next steps
 
-Last updated 2026-12-05, on branch `khorton/FirewallRuleAnalysis`. The latest code commit is `86badaf`, which adds `-analyze-wfp` JSON output (Review 12) after its full review passed. Earlier history is in [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md).
+Last updated 2026-12-06, on branch `khorton/FirewallRuleAnalysis`. The latest code commit is `2e24b04`, which creates the Shields Up policy object with `wil::CoCreateInstance`; it follows `96dda2b`, which adds the Shields Up change JSON output (Review 13) after its full review passed. Earlier history is in [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md).
 
 ### Where we left off
 
@@ -13,6 +13,7 @@ Last updated 2026-12-05, on branch `khorton/FirewallRuleAnalysis`. The latest co
 - Tests: `NormalizedStringTests`, `FirewallRulePrintTests`, `ProfileJsonReportTests`, and `WfpEventPrintTests` all pass.
 - Callout removal and restore signaling are explicitly out of scope for JSON output. Do not change their command behavior, parsing, console output, or restoration paths as part of this plan.
 - `-analyze-wfp` JSON (2026-12-05, item 3 below; Review 12 in [JSON-REVIEWS.md](JSON-REVIEWS.md)): implemented against `3bbf85e` and committed as `86badaf` after the full review passed. The new stateless `WfpAnalysis` module (`AnalyzeWfp`, `GetWfpAnalysisConsoleLines`) builds one result from copies of the loaded WFP objects; the console and the `analyze_wfp` JSON result are both written from it. The `Write*`/`Print*FilterDetails` printers in the WFP loader modules are removed. The loaders record the step at which they failed (`WfpObjectLoadResult`), and callouts are classified per key (`IsBuiltInCalloutKey`). The Debug/x64 build, all four test executables, and the byte-level console comparison against a `3bbf85e` binary passed: the console is byte-identical except for the three documented changes (filter-ID order under each callout and of the unresolved-callout warnings when combined with `-analyze-rules` or `-clean-rules`, the `-?` lines, and per-key callout classification after a failed callout enumeration). The tester-owned tests (T1-T17 and T3b, [TESTING-PLAN.md](TESTING-PLAN.md#wfp-analysis)) are written and pass.
+- Shields Up change JSON (2026-12-06, item 3 below; Review 13 in [JSON-REVIEWS.md](JSON-REVIEWS.md)): implemented against `2bd5781` and committed as `96dda2b` after the full review passed. The new stateless `ShieldsUpChange` module (`ApplyShieldsUpChange`, `GetShieldsUpChangeConsoleLines`, `GetShieldsUpChangeResult`) builds one result that the console lines and the `shields_up_change` JSON result are both written from. The Debug/x64 build, all four test executables, and the byte-level console comparison against a `2bd5781` binary passed; the console is byte-identical except for the three documented changes. The tester-owned tests ([TESTING-PLAN.md](TESTING-PLAN.md)) are written and pass. `2e24b04` then replaced the direct `CoCreateInstance` call with `wil::CoCreateInstance`, with no change in behavior (targeted security-sdl and bug-hunter review passed). No Shields Up change was run on the development machine; that needs a dedicated VM.
 - Earlier entries (the `450c7e2` Resume baseline, the duplicate-deletion fix, Reviews 8-11, the package reports, the `e0917a9` cleanup, and items 6-8 at `4e4b40b`) are in [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md#where-we-left-off-earlier-entries).
 
 ### What to do next, in order
@@ -22,8 +23,7 @@ Finished items keep their numbers; their full text is in [JSON-OUTPUT-PLAN-ARCHI
 1. **Review 10 commit**: done, `c1d4855`.
 2. **Resolved rule names in the JSON**: done, `95acc5b` (Review 11).
 3. **Remaining command reports**, consolidating related work when it reduces repeated collection, testing, and review without merging command semantics:
-   - Done: the package commands (`085ff8e`) and `-analyze-wfp` (`86badaf`); see [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md#item-3-finished-parts).
-   - Then Shields Up outcomes: implemented as Review 13 in [JSON-REVIEWS.md](JSON-REVIEWS.md); review pending.
+   - Done: the package commands (`085ff8e`), `-analyze-wfp` (`86badaf`) and Shields Up outcomes (`96dda2b`, Review 13 in [JSON-REVIEWS.md](JSON-REVIEWS.md)); see [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md#item-3-finished-parts).
 4. **Rename `Return` functions to `Get`**: done, in `e0917a9`.
 5. **Exception-safety and test follow-ups**: done, in `e0917a9`.
 6. **Restrict string-resource loading to local paths**: dropped by the user's decision on 2026-12-05; the accepted risk: `LoadStringResourceModule` (`NormalizedFirewallRule.cpp`) loads the path a rule names, so a UNC path makes the elevated process connect to that host; writing such a rule normally needs administrator rights.
@@ -32,6 +32,8 @@ Finished items keep their numbers; their full text is in [JSON-OUTPUT-PLAN-ARCHI
 9. **Lambda-capture convention in `.github/copilot-instructions.md`**: done, in `e0917a9`.
 10. **Later:** `-jsonl` for `-wfp-events` and `-tcpip-events` (sections 4-6), and formal JSON Schema files (section 7, step 1).
 11. **Follow-up:** keep an empty callout name in the WFP loader instead of substituting `(no name)`, so the JSON can tell the two apart (see the `-analyze-wfp` callout entry text under "name is the name as loaded" in the schema section).
+12. **Follow-up (Review 13, D3):** reject conflicting Shields Up options (for example, enable and disable together) before the `-json` file is created. Today the file is created and the run is `failed`. Moving the check earlier changes the console and needs its own decision.
+13. **Follow-up (Review 13, D5):** add `observedMatchesRequest` to each Shields Up profile entry, so a succeeded set whose readback differs from the request can be found without comparing fields.
 
 ### How each review is done
 
