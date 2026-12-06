@@ -180,7 +180,7 @@ Otherwise, the safe smoke test is `FwDiagnose.exe -?`, which exits before loadin
 
 ## Known issues
 
-Found by reading the code; none were reproduced by running the tool. The rows were last checked at commit `6ca81b1`, except the order-dependence and indirect-name rows, added at `d1201f7` during Review 10.
+Found by reading the code; none were reproduced by running the tool. The rows were last checked at commit `6ca81b1`, except the indirect-name row, added at `d1201f7` during Review 10, and the order-dependence row, added at `d1201f7` and re-checked at `4e4b40b`.
 
 ### High impact
 
