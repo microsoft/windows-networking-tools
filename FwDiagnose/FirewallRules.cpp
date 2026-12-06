@@ -1568,8 +1568,15 @@ ProcessShieldsUp()
 
 	// a failure to create the policy is reported as the outcome of every profile, rather than ending the run
 	wil::com_ptr<INetFwPolicy2> firewallPolicy2;
-	const HRESULT policyError =
-	    CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(firewallPolicy2.put()));
+	HRESULT policyError = S_OK;
+	try
+	{
+		firewallPolicy2 = wil::CoCreateInstance<NetFwPolicy2, INetFwPolicy2>();
+	}
+	catch (...)
+	{
+		policyError = wil::ResultFromCaughtException();
+	}
 	const auto change = ApplyShieldsUpChange(
 	    profiles,
 	    enabled,
