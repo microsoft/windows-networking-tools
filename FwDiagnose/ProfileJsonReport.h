@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <optional>
 #include <vector>
 #include <cstdint>
@@ -20,6 +21,7 @@
 
 struct FirewallPolicyObjects;
 struct NormalizedFirewallRule;
+struct WfpAnalysisResult;
 struct RuleStatusCategory
 {
 	PCWSTR name;
@@ -156,3 +158,16 @@ WriteInboundProfileAnalysisJson(
 void
 WriteRuleTextResolutionFailuresJson(
     const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command);
+
+// registers the analyze_wfp result (partial, with empty data) so an exception before WriteWfpAnalysisJson leaves a
+// partial result; does nothing without -json
+void
+StartWfpAnalysisJson();
+
+// marks the analyze_wfp result failed with a firewall_admin_access_denied diagnostic; does nothing without -json
+void
+RecordWfpAnalysisFailure(HRESULT error, std::wstring_view message);
+
+// writes the analyze_wfp result data; verbose adds the callouts, sublayers, providers and filtersWithoutProviderCount
+void
+WriteWfpAnalysisJson(const WfpAnalysisResult& analysis, bool verbose);

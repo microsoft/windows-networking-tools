@@ -33,6 +33,26 @@ SortedLayerRelativePriority(const GUID& layer) noexcept;
 std::string
 FwpmLayerToString(const GUID& layerGuid);
 
+// the step a WFP loader was in; meaningful only when the load failed
+enum class WfpLoadStep : uint8_t
+{
+	// GetFwpmEngineHandle (FwpmEngineOpen0)
+	OpenEngine,
+	// Fwpm*CreateEnumHandle0
+	CreateEnumHandle,
+	// Fwpm*Enum0 pages and copying the entries (callouts: also classifying and sorting them)
+	Enumerate,
+	// callouts only: the ETW rundown, after every callout was enumerated and classified
+	ReadDriverNames,
+};
+
+// how the last load of one WFP object type ended
+struct WfpObjectLoadResult
+{
+	HRESULT error{S_OK};
+	WfpLoadStep step{WfpLoadStep::OpenEngine};
+};
+
 struct FilterDetails
 {
 	GUID filterKey;
@@ -92,10 +112,10 @@ LoadWfpFilters() noexcept;
 // S_OK, or why the last LoadWfpFilters could not read every filter
 HRESULT
 WfpFiltersLoadResult() noexcept;
+WfpObjectLoadResult
+GetWfpFiltersLoadResult() noexcept;
 const std::vector<FilterDetails>&
 ReadWfpFilters() noexcept;
-void
-WriteWfpFilters();
 
 void
 UpdateCalloutsByFilterCounts() noexcept;
@@ -132,10 +152,10 @@ struct CalloutDetails
 
 void
 LoadWfpCallouts() noexcept;
+WfpObjectLoadResult
+GetWfpCalloutsLoadResult() noexcept;
 std::vector<CalloutDetails>&
 ReadWfpCallouts() noexcept;
-void
-WriteWfpCallouts();
 void
 WriteThirdPartyCalloutDetails() noexcept;
 
@@ -145,6 +165,9 @@ SortCalloutsByFilterCounts();
 void
 TemporarilyRemoveWfpCalloutFilters();
 
+// true when the key is a built-in callout or a firewall plumber callout; the rule the callout loader classifies by
+bool
+IsBuiltInCalloutKey(const GUID& calloutKey);
 std::wstring
 GetInternalCalloutString(const CalloutDetails& callout);
 std::wstring
@@ -167,10 +190,10 @@ struct SubLayerDetails
 
 void
 LoadWfpSubLayers() noexcept;
+WfpObjectLoadResult
+GetWfpSubLayersLoadResult() noexcept;
 const std::vector<SubLayerDetails>&
 ReadWfpSubLayers() noexcept;
-void
-WriteWfpSubLayers();
 void
 ResetSubLayerFilterCounts() noexcept;
 
@@ -180,8 +203,9 @@ std::wstring
 SublayerToString(const SubLayerDetails& sublayer);
 std::wstring
 SublayerToSimpleString(const SubLayerDetails& sublayer);
-void
-PrintSublayerFilterDetails();
+// the symbolic name of a built-in sublayer, or nullptr when the key is not a built-in sublayer
+PCWSTR
+GetBuiltInSublayerName(const GUID& subLayerKey) noexcept;
 
 // providers support
 struct ProviderDetails
@@ -197,10 +221,10 @@ struct ProviderDetails
 
 void
 LoadWfpProviders() noexcept;
+WfpObjectLoadResult
+GetWfpProvidersLoadResult() noexcept;
 const std::vector<ProviderDetails>&
 ReadWfpProviders() noexcept;
-void
-WriteWfpProviders();
 void
 ResetProviderFilterCounts() noexcept;
 
@@ -208,5 +232,6 @@ ProviderDetails&
 FindProvider(const GUID& providerKey);
 std::wstring
 ProviderToString(const ProviderDetails& provider);
-void
-PrintProviderFilterDetails();
+// the symbolic name of a built-in provider, or nullptr when the key is not a built-in provider
+PCWSTR
+GetBuiltInProviderName(const GUID& providerKey) noexcept;

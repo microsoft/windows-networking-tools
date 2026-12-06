@@ -15,6 +15,7 @@
 #include <wil/resource.h>
 
 static std::vector<ProviderDetails> g_all_providers;
+static WfpObjectLoadResult g_providers_load_result{};
 
 // internal providers
 constexpr GUID TEREDO_WFP_PROVIDER_GUID = {
@@ -132,10 +133,42 @@ ProviderToString(const ProviderDetails& provider)
 	return wil::str_printf<std::wstring>(L"%ls (no service name)", provider.displayName.c_str());
 }
 
+//
+// GetBuiltInProviderName
+//
+// Parameters:
+//   providerKey [in] - the provider key
+//
+// Returns:
+//   The symbolic name of the built-in provider, or nullptr when the key is not a built-in provider.
+//
+PCWSTR
+GetBuiltInProviderName(const GUID& providerKey) noexcept
+{
+	// BuiltInProvidersToString fails fast on a key it does not know
+	if (std::ranges::find(BuiltInProviders, providerKey) == std::end(BuiltInProviders))
+	{
+		return nullptr;
+	}
+	return BuiltInProvidersToString(providerKey);
+}
+
 const std::vector<ProviderDetails>&
 ReadWfpProviders() noexcept
 {
 	return g_all_providers;
+}
+
+//
+// GetWfpProvidersLoadResult
+//
+// Returns:
+//   How the last LoadWfpProviders ended: S_OK, or the error that stopped it and the step it was in.
+//
+WfpObjectLoadResult
+GetWfpProvidersLoadResult() noexcept
+{
+	return g_providers_load_result;
 }
 
 void
@@ -150,50 +183,14 @@ ResetProviderFilterCounts() noexcept
 }
 
 void
-WriteWfpProviders()
-{
-	std::printf(
-	    "\n"
-	    "**************************************************************************************\n"
-	    "                                     WFP Providers                                    \n"
-	    "**************************************************************************************\n");
-	std::printf(
-	    "  * Total Providers: %zu\n"
-	    "  * Total 3rd party providers: %zd\n",
-	    g_all_providers.size(),
-	    std::ranges::count_if(
-	        g_all_providers,
-	        [](const ProviderDetails& provider)
-	        {
-		        return provider.is_third_party_provider;
-	        }));
-	for (const auto& provider : g_all_providers)
-	{
-		if (provider.is_third_party_provider)
-		{
-			std::printf(
-			    "      %ls\n",
-			    provider.displayName.empty() ? L"(no display name)"
-			                                 : GetEscapedConsoleText(provider.displayName).c_str());
-		}
-	}
-
-	if (VerboseOutputEnabled())
-	{
-		for (const auto& provider : g_all_providers)
-		{
-			std::printf("    %ls\n", GetEscapedConsoleText(ProviderToString(provider)).c_str());
-		}
-	}
-}
-
-void
 LoadWfpProviders() noexcept
 try
 {
 	g_all_providers.clear();
+	g_providers_load_result = {};
 
 	HANDLE engine_handle = GetFwpmEngineHandle();
+	g_providers_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmProviderCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
 	if (fwpm_error != ERROR_SUCCESS)
@@ -207,6 +204,7 @@ try
 		    FwpmProviderDestroyEnumHandle0(engine_handle, enum_handle);
 	    });
 
+	g_providers_load_result.step = WfpLoadStep::Enumerate;
 	for (;;)
 	{
 		FWPM_PROVIDER0** entries{};
@@ -277,6 +275,7 @@ try
 }
 catch (const std::exception& e)
 {
+	g_providers_load_result.error = wil::ResultFromCaughtException();
 	std::printf("*** Exception occurred while reading providers : %hs\n", e.what());
 }
 
@@ -289,34 +288,4 @@ FindProvider(const GUID& providerKey)
 		return *found_provider;
 	}
 	THROW_WIN32(ERROR_NOT_FOUND);
-}
-
-void
-PrintProviderFilterDetails()
-{
-	// sort by filter counts, then print the details
-	std::ranges::sort(
-	    g_all_providers,
-	    [](const ProviderDetails& left, const ProviderDetails& right)
-	    {
-		    return (left.filterCount + left.disabledFilterCount + left.persistentFilterCount) >
-		           (right.filterCount + right.disabledFilterCount + right.persistentFilterCount);
-	    });
-
-	for (const auto& provider : g_all_providers)
-	{
-		if (provider.filterCount + provider.disabledFilterCount + provider.persistentFilterCount == 0)
-		{
-			continue;
-		}
-
-		const auto built_in_provider_string = GetEscapedConsoleText(ProviderToString(provider));
-		std::printf(
-		    "    %ls : [filter count: %zu] %ls (disabled filters: %zu, persistent filters: %zu)\n",
-		    GuidToString(provider.providerKey).c_str(),
-		    provider.filterCount,
-		    built_in_provider_string.c_str(),
-		    provider.disabledFilterCount,
-		    provider.persistentFilterCount);
-	}
 }

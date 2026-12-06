@@ -21,6 +21,7 @@
 #include <wil/resource.h>
 
 static std::vector<CalloutDetails> g_all_callouts;
+static WfpObjectLoadResult g_callouts_load_result{};
 
 static wil::unique_event g_callouts_loaded_event{wil::EventOptions::ManualReset};
 
@@ -213,6 +214,29 @@ const GUID BuiltInCallouts[] = {
 static PCWSTR
 BuiltInCalloutsToString(const GUID& guid) noexcept;
 
+//
+// IsBuiltInCalloutKey
+//
+// Classifies a callout by its key alone, so the answer holds for every collected callout even when the
+// enumeration stopped early. A firewall plumber key with an unknown type fails fast, as FirewallPlumberCalloutKey does.
+//
+// Parameters:
+//   calloutKey [in] - the callout key
+//
+// Returns:
+//   true when the key is in the built-in callout table or is a firewall plumber callout.
+//
+bool
+IsBuiltInCalloutKey(const GUID& calloutKey)
+{
+	if (std::ranges::find(BuiltInCallouts, calloutKey) != std::end(BuiltInCallouts))
+	{
+		return true;
+	}
+
+	return !FirewallPlumberCalloutKey(calloutKey).empty();
+}
+
 std::wstring
 GetInternalCalloutString(const CalloutDetails& callout)
 {
@@ -279,6 +303,18 @@ ReadWfpCallouts() noexcept
 	return g_all_callouts;
 }
 
+//
+// GetWfpCalloutsLoadResult
+//
+// Returns:
+//   How the last LoadWfpCallouts ended: S_OK, or the error that stopped it and the step it was in.
+//
+WfpObjectLoadResult
+GetWfpCalloutsLoadResult() noexcept
+{
+	return g_callouts_load_result;
+}
+
 const std::vector<CalloutDetails>&
 SortCalloutsByFilterCounts()
 {
@@ -302,58 +338,14 @@ SortCalloutsByFilterCounts()
 }
 
 void
-WriteWfpCallouts()
-{
-	std::printf(
-	    "\n"
-	    "**************************************************************************************\n"
-	    "                                     WFP Callouts                                     \n"
-	    "**************************************************************************************\n");
-	std::printf(
-	    "  * Total callouts: %zu\n"
-	    "  * Total 3rd party callouts: %zd\n",
-	    g_all_callouts.size(),
-	    std::ranges::count_if(
-	        g_all_callouts,
-	        [](const CalloutDetails& callout)
-	        {
-		        return callout.is_third_party_callout;
-	        }));
-	for (const auto& callout : g_all_callouts)
-	{
-		if (callout.is_third_party_callout)
-		{
-			std::printf(
-			    "       %ls [callout id: %u] [%ls]\n",
-			    callout.name.empty() ? L"(no name)" : GetEscapedConsoleText(callout.name).c_str(),
-			    callout.callout_id,
-			    callout.driver_name.empty() ? L"(hidden)" : GetEscapedConsoleText(callout.driver_name).c_str());
-		}
-	}
-
-	if (VerboseOutputEnabled())
-	{
-		GUID current_layer_being_printed{};
-		for (const auto& callout : g_all_callouts)
-		{
-			if (current_layer_being_printed != callout.applicable_layer)
-			{
-				current_layer_being_printed = callout.applicable_layer;
-				std::printf("\n    %hs\n", callout.layer.c_str());
-			}
-
-			std::printf("      %ls\n", GetEscapedConsoleText(PrintCallout(callout)).c_str());
-		}
-	}
-}
-
-void
 LoadWfpCallouts() noexcept
 try
 {
 	g_all_callouts.clear();
+	g_callouts_load_result = {};
 
 	HANDLE engine_handle = GetFwpmEngineHandle();
+	g_callouts_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmCalloutCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
 	if (fwpm_error != ERROR_SUCCESS)
@@ -367,6 +359,7 @@ try
 		    FwpmCalloutDestroyEnumHandle0(engine_handle, enum_handle);
 	    });
 
+	g_callouts_load_result.step = WfpLoadStep::Enumerate;
 	for (;;)
 	{
 		FWPM_CALLOUT0** entries{};
@@ -410,17 +403,7 @@ try
 
 	for (auto& callout : g_all_callouts)
 	{
-		if (std::ranges::find(BuiltInCallouts, callout.callout_key) != std::end(BuiltInCallouts))
-		{
-			continue;
-		}
-
-		if (auto callout_key_string = FirewallPlumberCalloutKey(callout.callout_key); !callout_key_string.empty())
-		{
-			continue;
-		}
-
-		callout.is_third_party_callout = true;
+		callout.is_third_party_callout = !IsBuiltInCalloutKey(callout.callout_key);
 	}
 
 	std::ranges::sort(
@@ -430,6 +413,9 @@ try
 		    return SortedLayerRelativePriority(left.applicable_layer) <
 		           SortedLayerRelativePriority(right.applicable_layer);
 	    });
+
+	// every callout is enumerated and classified; only the driver names are left
+	g_callouts_load_result.step = WfpLoadStep::ReadDriverNames;
 
 	// Microsoft.Windows.Networking.WFP.Callout
 	static struct CalloutRundownDetails
@@ -506,6 +492,7 @@ try
 }
 catch (const std::exception& e)
 {
+	g_callouts_load_result.error = wil::ResultFromCaughtException();
 	std::printf("*** Exception occurred while reading callouts : %hs\n", e.what());
 }
 

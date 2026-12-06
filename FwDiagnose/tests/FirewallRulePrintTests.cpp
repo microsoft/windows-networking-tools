@@ -35,6 +35,7 @@
 #include "..\DuplicateAnalysis.h"
 #include "..\InboundProfileAnalysis.h"
 #include "..\AppPackageReferenceAnalysis.h"
+#include "..\WfpAnalysis.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -55,6 +56,58 @@ void
 RecordOperationFailure(HRESULT error) noexcept
 {
 	g_recorded_failures.push_back(error);
+}
+
+// The string helpers AnalyzeWfp calls from the WFP sources, which this test does not compile (they need a WFP
+// engine). Each result is derived from its input only; a key whose Data2 is WfpBuiltInMarker is a built-in key.
+constexpr unsigned short WfpBuiltInMarker = 1;
+
+bool
+IsBuiltInCalloutKey(const GUID& calloutKey)
+{
+	return calloutKey.Data2 == WfpBuiltInMarker;
+}
+
+std::wstring
+GetInternalCalloutString(const CalloutDetails& callout)
+{
+	return callout.callout_key.Data2 == WfpBuiltInMarker ? L"FWPM_CALLOUT_TEST" : L"";
+}
+
+std::wstring
+PrintCallout(const CalloutDetails& callout)
+{
+	return L"callout-text " + callout.name;
+}
+
+std::string
+FwpmLayerToString(const GUID& layerGuid)
+{
+	return std::format("LAYER_{:X}", layerGuid.Data1);
+}
+
+std::wstring
+SublayerToString(const SubLayerDetails& sublayer)
+{
+	return L"sublayer-text " + sublayer.displayName;
+}
+
+std::wstring
+ProviderToString(const ProviderDetails& provider)
+{
+	return L"provider-text " + provider.displayName;
+}
+
+PCWSTR
+GetBuiltInSublayerName(const GUID& subLayerKey) noexcept
+{
+	return subLayerKey.Data2 == WfpBuiltInMarker ? L"FWPM_SUBLAYER_TEST" : nullptr;
+}
+
+PCWSTR
+GetBuiltInProviderName(const GUID& providerKey) noexcept
+{
+	return providerKey.Data2 == WfpBuiltInMarker ? L"FWPM_PROVIDER_TEST" : nullptr;
 }
 
 namespace
@@ -6111,6 +6164,1033 @@ TestAppPackageReferenceClassificationAndOrdering()
 	        std::wstring_view(GetAppPackageInventoryStatusName(AppPackageInventoryStatus::Failed)) == L"failed",
 	    "inventory status names are stable for JSON");
 }
+
+constexpr GUID
+WfpGuid(unsigned long id, unsigned short marker = 0) noexcept
+{
+	return GUID{id, marker, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
+}
+
+constexpr unsigned long WfpLayerA = 0xA1;
+constexpr unsigned long WfpLayerB = 0xA2;
+
+constexpr GUID WfpContosoCallout = WfpGuid(0x10);
+constexpr GUID WfpBuiltInCallout = WfpGuid(0x20, WfpBuiltInMarker);
+constexpr GUID WfpFabrikamCallout = WfpGuid(0x30);
+constexpr GUID WfpWoodgroveCallout = WfpGuid(0x40);
+constexpr GUID WfpMissingCallout = WfpGuid(0xDD);
+constexpr GUID WfpBuiltInSublayer = WfpGuid(0x50, WfpBuiltInMarker);
+constexpr GUID WfpContosoSublayer = WfpGuid(0x60);
+constexpr GUID WfpEmptySublayer = WfpGuid(0x70);
+constexpr GUID WfpUncollectedSublayer = WfpGuid(0xEE);
+constexpr GUID WfpBuiltInProvider = WfpGuid(0x80, WfpBuiltInMarker);
+constexpr GUID WfpContosoProvider = WfpGuid(0x90);
+constexpr GUID WfpIdleProvider = WfpGuid(0xA0);
+
+constexpr auto WfpCalloutsBanner =
+    L"\n"
+    L"**************************************************************************************\n"
+    L"                                     WFP Callouts                                     \n"
+    L"**************************************************************************************\n";
+constexpr auto WfpSublayersBanner =
+    L"\n"
+    L"**************************************************************************************\n"
+    L"                                     WFP Sublayers                                    \n"
+    L"**************************************************************************************\n";
+constexpr auto WfpProvidersBanner =
+    L"\n"
+    L"**************************************************************************************\n"
+    L"                                     WFP Providers                                    \n"
+    L"**************************************************************************************\n";
+constexpr auto WfpFiltersBanner =
+    L"\n"
+    L"**************************************************************************************\n"
+    L"                                     WFP Filters                                      \n"
+    L"**************************************************************************************\n";
+
+CalloutDetails
+MakeWfpCallout(const GUID& key, uint32_t calloutId, unsigned long layer, std::wstring name, std::wstring driverName)
+{
+	return CalloutDetails{
+	    .callout_key = key,
+	    .applicable_layer = WfpGuid(layer),
+	    .callout_id = calloutId,
+	    .layer = FwpmLayerToString(WfpGuid(layer)),
+	    .name = std::move(name),
+	    .driver_name = std::move(driverName),
+	    .is_third_party_callout = !IsBuiltInCalloutKey(key),
+	};
+}
+
+FilterDetails
+MakeWfpFilter(
+    UINT64 filterId,
+    const GUID& filterKey,
+    std::wstring name,
+    unsigned long layer,
+    const GUID& subLayerKey,
+    std::optional<GUID> calloutKey,
+    UINT32 flags = 0,
+    std::optional<GUID> providerKey = std::nullopt)
+{
+	FilterDetails filter{};
+	filter.filterKey = filterKey;
+	filter.filterId = filterId;
+	filter.layerKey = WfpGuid(layer);
+	filter.subLayerKey = subLayerKey;
+	// set directly: NormalizedString::Create would lowercase the name
+	filter.name.value = std::move(name);
+	filter.flags = flags;
+	filter.providerKey = providerKey;
+	if (calloutKey.has_value())
+	{
+		filter.action_type.type = FWP_ACTION_CALLOUT_TERMINATING;
+		filter.action_type.calloutKey = calloutKey.value();
+	}
+	else
+	{
+		filter.action_type.type = FWP_ACTION_PERMIT;
+	}
+	return filter;
+}
+
+struct WfpFixture
+{
+	std::vector<CalloutDetails> callouts;
+	std::vector<SubLayerDetails> sublayers;
+	std::vector<ProviderDetails> providers;
+	std::vector<FilterDetails> filters;
+};
+
+// the fixture's filters in filter-ID order, then key order for the two with ID 30; filter names sort differently
+std::vector<FilterDetails>
+MakeWfpFiltersInIdOrder()
+{
+	std::vector<FilterDetails> filters;
+	filters.push_back(MakeWfpFilter(
+	    10,
+	    WfpGuid(0x100),
+	    L"zulu inspect",
+	    WfpLayerB,
+	    WfpBuiltInSublayer,
+	    WfpContosoCallout,
+	    FWPM_FILTER_FLAG_DISABLED | FWPM_FILTER_FLAG_PERSISTENT));
+	filters.push_back(MakeWfpFilter(
+	    20,
+	    WfpGuid(0x200),
+	    L"mid builtin",
+	    WfpLayerB,
+	    WfpBuiltInSublayer,
+	    WfpBuiltInCallout,
+	    0,
+	    WfpBuiltInProvider));
+	filters.push_back(MakeWfpFilter(
+	    30,
+	    WfpGuid(0x331),
+	    L"zeta inspect",
+	    WfpLayerA,
+	    WfpContosoSublayer,
+	    WfpContosoCallout,
+	    0,
+	    WfpContosoProvider));
+	filters.push_back(
+	    MakeWfpFilter(30, WfpGuid(0x332), L"theta inspect", WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
+	filters.push_back(
+	    MakeWfpFilter(40, WfpGuid(0x400), L"woodgrove one", WfpLayerB, WfpUncollectedSublayer, WfpWoodgroveCallout));
+	filters.push_back(MakeWfpFilter(
+	    50,
+	    WfpGuid(0x500),
+	    L"plain permit",
+	    WfpLayerA,
+	    WfpBuiltInSublayer,
+	    std::nullopt,
+	    FWPM_FILTER_FLAG_PERSISTENT));
+	filters.push_back(
+	    MakeWfpFilter(60, WfpGuid(0x600), L"missing callout", WfpLayerA, WfpBuiltInSublayer, WfpMissingCallout));
+	return filters;
+}
+
+// the filters moved into the given order of their current indexes
+std::vector<FilterDetails>
+ReorderWfpFilters(std::vector<FilterDetails> filters, std::initializer_list<size_t> order)
+{
+	std::vector<FilterDetails> reordered;
+	for (const auto index : order)
+	{
+		reordered.push_back(std::move(filters[index]));
+	}
+	return reordered;
+}
+
+// the order SortFilterDetailsByName leaves the filters in for a combined run
+std::vector<FilterDetails>
+MakeWfpFiltersInNameOrder()
+{
+	// mid builtin, missing callout, plain permit, theta inspect, woodgrove one, zeta inspect, zulu inspect
+	return ReorderWfpFilters(MakeWfpFiltersInIdOrder(), {1, 6, 5, 3, 4, 2, 0});
+}
+
+WfpFixture
+MakeWfpFixture()
+{
+	WfpFixture fixture;
+	fixture.callouts = {
+	    MakeWfpCallout(WfpContosoCallout, 101, WfpLayerA, L"Contoso Inspect", L"contoso.sys"),
+	    MakeWfpCallout(WfpBuiltInCallout, 102, WfpLayerB, L"Built-in callout", L"tcpip.sys"),
+	    MakeWfpCallout(WfpFabrikamCallout, 103, WfpLayerB, L"Fabrikam Filter", L""),
+	    MakeWfpCallout(WfpWoodgroveCallout, 104, WfpLayerA, L"Woodgrove", L"woodgrove.sys")};
+	fixture.sublayers = {
+	    SubLayerDetails{
+	        .subLayerKey = WfpBuiltInSublayer,
+	        .displayName = L"Built-in sublayer",
+	        .filterCount = 3,
+	        .disabledFilterCount = 1,
+	        .weight = 0x8000},
+	    SubLayerDetails{
+	        .subLayerKey = WfpContosoSublayer,
+	        .displayName = L"Contoso sublayer",
+	        .filterCount = 2,
+	        .persistentFilterCount = 1,
+	        .weight = 0x100,
+	        .is_third_party_sublayer = true},
+	    SubLayerDetails{
+	        .subLayerKey = WfpEmptySublayer,
+	        .displayName = L"Empty sublayer",
+	        .weight = 0x10,
+	        .is_third_party_sublayer = true}};
+	fixture.providers = {
+	    ProviderDetails{.providerKey = WfpBuiltInProvider, .displayName = L"Built-in provider", .filterCount = 1},
+	    ProviderDetails{
+	        .providerKey = WfpContosoProvider,
+	        .displayName = L"Contoso provider",
+	        .serviceName = L"ContosoSvc",
+	        .filterCount = 4,
+	        .disabledFilterCount = 1,
+	        .persistentFilterCount = 1,
+	        .is_third_party_provider = true},
+	    ProviderDetails{.providerKey = WfpIdleProvider, .displayName = L"Idle provider", .is_third_party_provider = true}};
+	fixture.filters = MakeWfpFiltersInIdOrder();
+	return fixture;
+}
+
+WfpAnalysisResult
+AnalyzeWfpFixture(const WfpFixture& fixture, const WfpLoadResults& loadResults = {})
+{
+	return AnalyzeWfp(fixture.callouts, fixture.sublayers, fixture.providers, fixture.filters, loadResults);
+}
+
+//
+// CheckWfpLines
+//
+// Checks the console elements, and on a mismatch prints the first element that differs.
+//
+void
+CheckWfpLines(
+    const std::vector<std::wstring>& actual,
+    const std::vector<std::wstring>& expected,
+    const char* description)
+{
+	Check(actual == expected, description);
+	if (actual == expected)
+	{
+		return;
+	}
+	const auto count = std::min(actual.size(), expected.size());
+	for (size_t index = 0; index < count; ++index)
+	{
+		if (actual[index] != expected[index])
+		{
+			std::printf(
+			    "  element %zu: actual [%ls] expected [%ls]\n",
+			    index,
+			    GetEscapedConsoleText(actual[index]).c_str(),
+			    GetEscapedConsoleText(expected[index]).c_str());
+			return;
+		}
+	}
+	std::printf("  %zu elements, expected %zu\n", actual.size(), expected.size());
+}
+
+// the complete console text of the fixture, element by element
+std::vector<std::wstring>
+GetExpectedWfpFixtureLines(AnalysisOutput output)
+{
+	const bool verbose = output == AnalysisOutput::Verbose;
+	std::vector<std::wstring> lines{
+	    WfpCalloutsBanner,
+	    L"  * Total callouts: 4\n  * Total 3rd party callouts: 3\n",
+	    L"       Contoso Inspect [callout id: 101] [contoso.sys]\n",
+	    L"       Woodgrove [callout id: 104] [woodgrove.sys]\n",
+	    L"       Fabrikam Filter [callout id: 103] [(hidden)]\n"};
+	if (verbose)
+	{
+		// the layer header repeats whenever the count order changes layer
+		lines.insert(
+		    lines.end(),
+		    {L"\n    LAYER_A1\n",
+		     L"      callout-text Contoso Inspect\n",
+		     L"\n    LAYER_A2\n",
+		     L"      callout-text Built-in callout\n",
+		     L"\n    LAYER_A1\n",
+		     L"      callout-text Woodgrove\n",
+		     L"\n    LAYER_A2\n",
+		     L"      callout-text Fabrikam Filter\n"});
+	}
+
+	lines.insert(
+	    lines.end(),
+	    {WfpSublayersBanner,
+	     L"  * Total sublayers: 3\n  * Total 3rd party sublayers: 2\n",
+	     L"      Contoso sublayer [weight 256]\n",
+	     L"      Empty sublayer [weight 16]\n"});
+	if (verbose)
+	{
+		lines.insert(
+		    lines.end(),
+		    {L"    sublayer-text Built-in sublayer\n",
+		     L"    sublayer-text Contoso sublayer\n",
+		     L"    sublayer-text Empty sublayer\n",
+		     L"\n"});
+	}
+
+	lines.insert(
+	    lines.end(),
+	    {WfpProvidersBanner,
+	     L"  * Total Providers: 3\n  * Total 3rd party providers: 2\n",
+	     L"      Contoso provider\n",
+	     L"      Idle provider\n"});
+	if (verbose)
+	{
+		lines.insert(
+		    lines.end(),
+		    {L"    provider-text Built-in provider\n",
+		     L"    provider-text Contoso provider\n",
+		     L"    provider-text Idle provider\n"});
+	}
+
+	lines.insert(
+	    lines.end(),
+	    {WfpFiltersBanner,
+	     L"\n",
+	     L"  * Total filters: 7\n",
+	     L"    * Disabled filters: 1\n",
+	     L"    * Persistent filters: 2\n"});
+	if (verbose)
+	{
+		// sorted by total filter count; the empty sublayer and the idle provider are skipped
+		lines.insert(
+		    lines.end(),
+		    {L"\n",
+		     L"  * Filter counts per sublayer\n",
+		     std::format(
+		         L"    {} : [filter count: 3] FWPM_SUBLAYER_TEST (disabled filters: 1, persistent filters: 0)\n",
+		         GuidToString(WfpBuiltInSublayer)),
+		     std::format(
+		         L"    {} : [filter count: 2] Contoso sublayer (disabled: 0, persistent: 1)\n",
+		         GuidToString(WfpContosoSublayer)),
+		     L"\n",
+		     L"  * Filter counts per provider\n",
+		     L"    * Filters without provider: 5\n",
+		     std::format(
+		         L"    {} : [filter count: 4] provider-text Contoso provider (disabled filters: 1, persistent filters: "
+		         L"1)\n",
+		         GuidToString(WfpContosoProvider)),
+		     std::format(
+		         L"    {} : [filter count: 1] provider-text Built-in provider (disabled filters: 0, persistent "
+		         L"filters: 0)\n",
+		         GuidToString(WfpBuiltInProvider))});
+	}
+
+	lines.push_back(
+	    std::format(
+	        L"  ** WARNING: Filter missing callout references a callout that is not present on the system: {}\n",
+	        GuidToString(WfpMissingCallout)));
+	if (verbose)
+	{
+		lines.emplace_back(L"\n");
+	}
+	lines.insert(
+	    lines.end(),
+	    {L"  * Total enabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): 4 [3rd party callout filters: "
+	     L"3]\n",
+	     L"  * Total disabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): 1 [3rd party callout filters: "
+	     L"1]\n",
+	     L"    * 3rd party callouts filters\n",
+	     L"      callout id 101 : [2 filters enabled] [1 filters disabled] [callout name: Contoso Inspect] [driver "
+	     L"name: contoso.sys]\n",
+	     L"        - filter id 10 : [filter name: zulu inspect] [layer: LAYER_A2] [sublayer: Built-in sublayer]\n",
+	     L"        - filter id 30 : [filter name: zeta inspect] [layer: LAYER_A1] [sublayer: Contoso sublayer]\n",
+	     L"        - filter id 30 : [filter name: theta inspect] [layer: LAYER_A1] [sublayer: Contoso sublayer]\n",
+	     L"      callout id 104 : [1 filters enabled] [0 filters disabled] [callout name: Woodgrove] [driver name: "
+	     L"woodgrove.sys]\n",
+	     L"        - filter id 40 : [filter name: woodgrove one] [layer: LAYER_A2] [sublayer: ]\n",
+	     L"      callout id 103 : [0 filters enabled] [0 filters disabled] [callout name: Fabrikam Filter] [driver "
+	     L"name: (hidden)]\n"});
+	if (verbose)
+	{
+		lines.insert(
+		    lines.end(),
+		    {L"\n    * Filters per Callout\n",
+		     std::format(
+		         L"      {} : [2 filters enabled] [1 filters disabled] [callout name: Contoso Inspect]\n",
+		         GuidToString(WfpContosoCallout)),
+		     std::format(
+		         L"      {} : [1 filters enabled] [0 filters disabled] [callout name: FWPM_CALLOUT_TEST]\n",
+		         GuidToString(WfpBuiltInCallout)),
+		     std::format(
+		         L"      {} : [1 filters enabled] [0 filters disabled] [callout name: Woodgrove]\n",
+		         GuidToString(WfpWoodgroveCallout))});
+	}
+	return lines;
+}
+
+std::vector<GUID>
+GetWfpCalloutKeys(const WfpAnalysisResult& analysis)
+{
+	std::vector<GUID> keys;
+	for (const auto& callout : analysis.callouts)
+	{
+		keys.push_back(callout.calloutKey);
+	}
+	return keys;
+}
+
+std::vector<std::pair<UINT64, GUID>>
+GetWfpCalloutFilterIds(const WfpAnalysisResult& analysis)
+{
+	std::vector<std::pair<UINT64, GUID>> ids;
+	for (const auto& filter : analysis.thirdPartyCalloutFilters)
+	{
+		ids.emplace_back(filter.filterId, filter.filterKey);
+	}
+	return ids;
+}
+
+const WfpCalloutEntry*
+FindWfpCallout(const WfpAnalysisResult& analysis, const GUID& key)
+{
+	const auto found = std::ranges::find(analysis.callouts, key, &WfpCalloutEntry::calloutKey);
+	return found == analysis.callouts.end() ? nullptr : &*found;
+}
+
+// the index of the element, or the element count when it is not there
+size_t
+FindWfpLine(const std::vector<std::wstring>& lines, std::wstring_view line)
+{
+	return static_cast<size_t>(std::ranges::find(lines, line) - lines.begin());
+}
+
+// T1: callout, third-party, filter, disabled, persistent and without-provider counts
+void
+TestWfpAnalysisCounts()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	Check(
+	    analysis.callouts.size() == 4 && analysis.filterCount == 7 && analysis.disabledFilterCount == 1 &&
+	        analysis.persistentFilterCount == 2 && analysis.filtersWithoutProviderCount == 5,
+	    "WFP analysis counts the callouts, filters, disabled, persistent and provider-less filters");
+	Check(
+	    analysis.enabledCalloutFilterCount == 4 && analysis.thirdPartyEnabledCalloutFilterCount == 3 &&
+	        analysis.disabledCalloutFilterCount == 1 && analysis.thirdPartyDisabledCalloutFilterCount == 1,
+	    "WFP callout filter totals count disabled filters as disabled and ignore filters without a callout");
+	const auto* contoso = FindWfpCallout(analysis, WfpContosoCallout);
+	const auto* builtIn = FindWfpCallout(analysis, WfpBuiltInCallout);
+	const auto* fabrikam = FindWfpCallout(analysis, WfpFabrikamCallout);
+	const auto* woodgrove = FindWfpCallout(analysis, WfpWoodgroveCallout);
+	Check(
+	    contoso && builtIn && fabrikam && woodgrove && contoso->enabledFilterCount == 2 &&
+	        contoso->disabledFilterCount == 1 && builtIn->enabledFilterCount == 1 && builtIn->disabledFilterCount == 0 &&
+	        woodgrove->enabledFilterCount == 1 && fabrikam->enabledFilterCount == 0 &&
+	        fabrikam->disabledFilterCount == 0,
+	    "WFP analysis counts each callout's enabled and disabled filters");
+	Check(
+	    contoso && builtIn && fabrikam && woodgrove && contoso->isThirdParty && !builtIn->isThirdParty &&
+	        fabrikam->isThirdParty && woodgrove->isThirdParty,
+	    "WFP analysis classifies each callout by its key");
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	Check(
+	    FindWfpLine(lines, L"  * Total callouts: 4\n  * Total 3rd party callouts: 3\n") < lines.size(),
+	    "the WFP console prints the callout and third-party callout counts");
+}
+
+// T2: callouts by enabled filter count descending, then by GuidToString, whatever the input order
+void
+TestWfpCalloutOrder()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	const std::vector<GUID> expected{WfpContosoCallout, WfpBuiltInCallout, WfpWoodgroveCallout, WfpFabrikamCallout};
+	Check(GetWfpCalloutKeys(analysis) == expected, "WFP callouts are ordered by enabled filter count, then key");
+
+	auto reversed = MakeWfpFixture();
+	std::ranges::reverse(reversed.callouts);
+	reversed.filters = ReorderWfpFilters(std::move(reversed.filters), {6, 5, 4, 3, 2, 1, 0});
+	auto rotated = MakeWfpFixture();
+	std::ranges::rotate(rotated.callouts, rotated.callouts.begin() + 2);
+	for (const auto* fixture : {&reversed, &rotated})
+	{
+		const auto permuted = AnalyzeWfpFixture(*fixture);
+		Check(GetWfpCalloutKeys(permuted) == expected, "WFP callout order does not depend on the input order");
+		for (const auto output : {AnalysisOutput::Summary, AnalysisOutput::Verbose})
+		{
+			CheckWfpLines(
+			    GetWfpAnalysisConsoleLines(permuted, output),
+			    GetWfpAnalysisConsoleLines(analysis, output),
+			    "the WFP console text does not depend on the callout or filter input order");
+		}
+	}
+
+	// equal counts tie on the key string, which orders these two keys opposite to their bytes
+	WfpFixture tie;
+	const auto lowString = WfpGuid(0x140);
+	const auto highString = WfpGuid(0x220);
+	tie.callouts = {
+	    MakeWfpCallout(highString, 2, WfpLayerA, L"high", L"high.sys"),
+	    MakeWfpCallout(lowString, 1, WfpLayerA, L"low", L"low.sys")};
+	tie.filters.push_back(MakeWfpFilter(1, WfpGuid(0x901), L"one", WfpLayerA, WfpContosoSublayer, highString));
+	tie.filters.push_back(MakeWfpFilter(2, WfpGuid(0x902), L"two", WfpLayerA, WfpContosoSublayer, lowString));
+	Check(
+	    GetWfpCalloutKeys(AnalyzeWfpFixture(tie)) == std::vector<GUID>{lowString, highString},
+	    "WFP callouts with equal enabled counts are ordered by GuidToString, not by GUID bytes");
+}
+
+// T3: filters by filter ID, then by filter key, in the analysis and in the console tail
+void
+TestWfpCalloutFilterOrder()
+{
+	const std::vector<std::pair<UINT64, GUID>> expected{
+	    {10, WfpGuid(0x100)}, {30, WfpGuid(0x331)}, {30, WfpGuid(0x332)}, {40, WfpGuid(0x400)}};
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	Check(
+	    GetWfpCalloutFilterIds(analysis) == expected,
+	    "WFP third-party callout filters are ordered by filter ID, then filter key");
+
+	auto permutedFixture = MakeWfpFixture();
+	permutedFixture.filters = ReorderWfpFilters(std::move(permutedFixture.filters), {3, 6, 0, 4, 2, 5, 1});
+	const auto permuted = AnalyzeWfpFixture(permutedFixture);
+	Check(
+	    GetWfpCalloutFilterIds(permuted) == expected,
+	    "WFP third-party callout filter order does not depend on the filter input order");
+	CheckWfpLines(
+	    GetWfpAnalysisConsoleLines(permuted, AnalysisOutput::Summary),
+	    GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary),
+	    "the WFP console filter lines do not depend on the filter input order");
+	const auto lines = GetWfpAnalysisConsoleLines(permuted, AnalysisOutput::Summary);
+	const auto zeta = FindWfpLine(
+	    lines,
+	    L"        - filter id 30 : [filter name: zeta inspect] [layer: LAYER_A1] [sublayer: Contoso sublayer]\n");
+	Check(
+	    zeta + 1 < lines.size() && lines[zeta + 1] ==
+	                                   L"        - filter id 30 : [filter name: theta inspect] [layer: LAYER_A1] "
+	                                   L"[sublayer: Contoso sublayer]\n",
+	    "two WFP filters with the same ID print in filter key order");
+}
+
+// T3b: a combined run leaves the filters in name order; the console text is the same as for filter-ID order
+void
+TestWfpCombinedRunFilterOrder()
+{
+	auto byName = MakeWfpFixture();
+	byName.filters = MakeWfpFiltersInNameOrder();
+	const auto byId = MakeWfpFixture();
+	for (const auto output : {AnalysisOutput::Summary, AnalysisOutput::Verbose})
+	{
+		CheckWfpLines(
+		    GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(byName), output),
+		    GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(byId), output),
+		    "the WFP console prints filters in filter-ID order when the filters are sorted by name");
+	}
+}
+
+// T4: built-in callouts' filters are not listed; a third-party callout without filters has no filter lines
+void
+TestWfpThirdPartyCalloutSelection()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	Check(
+	    std::ranges::none_of(
+	        analysis.thirdPartyCalloutFilters,
+	        [](const WfpCalloutFilterEntry& filter) noexcept
+	        {
+		        return filter.calloutKey == WfpBuiltInCallout;
+	        }),
+	    "a filter of a built-in callout is not a third-party callout filter");
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	Check(
+	    std::ranges::none_of(
+	        lines,
+	        [](const std::wstring& line)
+	        {
+		        return line.find(L"filter id 20 ") != std::wstring::npos ||
+		               line.find(L"callout id 102 ") != std::wstring::npos;
+	        }),
+	    "the WFP console does not list a built-in callout or its filters in the third-party tail");
+	const auto fabrikam = FindWfpLine(
+	    lines,
+	    L"      callout id 103 : [0 filters enabled] [0 filters disabled] [callout name: Fabrikam Filter] [driver "
+	    L"name: (hidden)]\n");
+	Check(fabrikam + 1 == lines.size(), "a third-party callout without filters is listed with no filter lines");
+}
+
+// T5: a filter whose callout was not collected is a WARNING line after the filter totals, and counted nowhere
+void
+TestWfpUnresolvedCalloutReference()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	Check(
+	    analysis.unresolvedCalloutReferences.size() == 1 &&
+	        analysis.unresolvedCalloutReferences[0].filterId == 60 &&
+	        analysis.unresolvedCalloutReferences[0].filterKey == WfpGuid(0x600) &&
+	        analysis.unresolvedCalloutReferences[0].filterName == L"missing callout" &&
+	        analysis.unresolvedCalloutReferences[0].calloutKey == WfpMissingCallout &&
+	        !analysis.unresolvedCalloutReferences[0].disabled,
+	    "a filter whose callout was not collected is an unresolved reference");
+	Check(
+	    analysis.enabledCalloutFilterCount == 4 && FindWfpCallout(analysis, WfpMissingCallout) == nullptr,
+	    "an unresolved reference is not counted in any callout");
+
+	const auto warning = std::format(
+	    L"  ** WARNING: Filter missing callout references a callout that is not present on the system: {}\n",
+	    GuidToString(WfpMissingCallout));
+	const auto summary = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	const auto summaryWarning = FindWfpLine(summary, warning);
+	Check(
+	    summaryWarning > 0 && summaryWarning + 1 < summary.size() &&
+	        summary[summaryWarning - 1] == L"    * Persistent filters: 2\n" &&
+	        summary[summaryWarning + 1].starts_with(L"  * Total enabled filters that invoke a callout"),
+	    "the WFP WARNING follows the filter totals and precedes the callout totals");
+	const auto verbose = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Verbose);
+	const auto verboseWarning = FindWfpLine(verbose, warning);
+	Check(
+	    verboseWarning > 0 && verboseWarning + 1 < verbose.size() &&
+	        verbose[verboseWarning - 1].find(L"provider-text Built-in provider (disabled") != std::wstring::npos &&
+	        verbose[verboseWarning + 1] == L"\n",
+	    "the verbose WFP WARNING follows the per-provider counts and precedes the blank line");
+
+	WfpFixture unordered;
+	unordered.filters.push_back(MakeWfpFilter(9, WfpGuid(0x909), L"nine", WfpLayerA, WfpContosoSublayer, WfpMissingCallout));
+	unordered.filters.push_back(MakeWfpFilter(
+	    3,
+	    WfpGuid(0x903),
+	    L"three",
+	    WfpLayerA,
+	    WfpContosoSublayer,
+	    WfpMissingCallout,
+	    FWPM_FILTER_FLAG_DISABLED));
+	const auto references = AnalyzeWfpFixture(unordered).unresolvedCalloutReferences;
+	Check(
+	    references.size() == 2 && references[0].filterId == 3 && references[0].disabled &&
+	        references[1].filterId == 9 && !references[1].disabled,
+	    "unresolved references are ordered by filter ID and record whether the filter is disabled");
+}
+
+// T6: a callout without a driver name prints (hidden) in both lines; a driver name is escaped
+void
+TestWfpCalloutDriverName()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	Check(
+	    FindWfpLine(lines, L"       Fabrikam Filter [callout id: 103] [(hidden)]\n") < lines.size() &&
+	        lines.back().ends_with(L"[driver name: (hidden)]\n"),
+	    "a callout without a driver name prints (hidden) in the callout list and the tail");
+
+	WfpFixture escaped;
+	escaped.callouts = {MakeWfpCallout(WfpContosoCallout, 7, WfpLayerA, L"Contoso", L"evil\r\nx.sys")};
+	const auto escapedLines = GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(escaped), AnalysisOutput::Summary);
+	Check(
+	    FindWfpLine(escapedLines, L"       Contoso [callout id: 7] [evil\\r\\nx.sys]\n") < escapedLines.size() &&
+	        escapedLines.back() ==
+	            L"      callout id 7 : [0 filters enabled] [0 filters disabled] [callout name: Contoso] [driver name: "
+	            L"evil\\r\\nx.sys]\n",
+	    "a callout's driver name is escaped in the callout list and the tail");
+}
+
+// T7: a filter's sublayer name is the first collected sublayer with its key, else empty (nullopt)
+void
+TestWfpFilterSublayerName()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	const auto& filters = analysis.thirdPartyCalloutFilters;
+	Check(
+	    filters.size() == 4 && filters[0].sublayerName == std::optional<std::wstring>{L"Built-in sublayer"} &&
+	        filters[0].layerName == "LAYER_A2" && filters[3].filterId == 40 && !filters[3].sublayerName.has_value(),
+	    "a filter's sublayer name comes from its sublayer, and is nullopt when the sublayer was not collected");
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	Check(
+	    FindWfpLine(lines, L"        - filter id 40 : [filter name: woodgrove one] [layer: LAYER_A2] [sublayer: ]\n") <
+	        lines.size(),
+	    "an uncollected sublayer prints an empty sublayer name");
+
+	WfpFixture duplicate;
+	duplicate.callouts = {MakeWfpCallout(WfpContosoCallout, 7, WfpLayerA, L"Contoso", L"contoso.sys")};
+	duplicate.sublayers = {
+	    SubLayerDetails{.subLayerKey = WfpContosoSublayer, .displayName = L"first"},
+	    SubLayerDetails{.subLayerKey = WfpContosoSublayer, .displayName = L"second"}};
+	duplicate.filters.push_back(MakeWfpFilter(1, WfpGuid(0x901), L"one", WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
+	const auto first = AnalyzeWfpFixture(duplicate);
+	std::ranges::reverse(duplicate.sublayers);
+	const auto second = AnalyzeWfpFixture(duplicate);
+	Check(
+	    first.thirdPartyCalloutFilters.size() == 1 && second.thirdPartyCalloutFilters.size() == 1 &&
+	        first.thirdPartyCalloutFilters[0].sublayerName == std::optional<std::wstring>{L"first"} &&
+	        second.thirdPartyCalloutFilters[0].sublayerName == std::optional<std::wstring>{L"second"},
+	    "when two sublayers have the filter's key, the first in input order names it");
+}
+
+// T8: the exact console text in both modes
+void
+TestWfpConsoleText()
+{
+	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
+	CheckWfpLines(
+	    GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary),
+	    GetExpectedWfpFixtureLines(AnalysisOutput::Summary),
+	    "the summary WFP console text is exact");
+	CheckWfpLines(
+	    GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Verbose),
+	    GetExpectedWfpFixtureLines(AnalysisOutput::Verbose),
+	    "the verbose WFP console text is exact");
+}
+
+// T9: external strings print escaped, each in one element that ends its own line
+void
+TestWfpConsoleTextIsEscaped()
+{
+	const std::wstring hostile =
+	    std::wstring{L"x\r\n\t"} + L"\x7F" + L"\x85" + L"\u2028" + L"\u2029" + L"\x1B" + L"[0m" + L"end";
+	WfpFixture fixture;
+	fixture.callouts = {MakeWfpCallout(WfpContosoCallout, 7, WfpLayerA, L"callout " + hostile, L"driver " + hostile)};
+	fixture.sublayers = {SubLayerDetails{
+	    .subLayerKey = WfpContosoSublayer,
+	    .displayName = L"sublayer " + hostile,
+	    .filterCount = 1,
+	    .weight = 1,
+	    .is_third_party_sublayer = true}};
+	fixture.providers = {ProviderDetails{
+	    .providerKey = WfpContosoProvider,
+	    .displayName = L"provider " + hostile,
+	    .filterCount = 1,
+	    .is_third_party_provider = true}};
+	fixture.filters.push_back(
+	    MakeWfpFilter(1, WfpGuid(0x901), L"filter " + hostile, WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
+	fixture.filters.push_back(
+	    MakeWfpFilter(2, WfpGuid(0x902), L"orphan " + hostile, WfpLayerA, WfpContosoSublayer, WfpMissingCallout));
+	const auto escaped = GetEscapedConsoleText(hostile);
+	Check(escaped.find(L'\n') == std::wstring::npos, "the hostile WFP text escapes to one line");
+
+	for (const auto output : {AnalysisOutput::Summary, AnalysisOutput::Verbose})
+	{
+		const auto lines = GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(fixture), output);
+		size_t hostileLines = 0;
+		bool allEscaped = true;
+		for (const auto& line : lines)
+		{
+			for (const auto character : line)
+			{
+				if ((character < 0x20 && character != L'\n') || (character >= 0x7F && character <= 0x9F) ||
+				    character == 0x2028 || character == 0x2029)
+				{
+					allEscaped = false;
+				}
+			}
+			if (line.find(L"end") != std::wstring::npos)
+			{
+				++hostileLines;
+				allEscaped = allEscaped && line.find(escaped) != std::wstring::npos &&
+				             std::ranges::count(line, L'\n') == 1 && line.ends_with(L'\n');
+			}
+		}
+		Check(allEscaped, "every WFP external string prints escaped, in an element that ends its own single line");
+		// the callout, sublayer, provider, WARNING, tail callout and tail filter lines; verbose adds the callout,
+		// sublayer and provider lists, the per-sublayer and per-provider counts and the filters per callout
+		Check(
+		    hostileLines == (output == AnalysisOutput::Verbose ? 12u : 6u),
+		    "every WFP line with an external string was checked");
+	}
+}
+
+// a description of every field AnalyzeWfp reads, in input order
+std::vector<std::wstring>
+DescribeWfpInputs(const WfpFixture& fixture)
+{
+	std::vector<std::wstring> described;
+	for (const auto& callout : fixture.callouts)
+	{
+		described.push_back(
+		    std::format(
+		        L"callout {} {} {} {} {} {} {} {} {} {} {}",
+		        GuidToString(callout.callout_key),
+		        GuidToString(callout.applicable_layer),
+		        callout.callout_id,
+		        std::wstring(callout.layer.begin(), callout.layer.end()),
+		        callout.name,
+		        callout.description,
+		        callout.driver_name,
+		        callout.referenced_by_filter_count_enabled,
+		        callout.referenced_by_filter_count_disabled,
+		        callout.is_third_party_callout,
+		        callout.name_is_non_ascii_string));
+	}
+	for (const auto& sublayer : fixture.sublayers)
+	{
+		described.push_back(
+		    std::format(
+		        L"sublayer {} {} {} {} {} {} {} {}",
+		        GuidToString(sublayer.subLayerKey),
+		        sublayer.displayName,
+		        sublayer.description,
+		        sublayer.filterCount,
+		        sublayer.disabledFilterCount,
+		        sublayer.persistentFilterCount,
+		        sublayer.weight,
+		        sublayer.is_third_party_sublayer));
+	}
+	for (const auto& provider : fixture.providers)
+	{
+		described.push_back(
+		    std::format(
+		        L"provider {} {} {} {} {} {} {}",
+		        GuidToString(provider.providerKey),
+		        provider.displayName,
+		        provider.serviceName,
+		        provider.filterCount,
+		        provider.disabledFilterCount,
+		        provider.persistentFilterCount,
+		        provider.is_third_party_provider));
+	}
+	for (const auto& filter : fixture.filters)
+	{
+		described.push_back(
+		    std::format(
+		        L"filter {} {} {} {} {} {} {} {} {} {}",
+		        GuidToString(filter.filterKey),
+		        filter.filterId,
+		        GuidToString(filter.layerKey),
+		        GuidToString(filter.subLayerKey),
+		        filter.name.value,
+		        filter.flags,
+		        filter.providerKey.has_value() ? GuidToString(filter.providerKey.value()) : L"none",
+		        static_cast<uint32_t>(filter.action_type.type),
+		        filter.InvokesCallout() ? GuidToString(filter.action_type.calloutKey) : L"none",
+		        filter.numFilterConditions));
+	}
+	return described;
+}
+
+// T10: AnalyzeWfp does not modify its inputs
+void
+TestWfpAnalysisLeavesInputsUnchanged()
+{
+	auto fixture = MakeWfpFixture();
+	// counts the loader left from an earlier analysis, which AnalyzeWfp must neither use nor reset
+	fixture.callouts[0].referenced_by_filter_count_enabled = 99;
+	fixture.callouts[0].referenced_by_filter_count_disabled = 98;
+	fixture.filters = MakeWfpFiltersInNameOrder();
+	const auto before = DescribeWfpInputs(fixture);
+	const auto analysis = AnalyzeWfpFixture(fixture);
+	Check(DescribeWfpInputs(fixture) == before, "AnalyzeWfp leaves its inputs, and their order, unchanged");
+	const auto* contoso = FindWfpCallout(analysis, WfpContosoCallout);
+	Check(
+	    contoso && contoso->enabledFilterCount == 2 && contoso->disabledFilterCount == 1,
+	    "AnalyzeWfp counts the filters itself rather than using the loader's counts");
+}
+
+// T16: after a failed callout enumeration the loader leaves every callout unclassified; the key still classifies it
+void
+TestWfpPartialCalloutEnumeration()
+{
+	WfpFixture fixture;
+	fixture.callouts = {
+	    MakeWfpCallout(WfpContosoCallout, 101, WfpLayerA, L"Contoso Inspect", L""),
+	    MakeWfpCallout(WfpBuiltInCallout, 102, WfpLayerA, L"Built-in callout", L"")};
+	for (auto& callout : fixture.callouts)
+	{
+		callout.is_third_party_callout = false;
+	}
+	fixture.sublayers = {SubLayerDetails{.subLayerKey = WfpContosoSublayer, .displayName = L"Contoso sublayer"}};
+	fixture.filters.push_back(
+	    MakeWfpFilter(1, WfpGuid(0x901), L"collected", WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
+	fixture.filters.push_back(
+	    MakeWfpFilter(2, WfpGuid(0x902), L"uncollected", WfpLayerA, WfpContosoSublayer, WfpMissingCallout));
+	fixture.filters.push_back(
+	    MakeWfpFilter(3, WfpGuid(0x903), L"built-in", WfpLayerA, WfpContosoSublayer, WfpBuiltInCallout));
+
+	const auto analysis = AnalyzeWfpFixture(
+	    fixture,
+	    WfpLoadResults{.callouts = {.error = HRESULT_FROM_WIN32(ERROR_GEN_FAILURE), .step = WfpLoadStep::Enumerate}});
+	const auto* contoso = FindWfpCallout(analysis, WfpContosoCallout);
+	Check(
+	    contoso && contoso->isThirdParty && analysis.thirdPartyEnabledCalloutFilterCount == 1 &&
+	        analysis.thirdPartyCalloutFilters.size() == 1 && analysis.thirdPartyCalloutFilters[0].filterId == 1,
+	    "after a partial callout enumeration a collected third-party callout is classified by its key and counted");
+	Check(!analysis.calloutInventoryComplete, "a failed callout enumeration leaves the callout inventory incomplete");
+	Check(
+	    analysis.unresolvedCalloutReferences.size() == 1 && analysis.unresolvedCalloutReferences[0].filterId == 2,
+	    "after a partial callout enumeration a filter of an uncollected callout is an unresolved reference");
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	const auto tail = FindWfpLine(
+	    lines,
+	    L"      callout id 101 : [1 filters enabled] [0 filters disabled] [callout name: Contoso Inspect] [driver "
+	    L"name: (hidden)]\n");
+	Check(
+	    FindWfpLine(lines, L"  * Total callouts: 2\n  * Total 3rd party callouts: 1\n") < lines.size() &&
+	        tail + 1 < lines.size() &&
+	        lines[tail + 1] ==
+	            L"        - filter id 1 : [filter name: collected] [layer: LAYER_A1] [sublayer: Contoso sublayer]\n",
+	    "after a partial callout enumeration the console lists the third-party callout and its filters");
+
+	const auto driverNames = AnalyzeWfpFixture(
+	    fixture,
+	    WfpLoadResults{
+	        .callouts = {.error = HRESULT_FROM_WIN32(ERROR_GEN_FAILURE), .step = WfpLoadStep::ReadDriverNames}});
+	const auto atStart = AnalyzeWfpFixture(
+	    fixture,
+	    WfpLoadResults{.callouts = {.error = E_ACCESSDENIED, .step = WfpLoadStep::OpenEngine}});
+	Check(
+	    driverNames.calloutInventoryComplete && AnalyzeWfpFixture(fixture).calloutInventoryComplete &&
+	        !atStart.calloutInventoryComplete,
+	    "only a callout load that failed before enumeration finished leaves the callout inventory incomplete");
+}
+
+// T17: printed through the C runtime, the elements give the same bytes as the 3bbf85e printf calls
+void
+TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
+{
+	const auto callout = WfpGuid(0x710);
+	const auto sublayer = WfpGuid(0x720);
+	const auto missing = WfpGuid(0x7DD);
+	const std::wstring calloutName = L"Caf\u00e9 callout";
+	const std::wstring sublayerName = L"Sub \u4e2d layer";
+	WfpFixture fixture;
+	fixture.callouts = {MakeWfpCallout(callout, 7, WfpLayerA, calloutName, L"cafe.sys")};
+	fixture.sublayers = {SubLayerDetails{
+	    .subLayerKey = sublayer,
+	    .displayName = sublayerName,
+	    .weight = 5,
+	    .is_third_party_sublayer = true}};
+	fixture.providers = {
+	    ProviderDetails{.providerKey = WfpGuid(0x730), .displayName = L"after provider", .is_third_party_provider = true}};
+	fixture.filters.push_back(MakeWfpFilter(1, WfpGuid(0x741), L"filter \u4e2d one", WfpLayerA, sublayer, callout));
+	fixture.filters.push_back(
+	    MakeWfpFilter(2, WfpGuid(0x742), L"after filter", WfpLayerA, sublayer, callout, FWPM_FILTER_FLAG_DISABLED));
+	fixture.filters.push_back(MakeWfpFilter(3, WfpGuid(0x743), L"missing \u4e2d", WfpLayerA, sublayer, missing));
+	const auto lines = GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(fixture), AnalysisOutput::Summary);
+
+	std::string current;
+	{
+		CaptureStdout capture;
+		for (const auto& line : lines)
+		{
+			std::printf("%ls", line.c_str());
+		}
+		current = capture.Finish();
+	}
+
+	// the 3bbf85e printf calls (WriteWfpCallouts, WriteWfpSubLayers, WriteWfpProviders, WriteWfpFilters,
+	// UpdateCalloutsByFilterCounts and OutputWfpDetails) for the same fixture without -verbose
+	std::string earlier;
+	{
+		CaptureStdout capture;
+		std::printf(
+		    "\n"
+		    "**************************************************************************************\n"
+		    "                                     WFP Callouts                                     \n"
+		    "**************************************************************************************\n");
+		std::printf(
+		    "  * Total callouts: %zu\n"
+		    "  * Total 3rd party callouts: %zd\n",
+		    size_t{1},
+		    ptrdiff_t{1});
+		std::printf(
+		    "       %ls [callout id: %u] [%ls]\n",
+		    GetEscapedConsoleText(calloutName).c_str(),
+		    7u,
+		    GetEscapedConsoleText(L"cafe.sys").c_str());
+		std::printf(
+		    "\n"
+		    "**************************************************************************************\n"
+		    "                                     WFP Sublayers                                    \n"
+		    "**************************************************************************************\n");
+		std::printf(
+		    "  * Total sublayers: %zu\n"
+		    "  * Total 3rd party sublayers: %zd\n",
+		    size_t{1},
+		    ptrdiff_t{1});
+		std::printf(
+		    "      %ls [weight %hu]\n",
+		    GetEscapedConsoleText(sublayerName).c_str(),
+		    static_cast<unsigned short>(5));
+		std::printf(
+		    "\n"
+		    "**************************************************************************************\n"
+		    "                                     WFP Providers                                    \n"
+		    "**************************************************************************************\n");
+		std::printf(
+		    "  * Total Providers: %zu\n"
+		    "  * Total 3rd party providers: %zd\n",
+		    size_t{1},
+		    ptrdiff_t{1});
+		std::printf("      %ls\n", GetEscapedConsoleText(L"after provider").c_str());
+		std::printf(
+		    "\n"
+		    "**************************************************************************************\n"
+		    "                                     WFP Filters                                      \n"
+		    "**************************************************************************************\n");
+		std::printf("\n");
+		std::printf("  * Total filters: %zu\n", size_t{3});
+		std::printf("    * Disabled filters: %zu\n", size_t{1});
+		std::printf("    * Persistent filters: %zu\n", size_t{0});
+		std::printf(
+		    "  ** WARNING: Filter %ls references a callout that is not present on the system: %ls\n",
+		    GetEscapedConsoleText(L"missing \u4e2d").c_str(),
+		    GuidToString(missing).c_str());
+		std::printf(
+		    "  * Total enabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): %llu [3rd party callout filters: "
+		    "%llu]\n",
+		    1ull,
+		    1ull);
+		std::printf(
+		    "  * Total disabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): %llu [3rd party callout "
+		    "filters: %llu]\n",
+		    1ull,
+		    1ull);
+		std::printf("    * 3rd party callouts filters\n");
+		std::printf(
+		    "      callout id %u : [%llu filters enabled] [%llu filters disabled] [callout name: %ls] [driver "
+		    "name: %ls]\n",
+		    7u,
+		    1ull,
+		    1ull,
+		    GetEscapedConsoleText(calloutName).c_str(),
+		    GetEscapedConsoleText(L"cafe.sys").c_str());
+		std::printf(
+		    "        - filter id %llu : [filter name: %ls] [layer: %hs] [sublayer: %ls]\n",
+		    1ull,
+		    GetEscapedConsoleText(L"filter \u4e2d one").c_str(),
+		    FwpmLayerToString(WfpGuid(WfpLayerA)).c_str(),
+		    GetEscapedConsoleText(sublayerName).c_str());
+		std::printf(
+		    "        - filter id %llu : [filter name: %ls] [layer: %hs] [sublayer: %ls]\n",
+		    2ull,
+		    GetEscapedConsoleText(L"after filter").c_str(),
+		    FwpmLayerToString(WfpGuid(WfpLayerA)).c_str(),
+		    GetEscapedConsoleText(sublayerName).c_str());
+		earlier = capture.Finish();
+	}
+
+	Check(!current.empty() && current == earlier, "the WFP console bytes match the 3bbf85e printf calls");
+	// U+4E2D has no C-locale conversion, so it cuts its own line; U+00E9 converts to one byte
+	Check(
+	    current.find("Caf\xE9 callout [callout id: 7] [cafe.sys]") != std::string::npos &&
+	        current.find("layer [weight 5]") == std::string::npos,
+	    "the C locale prints U+00E9 and cuts the line at U+4E2D");
+	Check(
+	    current.find("WFP Providers") != std::string::npos &&
+	        current.find("  * Total enabled filters that invoke a callout") != std::string::npos &&
+	        current.find("        - filter id 2 : [filter name: after filter] [layer: LAYER_A1] [sublayer: Sub ") !=
+	            std::string::npos,
+	    "the WFP element after each cut line is printed");
+}
 } // namespace
 int
 wmain()
@@ -6185,6 +7265,19 @@ wmain()
 	TestAppPackageInventorySidDiagnostics();
 	TestAppPackageDisplayOrdering();
 	TestAppPackageReferenceClassificationAndOrdering();
+	TestWfpAnalysisCounts();
+	TestWfpCalloutOrder();
+	TestWfpCalloutFilterOrder();
+	TestWfpCombinedRunFilterOrder();
+	TestWfpThirdPartyCalloutSelection();
+	TestWfpUnresolvedCalloutReference();
+	TestWfpCalloutDriverName();
+	TestWfpFilterSublayerName();
+	TestWfpConsoleText();
+	TestWfpConsoleTextIsEscaped();
+	TestWfpAnalysisLeavesInputsUnchanged();
+	TestWfpPartialCalloutEnumeration();
+	TestWfpConsoleBytesMatchTheEarlierPrintfCalls();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

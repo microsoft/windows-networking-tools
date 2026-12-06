@@ -15,6 +15,7 @@
 #include <wil/resource.h>
 
 static std::vector<SubLayerDetails> g_all_sublayers;
+static WfpObjectLoadResult g_sublayers_load_result{};
 
 // additional internal sublayers
 constexpr GUID IPXLAT_WFP_OUTBOUND_IPV4_SUBLAYER = {
@@ -267,10 +268,42 @@ SublayerToSimpleString(const SubLayerDetails& sublayer)
 	    GuidToString(sublayer.subLayerKey).c_str());
 }
 
+//
+// GetBuiltInSublayerName
+//
+// Parameters:
+//   subLayerKey [in] - the sublayer key
+//
+// Returns:
+//   The symbolic name of the built-in sublayer, or nullptr when the key is not a built-in sublayer.
+//
+PCWSTR
+GetBuiltInSublayerName(const GUID& subLayerKey) noexcept
+{
+	// BuiltInSublayerToString fails fast on a key it does not know
+	if (std::ranges::find(BuiltInSublayers, subLayerKey) == std::end(BuiltInSublayers))
+	{
+		return nullptr;
+	}
+	return BuiltInSublayerToString(subLayerKey);
+}
+
 const std::vector<SubLayerDetails>&
 ReadWfpSubLayers() noexcept
 {
 	return g_all_sublayers;
+}
+
+//
+// GetWfpSubLayersLoadResult
+//
+// Returns:
+//   How the last LoadWfpSubLayers ended: S_OK, or the error that stopped it and the step it was in.
+//
+WfpObjectLoadResult
+GetWfpSubLayersLoadResult() noexcept
+{
+	return g_sublayers_load_result;
 }
 
 void
@@ -285,52 +318,14 @@ ResetSubLayerFilterCounts() noexcept
 }
 
 void
-WriteWfpSubLayers()
-{
-	std::printf(
-	    "\n"
-	    "**************************************************************************************\n"
-	    "                                     WFP Sublayers                                    \n"
-	    "**************************************************************************************\n");
-	std::printf(
-	    "  * Total sublayers: %zu\n"
-	    "  * Total 3rd party sublayers: %zd\n",
-	    g_all_sublayers.size(),
-	    std::ranges::count_if(
-	        g_all_sublayers,
-	        [](const SubLayerDetails& sublayer)
-	        {
-		        return sublayer.is_third_party_sublayer;
-	        }));
-	for (const auto& sublayer : g_all_sublayers)
-	{
-		if (sublayer.is_third_party_sublayer)
-		{
-			std::printf(
-			    "      %ls [weight %hu]\n",
-			    sublayer.displayName.empty() ? L"(no display name)"
-			                                 : GetEscapedConsoleText(sublayer.displayName).c_str(),
-			    sublayer.weight);
-		}
-	}
-
-	if (VerboseOutputEnabled())
-	{
-		for (const auto& sublayer : g_all_sublayers)
-		{
-			std::printf("    %ls\n", GetEscapedConsoleText(SublayerToString(sublayer)).c_str());
-		}
-		std::printf("\n");
-	}
-}
-
-void
 LoadWfpSubLayers() noexcept
 try
 {
 	g_all_sublayers.clear();
+	g_sublayers_load_result = {};
 
 	HANDLE fpwm_handle = GetFwpmEngineHandle();
+	g_sublayers_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enumHandle{};
 	auto fwpm_error = FwpmSubLayerCreateEnumHandle0(fpwm_handle, nullptr, &enumHandle);
 	if (fwpm_error != ERROR_SUCCESS)
@@ -344,6 +339,7 @@ try
 		    FwpmSubLayerDestroyEnumHandle0(fpwm_handle, enumHandle);
 	    });
 
+	g_sublayers_load_result.step = WfpLoadStep::Enumerate;
 	for (;;)
 	{
 		FWPM_SUBLAYER0** entries{};
@@ -391,6 +387,7 @@ try
 }
 catch (const std::exception& e)
 {
+	g_sublayers_load_result.error = wil::ResultFromCaughtException();
 	std::printf("*** Exception occurred while reading sublayers : %hs\n", e.what());
 }
 
@@ -403,46 +400,4 @@ FindSublayer(const GUID& subLayerKey)
 		return *found_sublayer;
 	}
 	THROW_WIN32(ERROR_NOT_FOUND);
-}
-
-void
-PrintSublayerFilterDetails()
-{
-	// sort by filter counts, then print the details
-	std::ranges::sort(
-	    g_all_sublayers,
-	    [](const SubLayerDetails& left, const SubLayerDetails& right)
-	    {
-		    return (left.filterCount + left.disabledFilterCount + left.persistentFilterCount) >
-		           (right.filterCount + right.disabledFilterCount + right.persistentFilterCount);
-	    });
-
-	for (const auto& sublayer : g_all_sublayers)
-	{
-		if (sublayer.filterCount + sublayer.disabledFilterCount + sublayer.persistentFilterCount == 0)
-		{
-			continue;
-		}
-
-		if (std::ranges::find(BuiltInSublayers, sublayer.subLayerKey) != std::end(BuiltInSublayers))
-		{
-			std::printf(
-			    "    %ls : [filter count: %zu] %ls (disabled filters: %zu, persistent filters: %zu)\n",
-			    GuidToString(sublayer.subLayerKey).c_str(),
-			    sublayer.filterCount,
-			    BuiltInSublayerToString(sublayer.subLayerKey),
-			    sublayer.disabledFilterCount,
-			    sublayer.persistentFilterCount);
-		}
-		else
-		{
-			std::printf(
-			    "    %ls : [filter count: %zu] %ls (disabled: %zu, persistent: %zu)\n",
-			    GuidToString(sublayer.subLayerKey).c_str(),
-			    sublayer.filterCount,
-			    GetEscapedConsoleText(sublayer.displayName).c_str(),
-			    sublayer.disabledFilterCount,
-			    sublayer.persistentFilterCount);
-		}
-	}
 }

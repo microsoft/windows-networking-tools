@@ -253,6 +253,7 @@
     <ClCompile Include="NormalizedFirewallRule.cpp" />
     <ClCompile Include="ProfileJsonReport.cpp" />
     <ClCompile Include="TcpipEvents.cpp" />
+    <ClCompile Include="WfpAnalysis.cpp" />
     <ClCompile Include="WfpCallouts.cpp" />
     <ClCompile Include="WfpCounters.cpp" />
     <ClCompile Include="WfpEvents.cpp" />
@@ -284,6 +285,7 @@
     <ClInclude Include="RuleDeletion.h" />
     <ClInclude Include="RulePackageIdentity.h" />
     <ClInclude Include="TcpipEvents.h" />
+    <ClInclude Include="WfpAnalysis.h" />
     <ClInclude Include="WfpCounters.h" />
     <ClInclude Include="WfpEvents.h" />
     <ClInclude Include="WilNetworkLocal.h" />

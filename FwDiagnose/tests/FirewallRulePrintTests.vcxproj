@@ -108,6 +108,7 @@
     <ClCompile Include="..\DuplicateAnalysis.cpp" />
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
     <ClCompile Include="..\AppPackageReferenceAnalysis.cpp" />
+    <ClCompile Include="..\WfpAnalysis.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ApplicationAnalysis.h" />
@@ -118,6 +119,8 @@
     <ClInclude Include="..\DuplicateAnalysis.h" />
     <ClInclude Include="..\InboundProfileAnalysis.h" />
     <ClInclude Include="..\AppPackageReferenceAnalysis.h" />
+    <ClInclude Include="..\WfpAnalysis.h" />
+    <ClInclude Include="..\WfpCounters.h" />
     <ClInclude Include="..\RuleDeletion.h" />
     <ClInclude Include="..\NormalizedFirewallRule.h" />
     <ClInclude Include="..\NormalizedString.h" />

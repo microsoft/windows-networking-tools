@@ -21,6 +21,7 @@ Last updated 2026-12-05, on branch `khorton/FirewallRuleAnalysis`. Review 11 (re
 - Package reports (`085ff8e`): `AppPackageReferenceAnalysis.{h,cpp}` holds the plain-data package inventory types and the stateless rule classifier; `AppContainers.cpp` publishes a plain-data inventory snapshot; both package commands write JSON. The full Debug/x64 build, all three test executables, and the read-only CLI checks passed. Two verbose `-analyze-rules` JSON `ruleId`s in the Application-Isolation `missingPackageFamilyNameRules` list differed from the stored `450c7e2` baseline; running base and current back to back on 2026-12-01 gave identical output (only `run.id` and timestamps differ), so the difference was a change on the machine, not in the code. Known coverage gap: replacing the published snapshot on a second load is not unit-tested, because `LoadAllAppPackages` calls PackageManager directly and the CLI loads packages once per process; it is checked by source review. No production test seam is added for it.
 - Callout removal and restore signaling are explicitly out of scope for JSON output. Do not change their command behavior, parsing, console output, or restoration paths as part of this plan.
 - Cleanup (2026-12-04, items 4, 5, and 9 below; committed as `e0917a9`): the `Return...` functions are renamed to `Get...`, `WriteWfpFilters` is no longer `noexcept`, WFP net-event text escaping has its own test executable, and the lambda-capture convention is in `.github/copilot-instructions.md`. The read-only baselines at `87f2a28` (`x64\Debug\baseline-87f2a28`) matched after the change except for firewall and WFP state that changed on the machine between runs.
+- `-analyze-wfp` JSON (2026-12-05, item 3 below; Review 12 in [JSON-REVIEWS.md](JSON-REVIEWS.md)): implemented against `3bbf85e`. The new stateless `WfpAnalysis` module (`AnalyzeWfp`, `GetWfpAnalysisConsoleLines`) builds one result from copies of the loaded WFP objects; the console and the `analyze_wfp` JSON result are both written from it. The `Write*`/`Print*FilterDetails` printers in the WFP loader modules are removed. The loaders record the step at which they failed (`WfpObjectLoadResult`), and callouts are classified per key (`IsBuiltInCalloutKey`). The Debug/x64 build, all four test executables, and the byte-level console comparison against a `3bbf85e` binary passed: the console is byte-identical except for the three documented changes (filter-ID order under each callout and of the unresolved-callout warnings when combined with `-analyze-rules` or `-clean-rules`, the `-?` lines, and per-key callout classification after a failed callout enumeration). The tester-owned tests (T1-T17 and T3b, [TESTING-PLAN.md](TESTING-PLAN.md#wfp-analysis)) are written and pass; the review round is next.
 - Items 6, 7, and 8 below (2026-12-05; committed as `4e4b40b` after the full review passed): item 6 is dropped by the user's decision; item 7 (package names normalized once per inventory load) and item 8 (rules with the same name ordered by rule ID) are implemented against the read-only baselines at `571ab4c` (`x64\Debug\baseline-571ab4c`). Item 8 changes one existing filter-ranking test expectation (the `ruleIds` of a same-name entry are now in rule-ID order) and has reversed-input regression tests in `FirewallRulePrintTests.cpp`.
 
 ### What to do next, in order
@@ -32,10 +33,11 @@ Last updated 2026-12-05, on branch `khorton/FirewallRuleAnalysis`. Review 11 (re
    - JSON accepts either package command alone, optionally with `-verbose`; preflight rejects a package command combined with another report command before output creation/truncation or collection. Existing no-JSON early-exit behavior remains unchanged. `run.requestedCommands` uses `list_app_packages` and `analyze_app_package_rules`.
    - Both outputs use deterministic package/reference ordering. The package-command console-order change is intentional and limited to these commands; callout behavior and other commands are unchanged.
    - The main project file, `FwDiagnose.cpp::PrintUsage()`, command-line documentation, Tester-owned regression tests, and test-project metadata are updated. Done: reviewed, committed and pushed as `085ff8e` on 2026-12-02. The dedicated-VM phase remains deferred and requires separate authorization.
-   - Then `-analyze-wfp`, followed by Shields Up outcomes.
+   - Then `-analyze-wfp`: implemented (Review 12 in [JSON-REVIEWS.md](JSON-REVIEWS.md) and the schema below); its tests are written and pass; the review round is next.
+   - Then Shields Up outcomes.
 4. **Rename `Return` functions to `Get`** (requested 2026-11-29): done. All 15 `Return...` functions in FwDiagnose and its tests are now `Get...` (for example `GetJsonResultObject` and `GetJsonRuleTextDiagnosticObject` in `ProfileJsonReport.cpp`), with no behavior change; the build, all test executables, and the read-only baselines are unchanged.
 5. **Exception-safety and test follow-ups** (Review 10, round 3, all Low or suggestions): done.
-   - `WriteWfpFilters` (`WfpFilters.cpp` and `WfpCounters.h`) is no longer `noexcept`. With `-verbose` it calls `PrintSublayerFilterDetails` and `PrintProviderFilterDetails`, which allocate; an exception now reaches the `wmain` handlers instead of terminating the process.
+   - `WriteWfpFilters` (`WfpFilters.cpp` and `WfpCounters.h`) is no longer `noexcept`. With `-verbose` it calls `PrintSublayerFilterDetails` and `PrintProviderFilterDetails`, which allocate; an exception now reaches the `wmain` handlers instead of terminating the process. (Review 12 later replaced these printers with `GetWfpAnalysisConsoleLines`.)
    - The new `WfpEventPrintTests` executable builds synthetic WFP net events with CR, LF, tab, ESC, DEL, C1 controls, and U+2028/U+2029 in the AppId, EnterpriseId, EffectiveName, and IKE principal-name and group-SID text, and checks every printed line. The WFP object printers that read live engine state are a recorded coverage gap ([TESTING-PLAN.md](TESTING-PLAN.md)).
    - Checked from the source: the `-analyze-inbound-rules` console total is computed per store from that store's result and printed under that store's banner; there is no cross-store total, so nothing changed.
 6. **Restrict string-resource loading to local paths** (Review 11 round, finding SR-1, Low; the behavior predates Review 11): dropped by the user's decision on 2026-12-05. FwDiagnose does not check whether a referenced file is local or remote; it tries to resolve whatever the rule specifies and returns the string or an error. The accepted risk: `LoadStringResourceModule` (`NormalizedFirewallRule.cpp`) loads the path a rule names, so a UNC path makes the elevated process connect to that host; writing such a rule normally needs administrator rights.
@@ -50,7 +52,11 @@ Last updated 2026-12-05, on branch `khorton/FirewallRuleAnalysis`. Review 11 (re
 2. Put the analysis in its own module that returns a result. Write both the console text and the JSON from that result, never by querying again. The two outputs must agree (see [Console and JSON agreement](#console-and-json-agreement)).
 3. Add console tests to `tests\FirewallRulePrintTests.cpp` and JSON tests to `tests\ProfileJsonReportTests.cpp`. Unit tests use synthetic rules only and never change firewall/WFP state. Separately, follow the dedicated-VM end-to-end plan in [TESTING-PLAN.md](TESTING-PLAN.md#phase-5---end-to-end-command-and-output-validation-dedicated-test-vm). Check that console and JSON report the same counts, classifications, and rules.
 4. Build the solution, run every test executable, and compare live read-only output before and after the change. Run every baseline command in README.md, [Resuming development](README.md#resuming-development), plus the command the review changes, each with and without `-verbose`, and save the output under a git-ignored folder such as `x64\Debug\review-<short hash>\`. The independent build-and-test check in the review round runs the same list of commands. Commands that change firewall state (`-clean-rules`, Shields Up) run only on a dedicated test VM, with the user's approval.
-5. Add a Review section to [JSON-REVIEWS.md](JSON-REVIEWS.md) and update COMMAND-LINE.md, ARCHITECTURE.md, and TESTING-PLAN.md.
+   - Before changing code, build the base commit and save its `FwDiagnose.exe`; compare against that binary run back to back, not against older saved output.
+   - Treat the comparison as a proof statement: reuse one saved comparison script, change only its command list, run it once, and record PASS or FAIL with the SHA-256 of each compared file. Compare bytes only for commands whose console output must not change; a hash check is enough for the rest. Do not loop on retries: if third-party WFP state changes mid-run, rerun only the affected command once and record it.
+5. Add a Review section to [JSON-REVIEWS.md](JSON-REVIEWS.md) and update COMMAND-LINE.md, ARCHITECTURE.md, and TESTING-PLAN.md. Docs that the change makes wrong are updated in the review commit; routine status and cross-reference updates can wait for the docs-only follow-up in step 6.
+   - Keep each batch small enough for one plan and one review: split a large item (for example, code first, then its docs) rather than growing the batch.
+   - Plans and worker briefs cite exact `file:line` ranges, so workers do not rediscover the code. The tester writes tests from the reviewed plan while the implementation is written; the two meet at the first full build.
 6. In the review commit, update "Where we left off" and "What to do next" above and the TESTING-PLAN.md status, so the next session does not start from stale status. A commit cannot contain its own hash, so record the new commit hash (in "Where we left off" and in the README.md "Documentation" paragraph) in a docs-only follow-up commit right after it.
 7. Commit only when the user asks. The user pushes.
 
@@ -145,7 +151,7 @@ Important distinctions:
 - Per-command and per-store statuses distinguish successful empty results from inaccessible, unsupported, missing, or partially enumerated data.
 - `exitCode` records the actual process result separately. Some current functions print errors and return without propagating failure.
 - Requested commands and actually executed results remain distinct. Several commands currently return early; JSON must not claim other requested commands ran.
-- The package commands are early-exit commands. With `-json`, preflight accepts exactly one report-producing command for either package command (plus `-verbose`) and rejects combinations before creating/truncating the report or collecting data. Do not silently omit a requested command or synthesize an unrun command as completed. Without `-json`, preserve the current early-exit behavior.
+- The package commands are early-exit commands. With `-json`, preflight accepts exactly one report-producing command for either package command (plus `-verbose`) and rejects combinations before creating/truncating the report or collecting data. `-analyze-wfp` is accepted the same way: alone, plus `-verbose`. Do not silently omit a requested command or synthesize an unrun command as completed. Without `-json`, preserve the current early-exit behavior.
 - `IsJsonResultComplete` must handle each command's declared data shape: inspect `stores` only when present, and inspect package-inventory status even for `-list-app-packages`, whose result has no `stores` array. A completed empty inventory is complete; failed or partial inventory is not.
 - A shared firewall-profile snapshot can appear within the command that produced it, including its collection time.
 
@@ -155,8 +161,8 @@ Important distinctions:
 |---|---|
 | Property names | Stable `camelCase`; command/event discriminator values use `snake_case` |
 | GUIDs and SIDs | Canonical strings, never names substituted for identifiers |
-| 64-bit identifiers, LUIDs, weights, SA identifiers | Decimal strings to avoid precision loss in JavaScript and other JSON tools |
-| Ordinary counts, ports, indices, enum codes | JSON integers with schema-defined bounds |
+| 64-bit identifiers (such as WFP filter IDs), LUIDs, 64-bit weights, SA identifiers | Decimal strings to avoid precision loss in JavaScript and other JSON tools |
+| Ordinary counts, ports, indices, enum codes, and 16- or 32-bit values such as WFP sublayer weights and callout IDs | JSON integers with schema-defined bounds |
 | Boolean settings | JSON booleans where genuinely binary |
 | Configurable policy settings | Named states such as `true`, `false`, `not_configured`, `unknown`, alongside the raw code |
 | Enums | `{ "code": 6, "name": "tcp" }`; unknown values retain their code |
@@ -228,7 +234,10 @@ Use original display strings for export where available. `NormalizedString` is a
   "operation": "resolve_callout",
   "subject": {
     "filterId": "12345",
-    "calloutKey": "a-guid"
+    "filterKey": "a-guid",
+    "filterName": "a filter name",
+    "calloutKey": "a-guid",
+    "enabled": true
   },
   "error": null
 }
@@ -348,26 +357,33 @@ Distinguish `requestedState`, `setOutcome`, and `observedState`. A failed readba
 
 ### `-analyze-wfp`
 
-The report has related collections and aggregate summaries.
+Implemented in Review 12 in [JSON-REVIEWS.md](JSON-REVIEWS.md), which has the worked example. The result command is `analyze_wfp`. It is written from the `WfpAnalysisResult` that `AnalyzeWfp` (`WfpAnalysis.*`) builds from copies of the loaded WFP objects; the console text comes from the same result through `GetWfpAnalysisConsoleLines`. With `-json`, `-analyze-wfp` must be the only report-producing command (plus `-verbose`); any other combination, including `-analyze-wfp` twice, is rejected with `E_INVALIDARG` before the file is created or truncated.
 
-| Collection | Principal fields |
-|---|---|
-| `callouts` | Key, runtime ID, name, symbolic name, driver name, layer, third-party classification, enabled/disabled referencing-filter counts |
-| `sublayers` | Key, display name, weight, classification; verbose filter counts |
-| `providers` | Key, display/service name, classification; verbose filter counts |
-| `filters` | Selected third-party-callout filter listings: ID, name, layer, sublayer |
-| `summary` | Total/third-party object counts; total/disabled/persistent filters; enabled/disabled callout-filter counts; third-party callout-filter counts |
-| Verbose breakdowns | Filters per callout, sublayer, and provider; filters without a provider |
+`data` always has:
 
-Nonverbose JSON contains the selected third-party listings currently printed. `-verbose` adds the broader inventories and breakdowns.
+- `collection`: `status` (`completed`, `partial`, or `failed`) and `diagnostics`. The diagnostics are one `error` per WFP object type whose load failed, in the order callouts, sublayers, providers, filters, then one `warning` per filter that references a callout not in the collected inventory, in filter-ID order.
+  - Load errors: `wfp_access_denied` (access denied while opening the WFP engine or creating the enumeration handle), `wfp_callout_driver_names_unavailable` (every callout was collected, but the driver-name rundown failed), or `wfp_object_enumeration_failed`. `operation` is the failing step (`open_wfp_engine`, `create_wfp_enum_handle`, `enumerate_wfp_objects`, or `read_callout_driver_names`), and `subject` is `{ objectType, inventory }`, where `inventory` is `unavailable` (nothing of that type was collected) or `incomplete` (enumeration stopped early, or the driver names are missing).
+  - Unresolved references: `referenced_callout_not_found`, or `referenced_callout_not_collected` when the callout inventory is incomplete, so the callout may exist. `operation` is `resolve_callout`, and `subject` has `filterId`, `filterKey`, `filterName`, `calloutKey`, and `enabled`. The console prints the same `** WARNING` line for both. A warning does not change the status.
+  - Status: `failed` when no WFP inventory was collected, that is, every object type failed at collection start (opening the engine or creating the enumeration handle), whatever the error; otherwise `partial` when any load failed (so `partial` requires some collected data); otherwise `completed`. Each unavailable or incomplete inventory has its own diagnostic. When the status is not `completed`, the counts and lists describe what was collected and are lower bounds.
+  - The result status is `failed` when `collection.status` is `failed`, and otherwise follows the collection status. The firewall-policy access check (`HasFirewallAdminAccess`), made after the WFP objects were read, is reported separately: when it fails, the result is `failed` with a `firewall_admin_access_denied` diagnostic and has no `collection` or `summary`. An exception after the result was registered leaves it `partial`; `data` is built completely and published once, so a result is never `completed` with incomplete data.
+- `summary`: `calloutCount`, `thirdPartyCalloutCount`, `sublayerCount`, `thirdPartySublayerCount`, `providerCount`, `thirdPartyProviderCount`, `filterCount`, `disabledFilterCount`, `persistentFilterCount`, `enabledCalloutFilterCount`, `thirdPartyEnabledCalloutFilterCount`, `disabledCalloutFilterCount`, `thirdPartyDisabledCalloutFilterCount`, then the lists the console prints without `-verbose`:
+  - `thirdPartyCallouts`: callout entries (below), in console order.
+  - `thirdPartySublayers`: `sublayerKey`, `displayName`, `weight`.
+  - `thirdPartyProviders`: `providerKey`, `displayName`, `serviceName`.
+  - `filters`: every filter, enabled or disabled, that invokes a third-party callout, ordered by filter ID, then filter key: `filterId` (decimal string), `filterKey`, `name`, `layerKey`, `layerName`, `sublayerKey`, `sublayerName` (`null` when no collected sublayer has that key; the console prints an empty string), `calloutKey`, and `enabled`. The console nests the same filters under each callout; `calloutKey` groups them.
 
-Two safeguards:
+With `-verbose`, `data` also has `callouts` (every callout, in console order), `sublayers` (with `description`, `symbolicName`, `toolClassification`, `filterCount`, `disabledFilterCount`, and `persistentFilterCount`), `providers` (with `symbolicName`, `toolClassification`, and the three filter counts), and `filtersWithoutProviderCount`. Without `-verbose` these keys are absent, not empty. The console's verbose "Filters per Callout", "Filter counts per sublayer", and "Filter counts per provider" sections are the counts on these entries; they are not repeated as separate arrays (a consumer can select the nonzero entries and sort by count, as the console does).
 
-- Label third-party classification as the tool's classification, not verified publisher attribution.
-- Preserve unresolved references and unavailable driver names explicitly.
+Callout entries have `calloutKey`, `calloutId` (integer), `name`, `symbolicName` (`null` when none), `driverName`, `layerKey`, `layerName`, `toolClassification`, `enabledFilterCount`, and `disabledFilterCount`. When the rundown reported no driver name, `driverName` is `null` and the entry has `driverNameResolution` (`status: "unavailable"` and an `info` diagnostic, `wfp_callout_driver_name_unavailable`); the console prints `(hidden)`. `name` is the name as loaded: the loader substitutes `(no name)` for a callout without a name, so the JSON cannot tell the two apart (keeping an empty name in the loader is a follow-up). The console's "callout name" is `symbolicName` when there is one, else `name`.
+
+Representation:
+
+- GUIDs are canonical strings, the same text the console prints. `filterId` is a decimal string (64-bit); `calloutId`, sublayer `weight` (16-bit), and counts are JSON integers.
+- `displayName` is the raw string, `""` when empty (the console prints `(no display name)`); `serviceName` is `null` when empty.
+- `toolClassification` is `third_party` or `built_in`: the tool's classification, not verified publisher attribution. A callout is built in when its key is in the built-in callout table or has a firewall-plumber name (`IsBuiltInCalloutKey`). It is evaluated per callout, so it is valid for every collected callout even when callout enumeration stopped early; the console uses the same classification. Sublayers and providers are built in when they are in their built-in tables.
+- Order: `callouts` and `thirdPartyCallouts` by enabled filter count descending, then key text (the console order); `sublayers` and `thirdPartySublayers` by weight descending, then key; `providers` and `thirdPartyProviders` built-in first, then display name, then key. The tie-breaks make the JSON independent of enumeration order. The console keeps its existing order.
 
 Full WFP filter-condition export would be a separate extension, because it is not currently printed. It also cannot safely serialize the current shallow-copied condition values after their enumeration buffers are freed. Any such extension must create owning, typed condition records while the native data is valid.
-
 ### `-?`
 
 A `help` result with usage, command descriptions, modifiers, privilege notes, and interaction notes. Generate console help and JSON help from shared definitions to keep them consistent.
@@ -485,6 +501,7 @@ The implementation should demonstrate:
 - Output order a user sees does not depend on rule enumeration order.
 - The package commands have one JSON result per requested command, reject unsupported report-command combinations before file creation or data collection, distinguish complete-empty from failed/partial inventory, and always finalize JSON after their early-exit path.
 - Package inventory and rule-reference categories/counts agree between console and JSON, including the intentional deterministic-order change; callout removal and restore signaling remain unchanged.
+- `-analyze-wfp` writes one `analyze_wfp` result whose counts, third-party lists, per-callout filters, driver names, and unresolved references agree with the console of the same run; the console is unchanged apart from the documented combined-run order, the `-?` lines, and the Q6 classification after a failed callout enumeration; the result is `failed` when no WFP inventory was collected (for any reason) and `partial` when some WFP inventory was collected but a load failed, never a completed empty inventory.
 - Files parse with PowerShell `ConvertFrom-Json` and `jq`, and validate against the schemas.
 - Unicode, escaping, unknown enums, absent fields, and 64-bit values round-trip correctly.
 - Counts, duplicate membership, top-3/top-10 rankings, and inbound classifications retain their current meaning.
@@ -498,4 +515,4 @@ This document is a plan, not an implementation of the feature. The design uses s
 
 ## 9. Worked output reviews
 
-The worked examples for Reviews 1-11 (console output, JSON, and the decisions each review settled) are in [JSON-REVIEWS.md](JSON-REVIEWS.md). References to "Review N" in this plan point there.
+The worked examples for Reviews 1-12 (console output, JSON, and the decisions each review settled) are in [JSON-REVIEWS.md](JSON-REVIEWS.md). References to "Review N" in this plan point there.

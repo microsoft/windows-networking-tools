@@ -18,7 +18,7 @@
 #include <wil/resource.h>
 
 static std::vector<FilterDetails> g_all_filters;
-static HRESULT g_filters_load_result{S_OK};
+static WfpObjectLoadResult g_filters_load_result{};
 
 //
 // WfpFiltersLoadResult
@@ -29,6 +29,19 @@ static HRESULT g_filters_load_result{S_OK};
 //
 HRESULT
 WfpFiltersLoadResult() noexcept
+{
+	return g_filters_load_result.error;
+}
+
+//
+// GetWfpFiltersLoadResult
+//
+// Returns:
+//   How the last LoadWfpFilters ended: S_OK, or the error that stopped it and the step it was in.
+//   S_OK before LoadWfpFilters has run.
+//
+WfpObjectLoadResult
+GetWfpFiltersLoadResult() noexcept
 {
 	return g_filters_load_result;
 }
@@ -45,62 +58,18 @@ ReadWfpFilters() noexcept
 }
 
 void
-WriteWfpFilters()
-{
-	std::printf(
-	    "\n"
-	    "**************************************************************************************\n"
-	    "                                     WFP Filters                                      \n"
-	    "**************************************************************************************\n");
-	size_t filter_count = 0;
-	size_t disabled_count = 0;
-	size_t persistent_count = 0;
-	size_t filter_count_without_provider = 0;
-	for (const auto& current_fwpm_filter : g_all_filters)
-	{
-		++filter_count;
-		if (current_fwpm_filter.flags & FWPM_FILTER_FLAG_DISABLED)
-		{
-			++disabled_count;
-		}
-		if (current_fwpm_filter.flags & FWPM_FILTER_FLAG_PERSISTENT)
-		{
-			++persistent_count;
-		}
-		if (!current_fwpm_filter.providerKey.has_value())
-		{
-			++filter_count_without_provider;
-		}
-	}
-	std::printf("\n");
-	std::printf("  * Total filters: %zu\n", filter_count);
-	std::printf("    * Disabled filters: %zu\n", disabled_count);
-	std::printf("    * Persistent filters: %zu\n", persistent_count);
-	if (VerboseOutputEnabled())
-	{
-		std::printf("\n");
-		std::printf("  * Filter counts per sublayer\n");
-		PrintSublayerFilterDetails();
-
-		std::printf("\n");
-		std::printf("  * Filter counts per provider\n");
-		std::printf("    * Filters without provider: %zu\n", filter_count_without_provider);
-		PrintProviderFilterDetails();
-	}
-}
-
-void
 LoadWfpFilters() noexcept
 try
 {
 	g_all_filters.clear();
-	g_filters_load_result = S_OK;
+	g_filters_load_result = {};
 
 	// the counts are rebuilt below, and this function also runs when refreshing the filters
 	ResetSubLayerFilterCounts();
 	ResetProviderFilterCounts();
 
 	HANDLE engine_handle = GetFwpmEngineHandle();
+	g_filters_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmFilterCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
 	if (fwpm_error != ERROR_SUCCESS)
@@ -117,6 +86,7 @@ try
 		    FwpmFilterDestroyEnumHandle0(engine_handle, enum_handle);
 	    });
 
+	g_filters_load_result.step = WfpLoadStep::Enumerate;
 	for (;;)
 	{
 		FWPM_FILTER0** entries{};
@@ -252,10 +222,10 @@ try
 }
 catch (...)
 {
-	g_filters_load_result = wil::ResultFromCaughtException();
+	g_filters_load_result.error = wil::ResultFromCaughtException();
 	std::printf(
 	    "*** Exception occurred while reading filters (0x%08X)\n",
-	    static_cast<uint32_t>(g_filters_load_result));
+	    static_cast<uint32_t>(g_filters_load_result.error));
 }
 
 void

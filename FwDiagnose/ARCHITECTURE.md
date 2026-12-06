@@ -16,9 +16,10 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 | `AnalysisOutput.h` | Summary/verbose selector and the rule label shared by analysis console output. |
 | `AppContainers.*` | Installed-package inventory and SID derivation. Each package records why its full-name or family-name SID could not be derived; `GetAppContainerSidFailures` lists them for the app-package analysis. |
 | `WfpCounters.*` | Shared WFP engine handle, layer names and ordering, shared WFP types. |
-| `WfpCallouts.cpp` | Callout inventory, built-in list, driver names from ETW, filter removal and restoration. |
-| `WfpFilters.cpp`, `WfpSublayers.cpp`, `WfpProviders.cpp` | Inventories, lookups, built-in lists, and printing. |
-| `WfpOutput.cpp` | `-analyze-wfp` report. |
+| `WfpCallouts.cpp` | Callout inventory, built-in list and per-key classification (`IsBuiltInCalloutKey`), driver names from ETW, filter removal and restoration. |
+| `WfpFilters.cpp`, `WfpSublayers.cpp`, `WfpProviders.cpp` | Inventories, lookups, and built-in lists. Each loader, like `LoadWfpCallouts`, records the step at which it failed and the error (`WfpObjectLoadResult`, `WfpCounters.h`). |
+| `WfpAnalysis.*` | `-analyze-wfp` analysis: `AnalyzeWfp` builds a plain-data `WfpAnalysisResult` from copies of the loaded WFP objects and their load results, and `GetWfpAnalysisConsoleLines` renders the console text from it. Stateless; the JSON report is written from the same result. |
+| `WfpOutput.cpp` | `-analyze-wfp` report: registers the JSON result, checks firewall-policy access, runs `AnalyzeWfp`, prints its lines, and writes the JSON. |
 | `WfpEvents.*` | `-wfp-events` subscription and event formatting. |
 | `TcpipEvents.*` | `-tcpip-events` ETW session, noise filtering, and discard-reason names. |
 | `WilNetworkLocal.h` | Temporary `ResetCompleteAddressNothrow`, until `socket_address::reset_complete_address_nothrow` is published in `wil/network.h`. |
@@ -33,7 +34,7 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 
 ```text
 wmain
-  CoInitializeEx (multithreaded), extract -json, init report
+  CoInitializeEx (multithreaded), extract -json, preflight the command combination, init report
   RunFwDiagnose
     parse arguments: each option is found, removed, and sets a global
     early exits: -?, -signal-restore-callouts,
@@ -52,7 +53,7 @@ wmain
   FinishProfileJsonReport
 ```
 
-The loader functions are `noexcept` or catch at their boundary, and print failures. Firewall stores and app packages record their load result, and the analyses report a failure rather than treating the data as empty. A failed WFP load still looks like an empty collection to later stages. A failed IP load keeps whatever was collected before the failure, and WFP event annotation uses that partial snapshot. Worker threads make WinRT and COM calls using the process-wide multithreaded apartment created in `wmain`.
+The loader functions are `noexcept` or catch at their boundary, and print failures. Firewall stores and app packages record their load result, and the analyses report a failure rather than treating the data as empty. The WFP loaders record theirs too (`Get*LoadResult`); `-analyze-wfp` and the filter rankings report a failed WFP load, but the console totals still count only what was collected. A failed IP load keeps whatever was collected before the failure, and WFP event annotation uses that partial snapshot. Worker threads make WinRT and COM calls using the process-wide multithreaded apartment created in `wmain`.
 
 The load phase runs for every non-early-exit command, even ones that need only part of the data, such as Shields Up.
 
@@ -134,7 +135,8 @@ The only link from a firewall rule to its WFP filters is the display name, so fi
 - `GetFwpmEngineHandle` lazily opens one shared engine handle under a lock, and it is never closed.
 - `FilterDetails::filterConditions` is a **shallow** copy; its pointers are invalid once the enumeration buffer is freed. Only `numFilterConditions` is safe. A condition export must deep-copy while the native data is valid.
 - Driver names are not available from `FwpmCalloutEnum0`. `LoadWfpCallouts` gets them from a one-second ETW rundown of provider `{00e7ee66-5b24-5c41-22cb-af98f63e2f90}`.
-- Third-party status means the key is absent from the `BuiltIn*` GUID arrays. Add newly identified Windows GUIDs there and in the matching `*ToString` function. `BuiltInCalloutsToString` fails fast on a GUID missing from its chain.
+- Third-party status means the key is absent from the `BuiltIn*` GUID arrays; a callout with a firewall-plumber key is also built in. `IsBuiltInCalloutKey` classifies each callout by its own key, so a callout enumeration that stops early still classifies the callouts it collected. Add newly identified Windows GUIDs there and in the matching `*ToString` function. `BuiltInCalloutsToString` fails fast on a GUID missing from its chain.
+- `AnalyzeWfp` takes copies of the loaded callouts, sublayers, providers, and filters, and sorts only its copies (filters by filter ID, then key), so its output does not depend on the order earlier analyses left the globals in. `-analyze-wfp` therefore prints the same filter order alone and after `-analyze-rules` or `-clean-rules`.
 
 ## Callout removal
 
@@ -198,7 +200,8 @@ Found by reading the code; none were reproduced by running the tool. The rows we
 | Issue | Location |
 |---|---|
 | `DebugBreak()` in the shared ETW record parser; without a debugger the process crashes, and a C++ `try` does not catch it. | `ctl\ctEtwRecord.hpp` |
-| Output order may depend on enumeration order. Order independence is a tool-wide goal ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "Console and JSON agreement"). `-analyze-inbound-rules` (Review 10), `-analyze-rules`, and `-clean-rules` have been checked: their rule lists use `IsOrderedByNameThenId` (name, then rule ID), and `SortRulesByName` reorders the rules that way before the `-analyze-rules` phases. The load-time sort still uses `RuleDetailsComparison` with an unstable `std::ranges::sort` and no rule-ID tie-break, so rules that compare equal (such as duplicates, which differ only in rule ID, name, or description) keep enumeration order until they are reordered. Audit the other commands' lists. | `LoadFirewallRulesFromStore` |
+| In the default C locale, `printf("%ls")` stops at the first character it cannot convert and prints nothing more for that call, so non-ASCII WFP names can be cut short on the console (the JSON has the full text). `-analyze-wfp` prints one line per call, so only that line is affected. | `WfpOutput.cpp`, other console printers |
+| Output order may depend on enumeration order. Order independence is a tool-wide goal ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), "Console and JSON agreement"). `-analyze-inbound-rules` (Review 10), `-analyze-rules`, and `-clean-rules` have been checked: their rule lists use `IsOrderedByNameThenId` (name, then rule ID), and `SortRulesByName` reorders the rules that way before the `-analyze-rules` phases. The load-time sort still uses `RuleDetailsComparison` with an unstable `std::ranges::sort` and no rule-ID tie-break, so rules that compare equal (such as duplicates, which differ only in rule ID, name, or description) keep enumeration order until they are reordered. The `-analyze-wfp` JSON lists have full tie-breaks (Review 12), and its filters print in filter-ID order; its console callout, sublayer, and provider lists keep their existing order. Audit the other commands' lists. | `LoadFirewallRulesFromStore` |
 | The deletion header says `s` skips deleting any more rules from this store, but it skips only the rest of that category; the next category prompts again. | `PrintDeletionHeader` |
 | After `a` in the duplicate phase, each set whose rules have different names still asks which name to keep, so `a` does not mean no more prompts. | `DeleteDuplicateRules` |
 | Under `-clean-rules`, the read-only stores are skipped without analysis, although the `StoreAllowsOnlyReadAccess` comment and the skip message suggest they are still reported on. | `ProcessFirewallRules` |

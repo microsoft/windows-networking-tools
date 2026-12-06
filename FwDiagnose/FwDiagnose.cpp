@@ -216,8 +216,8 @@ PrintUsage() noexcept
 	    "  -verbose : Output additional verbose details of rules and WFP objects\n"
 	    "  -json <path> : Also write the results to UTF-8 JSON (overwrites path)\n"
 	    "                 Supports -analyze-rules, -clean-rules, -analyze-inbound-rules, -list-app-packages,\n"
-	    "                 -analyze-app-package-rules, and Shields Up commands.\n"
-	    "                 The two app-package commands must be used alone (apart from -verbose).\n"
+	    "                 -analyze-app-package-rules, -analyze-wfp, and Shields Up commands.\n"
+	    "                 -analyze-wfp and the two app-package commands must be used alone (apart from -verbose).\n"
 	    "                 A Shields Up change exports only the firewall profiles, and its result is marked partial.\n");
 }
 

@@ -1919,6 +1919,817 @@ TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
 	}
 }
 
+static constexpr GUID
+WfpJsonGuid(unsigned long id, unsigned short marker = 0) noexcept
+{
+	return GUID{id, marker, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
+}
+
+//
+// GetTopLevelJsonKeys
+//
+// Returns:
+//   The keys of the object in the order the report writes them.
+//
+static std::vector<std::wstring>
+GetTopLevelJsonKeys(const winrt::Windows::Data::Json::JsonObject& object)
+{
+	std::vector<std::wstring> keys;
+	const auto text = PrettifyJson(object);
+	size_t start = 0;
+	while (start < text.size())
+	{
+		auto end = text.find(L'\n', start);
+		if (end == std::wstring::npos)
+		{
+			end = text.size();
+		}
+		const std::wstring_view line(text.data() + start, end - start);
+		if (line.starts_with(L"  \""))
+		{
+			keys.emplace_back(line.substr(3, line.find(L'"', 3) - 3));
+		}
+		start = end + 1;
+	}
+	return keys;
+}
+
+// a WFP analysis with built-in and third-party objects of each type, given in an order the JSON reorders
+static WfpAnalysisResult
+MakeWfpJsonAnalysis()
+{
+	WfpAnalysisResult analysis;
+	analysis.callouts = {
+	    WfpCalloutEntry{
+	        .calloutKey = WfpJsonGuid(0x10),
+	        .calloutId = 101,
+	        .layerKey = WfpJsonGuid(0xA1),
+	        .layerName = "LAYER_A1",
+	        .name = L"Contoso Inspect",
+	        .driverName = L"contoso.sys",
+	        .isThirdParty = true,
+	        .enabledFilterCount = 2,
+	        .disabledFilterCount = 1},
+	    WfpCalloutEntry{
+	        .calloutKey = WfpJsonGuid(0x20, 1),
+	        .calloutId = 102,
+	        .layerKey = WfpJsonGuid(0xA2),
+	        .layerName = "LAYER_A2",
+	        .name = L"Built-in callout",
+	        .symbolicName = L"FWPM_CALLOUT_X",
+	        .enabledFilterCount = 1},
+	    WfpCalloutEntry{
+	        .calloutKey = WfpJsonGuid(0x30),
+	        .calloutId = 103,
+	        .layerKey = WfpJsonGuid(0xA2),
+	        .layerName = "LAYER_A2",
+	        .name = L"Fabrikam Filter",
+	        .isThirdParty = true}};
+	analysis.sublayers = {
+	    WfpSublayerEntry{
+	        .details =
+	            SubLayerDetails{
+	                .subLayerKey = WfpJsonGuid(0x61),
+	                .displayName = L"Zeta sublayer",
+	                .weight = 0x100,
+	                .is_third_party_sublayer = true}},
+	    WfpSublayerEntry{
+	        .details =
+	            SubLayerDetails{
+	                .subLayerKey = WfpJsonGuid(0x60),
+	                .displayName = L"Contoso sublayer",
+	                .description = L"Contoso description",
+	                .filterCount = 2,
+	                .persistentFilterCount = 1,
+	                .weight = 0x100,
+	                .is_third_party_sublayer = true}},
+	    WfpSublayerEntry{
+	        .details =
+	            SubLayerDetails{
+	                .subLayerKey = WfpJsonGuid(0x50, 1),
+	                .displayName = L"Built-in sublayer",
+	                .filterCount = 3,
+	                .disabledFilterCount = 1,
+	                .weight = 0x8000},
+	        .symbolicName = L"FWPM_SUBLAYER_X"}};
+	analysis.providers = {
+	    WfpProviderEntry{
+	        .details =
+	            ProviderDetails{
+	                .providerKey = WfpJsonGuid(0x91),
+	                .displayName = L"Alpha provider",
+	                .is_third_party_provider = true}},
+	    WfpProviderEntry{
+	        .details =
+	            ProviderDetails{
+	                .providerKey = WfpJsonGuid(0x90),
+	                .displayName = L"Alpha provider",
+	                .serviceName = L"AlphaSvc",
+	                .filterCount = 4,
+	                .disabledFilterCount = 1,
+	                .persistentFilterCount = 1,
+	                .is_third_party_provider = true}},
+	    WfpProviderEntry{
+	        .details = ProviderDetails{.providerKey = WfpJsonGuid(0x80, 1), .displayName = L"Zed built-in", .filterCount = 1},
+	        .symbolicName = L"FWPM_PROVIDER_X"}};
+	analysis.filterCount = 5;
+	analysis.disabledFilterCount = 1;
+	analysis.persistentFilterCount = 2;
+	analysis.filtersWithoutProviderCount = 3;
+	analysis.enabledCalloutFilterCount = 3;
+	analysis.thirdPartyEnabledCalloutFilterCount = 2;
+	analysis.disabledCalloutFilterCount = 1;
+	analysis.thirdPartyDisabledCalloutFilterCount = 1;
+	analysis.thirdPartyCalloutFilters = {
+	    WfpCalloutFilterEntry{
+	        .filterId = 12,
+	        .filterKey = WfpJsonGuid(0x112),
+	        .name = L"disabled one",
+	        .layerKey = WfpJsonGuid(0xA1),
+	        .layerName = "LAYER_A1",
+	        .subLayerKey = WfpJsonGuid(0xEE),
+	        .calloutKey = WfpJsonGuid(0x10),
+	        .disabled = true},
+	    WfpCalloutFilterEntry{
+	        .filterId = 9007199254740993,
+	        .filterKey = WfpJsonGuid(0x113),
+	        .name = L"big id",
+	        .layerKey = WfpJsonGuid(0xA1),
+	        .layerName = "LAYER_A1",
+	        .subLayerKey = WfpJsonGuid(0x60),
+	        .sublayerName = L"Contoso sublayer",
+	        .calloutKey = WfpJsonGuid(0x10)}};
+	return analysis;
+}
+
+//
+// WriteWfpJsonReport
+//
+// Runs the production -analyze-wfp JSON sequence on the analysis and reads back the written report.
+//
+static winrt::Windows::Data::Json::JsonObject
+WriteWfpJsonReport(PCWSTR outputPath, const WfpAnalysisResult& analysis, bool verbose)
+{
+	InitializeProfileJsonReport(
+	    outputPath,
+	    verbose ? std::vector<PCWSTR>{L"-analyze-wfp", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-wfp"});
+	StartWfpAnalysisJson();
+	WriteWfpAnalysisJson(analysis, verbose);
+	FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+	Check(IsProfileJsonReportClosed(), "a finished WFP report was left open");
+	return ReadPackageJsonReport(outputPath);
+}
+
+static winrt::Windows::Data::Json::JsonObject
+GetOnlyWfpResult(const winrt::Windows::Data::Json::JsonObject& report)
+{
+	const auto results = report.GetNamedArray(L"results");
+	Check(results.Size() == 1, "a WFP report has exactly one result");
+	const auto result = results.GetAt(0).GetObject();
+	Check(result.GetNamedString(L"command") == L"analyze_wfp", "the WFP result is analyze_wfp");
+	return result;
+}
+
+static std::vector<std::wstring>
+GetJsonStrings(const winrt::Windows::Data::Json::JsonArray& entries, PCWSTR key)
+{
+	std::vector<std::wstring> values;
+	for (const auto& entry : entries)
+	{
+		values.emplace_back(entry.GetObject().GetNamedString(key));
+	}
+	return values;
+}
+
+//
+// TestWfpJsonShapeAndOrder
+//
+// T11: the analyze_wfp data keys and their order, string filter IDs, integer weights, canonical GUIDs, tool
+// classifications and the null values of absent strings.
+//
+static void
+TestWfpJsonShapeAndOrder(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto report = WriteWfpJsonReport(outputPath, MakeWfpJsonAnalysis(), false);
+	const auto result = GetOnlyWfpResult(report);
+	Check(
+	    result.GetNamedString(L"status") == L"completed" &&
+	        report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed",
+	    "a WFP analysis with every object type collected is completed");
+	const auto data = result.GetNamedObject(L"data");
+	Check(
+	    GetTopLevelJsonKeys(data) == std::vector<std::wstring>{L"collection", L"summary"},
+	    "the WFP data has the collection and the summary, in that order");
+	const auto collection = data.GetNamedObject(L"collection");
+	Check(
+	    GetTopLevelJsonKeys(collection) == std::vector<std::wstring>{L"status", L"diagnostics"} &&
+	        collection.GetNamedString(L"status") == L"completed" &&
+	        collection.GetNamedArray(L"diagnostics").Size() == 0,
+	    "a complete WFP collection is completed with no diagnostics");
+
+	const auto summary = data.GetNamedObject(L"summary");
+	Check(
+	    GetTopLevelJsonKeys(summary) ==
+	        std::vector<std::wstring>{
+	            L"calloutCount",
+	            L"thirdPartyCalloutCount",
+	            L"sublayerCount",
+	            L"thirdPartySublayerCount",
+	            L"providerCount",
+	            L"thirdPartyProviderCount",
+	            L"filterCount",
+	            L"disabledFilterCount",
+	            L"persistentFilterCount",
+	            L"enabledCalloutFilterCount",
+	            L"thirdPartyEnabledCalloutFilterCount",
+	            L"disabledCalloutFilterCount",
+	            L"thirdPartyDisabledCalloutFilterCount",
+	            L"thirdPartyCallouts",
+	            L"thirdPartySublayers",
+	            L"thirdPartyProviders",
+	            L"filters"},
+	    "the WFP summary keys are in the documented order");
+	Check(
+	    summary.GetNamedNumber(L"calloutCount") == 3 && summary.GetNamedNumber(L"thirdPartyCalloutCount") == 2 &&
+	        summary.GetNamedNumber(L"sublayerCount") == 3 && summary.GetNamedNumber(L"thirdPartySublayerCount") == 2 &&
+	        summary.GetNamedNumber(L"providerCount") == 3 && summary.GetNamedNumber(L"thirdPartyProviderCount") == 2 &&
+	        summary.GetNamedNumber(L"filterCount") == 5 && summary.GetNamedNumber(L"disabledFilterCount") == 1 &&
+	        summary.GetNamedNumber(L"persistentFilterCount") == 2 &&
+	        summary.GetNamedNumber(L"enabledCalloutFilterCount") == 3 &&
+	        summary.GetNamedNumber(L"thirdPartyEnabledCalloutFilterCount") == 2 &&
+	        summary.GetNamedNumber(L"disabledCalloutFilterCount") == 1 &&
+	        summary.GetNamedNumber(L"thirdPartyDisabledCalloutFilterCount") == 1,
+	    "the WFP summary counts are the analysis counts");
+
+	const auto callouts = summary.GetNamedArray(L"thirdPartyCallouts");
+	Check(
+	    GetJsonStrings(callouts, L"calloutKey") ==
+	        std::vector<std::wstring>{GuidToString(WfpJsonGuid(0x10)), GuidToString(WfpJsonGuid(0x30))},
+	    "the WFP summary lists the third-party callouts in analysis order");
+	const auto contoso = callouts.GetAt(0).GetObject();
+	Check(
+	    GetTopLevelJsonKeys(contoso) ==
+	        std::vector<std::wstring>{
+	            L"calloutKey",
+	            L"calloutId",
+	            L"name",
+	            L"symbolicName",
+	            L"driverName",
+	            L"layerKey",
+	            L"layerName",
+	            L"toolClassification",
+	            L"enabledFilterCount",
+	            L"disabledFilterCount"} &&
+	        contoso.GetNamedNumber(L"calloutId") == 101 &&
+	        contoso.GetNamedValue(L"symbolicName").ValueType() == JsonValueType::Null &&
+	        contoso.GetNamedString(L"driverName") == L"contoso.sys" &&
+	        contoso.GetNamedString(L"layerKey") == GuidToString(WfpJsonGuid(0xA1)) &&
+	        contoso.GetNamedString(L"layerName") == L"LAYER_A1" &&
+	        contoso.GetNamedString(L"toolClassification") == L"third_party" &&
+	        contoso.GetNamedNumber(L"enabledFilterCount") == 2 && contoso.GetNamedNumber(L"disabledFilterCount") == 1,
+	    "a WFP callout with a driver name has no driverNameResolution");
+	const auto fabrikam = callouts.GetAt(1).GetObject();
+	Check(
+	    GetTopLevelJsonKeys(fabrikam) ==
+	        std::vector<std::wstring>{
+	            L"calloutKey",
+	            L"calloutId",
+	            L"name",
+	            L"symbolicName",
+	            L"driverName",
+	            L"driverNameResolution",
+	            L"layerKey",
+	            L"layerName",
+	            L"toolClassification",
+	            L"enabledFilterCount",
+	            L"disabledFilterCount"} &&
+	        fabrikam.GetNamedValue(L"driverName").ValueType() == JsonValueType::Null,
+	    "a WFP callout without a driver name has a null driverName and a driverNameResolution");
+	const auto resolution = fabrikam.GetNamedObject(L"driverNameResolution");
+	const auto resolutionDiagnostic = resolution.GetNamedObject(L"diagnostic");
+	Check(
+	    resolution.GetNamedString(L"status") == L"unavailable" &&
+	        resolutionDiagnostic.GetNamedString(L"severity") == L"info" &&
+	        resolutionDiagnostic.GetNamedString(L"code") == L"wfp_callout_driver_name_unavailable" &&
+	        resolutionDiagnostic.GetNamedString(L"operation") == L"read_callout_driver_names" &&
+	        resolutionDiagnostic.GetNamedObject(L"subject").GetNamedString(L"calloutKey") ==
+	            GuidToString(WfpJsonGuid(0x30)) &&
+	        resolutionDiagnostic.GetNamedObject(L"subject").GetNamedNumber(L"calloutId") == 103 &&
+	        resolutionDiagnostic.GetNamedValue(L"error").ValueType() == JsonValueType::Null,
+	    "the driverNameResolution diagnostic names the callout");
+
+	const auto sublayers = summary.GetNamedArray(L"thirdPartySublayers");
+	Check(
+	    GetJsonStrings(sublayers, L"sublayerKey") ==
+	            std::vector<std::wstring>{GuidToString(WfpJsonGuid(0x60)), GuidToString(WfpJsonGuid(0x61))} &&
+	        GetTopLevelJsonKeys(sublayers.GetAt(0).GetObject()) ==
+	            std::vector<std::wstring>{L"sublayerKey", L"displayName", L"weight"} &&
+	        sublayers.GetAt(0).GetObject().GetNamedValue(L"weight").Stringify() == L"256",
+	    "the WFP summary lists third-party sublayers by weight, then key, with an integer weight");
+	const auto providers = summary.GetNamedArray(L"thirdPartyProviders");
+	Check(
+	    GetJsonStrings(providers, L"providerKey") ==
+	            std::vector<std::wstring>{GuidToString(WfpJsonGuid(0x90)), GuidToString(WfpJsonGuid(0x91))} &&
+	        GetTopLevelJsonKeys(providers.GetAt(0).GetObject()) ==
+	            std::vector<std::wstring>{L"providerKey", L"displayName", L"serviceName"} &&
+	        providers.GetAt(0).GetObject().GetNamedString(L"serviceName") == L"AlphaSvc" &&
+	        providers.GetAt(1).GetObject().GetNamedValue(L"serviceName").ValueType() == JsonValueType::Null,
+	    "the WFP summary lists third-party providers by name, then key, with a null empty service name");
+
+	const auto filters = summary.GetNamedArray(L"filters");
+	const std::vector<std::wstring> filterKeys{
+	    L"filterId",
+	    L"filterKey",
+	    L"name",
+	    L"layerKey",
+	    L"layerName",
+	    L"sublayerKey",
+	    L"sublayerName",
+	    L"calloutKey",
+	    L"enabled"};
+	Check(
+	    filters.Size() == 2 && GetTopLevelJsonKeys(filters.GetAt(0).GetObject()) == filterKeys &&
+	        GetTopLevelJsonKeys(filters.GetAt(1).GetObject()) == filterKeys,
+	    "the WFP filter keys are in the documented order");
+	const auto disabled = filters.GetAt(0).GetObject();
+	const auto big = filters.GetAt(1).GetObject();
+	Check(
+	    disabled.GetNamedString(L"filterId") == L"12" && !disabled.GetNamedBoolean(L"enabled") &&
+	        disabled.GetNamedValue(L"sublayerName").ValueType() == JsonValueType::Null &&
+	        disabled.GetNamedString(L"sublayerKey") == GuidToString(WfpJsonGuid(0xEE)) &&
+	        disabled.GetNamedString(L"calloutKey") == GuidToString(WfpJsonGuid(0x10)) &&
+	        big.GetNamedString(L"filterId") == L"9007199254740993" && big.GetNamedBoolean(L"enabled") &&
+	        big.GetNamedString(L"sublayerName") == L"Contoso sublayer" &&
+	        big.GetNamedString(L"filterKey") == GuidToString(WfpJsonGuid(0x113)),
+	    "a WFP filter ID is an exact string and an uncollected sublayer name is null");
+	const auto canonical = GuidToString(WfpJsonGuid(0x113));
+	Check(
+	    canonical.size() == 38 && canonical.front() == L'{' && canonical.back() == L'}' &&
+	        std::ranges::none_of(
+	            canonical,
+	            [](wchar_t character) noexcept
+	            {
+		            return character >= L'a' && character <= L'f';
+	            }),
+	    "WFP GUIDs are canonical, braced and upper case");
+}
+
+//
+// TestWfpJsonVerbosity
+//
+// T12: the inventories and filtersWithoutProviderCount are absent without -verbose and present with it, in their
+// JSON order, and empty arrays when nothing was collected.
+//
+static void
+TestWfpJsonVerbosity(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto verbose = GetOnlyWfpResult(WriteWfpJsonReport(outputPath, MakeWfpJsonAnalysis(), true));
+	const auto data = verbose.GetNamedObject(L"data");
+	Check(
+	    GetTopLevelJsonKeys(data) ==
+	        std::vector<std::wstring>{
+	            L"collection",
+	            L"summary",
+	            L"callouts",
+	            L"sublayers",
+	            L"providers",
+	            L"filtersWithoutProviderCount"} &&
+	        data.GetNamedNumber(L"filtersWithoutProviderCount") == 3,
+	    "verbose WFP data adds the inventories and filtersWithoutProviderCount, in order");
+
+	const auto callouts = data.GetNamedArray(L"callouts");
+	Check(
+	    GetJsonStrings(callouts, L"calloutKey") ==
+	            std::vector<std::wstring>{
+	                GuidToString(WfpJsonGuid(0x10)),
+	                GuidToString(WfpJsonGuid(0x20, 1)),
+	                GuidToString(WfpJsonGuid(0x30))} &&
+	        GetJsonStrings(callouts, L"toolClassification") ==
+	            std::vector<std::wstring>{L"third_party", L"built_in", L"third_party"} &&
+	        callouts.GetAt(1).GetObject().GetNamedString(L"symbolicName") == L"FWPM_CALLOUT_X" &&
+	        callouts.GetAt(1).GetObject().HasKey(L"driverNameResolution"),
+	    "verbose WFP callouts list every callout in analysis order");
+
+	const auto sublayers = data.GetNamedArray(L"sublayers");
+	Check(
+	    GetJsonStrings(sublayers, L"sublayerKey") ==
+	        std::vector<std::wstring>{
+	            GuidToString(WfpJsonGuid(0x50, 1)),
+	            GuidToString(WfpJsonGuid(0x60)),
+	            GuidToString(WfpJsonGuid(0x61))},
+	    "verbose WFP sublayers are ordered by weight, then key, not input order");
+	const auto builtInSublayer = sublayers.GetAt(0).GetObject();
+	const auto contosoSublayer = sublayers.GetAt(1).GetObject();
+	Check(
+	    GetTopLevelJsonKeys(builtInSublayer) ==
+	            std::vector<std::wstring>{
+	                L"sublayerKey",
+	                L"displayName",
+	                L"description",
+	                L"symbolicName",
+	                L"weight",
+	                L"toolClassification",
+	                L"filterCount",
+	                L"disabledFilterCount",
+	                L"persistentFilterCount"} &&
+	        builtInSublayer.GetNamedString(L"symbolicName") == L"FWPM_SUBLAYER_X" &&
+	        builtInSublayer.GetNamedString(L"toolClassification") == L"built_in" &&
+	        builtInSublayer.GetNamedValue(L"weight").Stringify() == L"32768" &&
+	        builtInSublayer.GetNamedNumber(L"filterCount") == 3 &&
+	        builtInSublayer.GetNamedNumber(L"disabledFilterCount") == 1 &&
+	        contosoSublayer.GetNamedValue(L"symbolicName").ValueType() == JsonValueType::Null &&
+	        contosoSublayer.GetNamedString(L"description") == L"Contoso description" &&
+	        contosoSublayer.GetNamedString(L"toolClassification") == L"third_party" &&
+	        contosoSublayer.GetNamedNumber(L"persistentFilterCount") == 1,
+	    "a verbose WFP sublayer has its symbolic name, classification and filter counts");
+
+	const auto providers = data.GetNamedArray(L"providers");
+	Check(
+	    GetJsonStrings(providers, L"providerKey") ==
+	        std::vector<std::wstring>{
+	            GuidToString(WfpJsonGuid(0x80, 1)),
+	            GuidToString(WfpJsonGuid(0x90)),
+	            GuidToString(WfpJsonGuid(0x91))},
+	    "verbose WFP providers are built-in first, then by name, then key");
+	const auto builtInProvider = providers.GetAt(0).GetObject();
+	const auto alphaProvider = providers.GetAt(1).GetObject();
+	Check(
+	    GetTopLevelJsonKeys(builtInProvider) ==
+	            std::vector<std::wstring>{
+	                L"providerKey",
+	                L"displayName",
+	                L"serviceName",
+	                L"symbolicName",
+	                L"toolClassification",
+	                L"filterCount",
+	                L"disabledFilterCount",
+	                L"persistentFilterCount"} &&
+	        builtInProvider.GetNamedString(L"symbolicName") == L"FWPM_PROVIDER_X" &&
+	        builtInProvider.GetNamedValue(L"serviceName").ValueType() == JsonValueType::Null &&
+	        builtInProvider.GetNamedString(L"toolClassification") == L"built_in" &&
+	        alphaProvider.GetNamedValue(L"symbolicName").ValueType() == JsonValueType::Null &&
+	        alphaProvider.GetNamedString(L"toolClassification") == L"third_party" &&
+	        alphaProvider.GetNamedNumber(L"filterCount") == 4 &&
+	        alphaProvider.GetNamedNumber(L"disabledFilterCount") == 1 &&
+	        alphaProvider.GetNamedNumber(L"persistentFilterCount") == 1,
+	    "a verbose WFP provider has its symbolic name, classification and filter counts");
+
+	const auto empty = GetOnlyWfpResult(WriteWfpJsonReport(outputPath, WfpAnalysisResult{}, true));
+	const auto emptyData = empty.GetNamedObject(L"data");
+	Check(
+	    emptyData.GetNamedArray(L"callouts").Size() == 0 && emptyData.GetNamedArray(L"sublayers").Size() == 0 &&
+	        emptyData.GetNamedArray(L"providers").Size() == 0 &&
+	        emptyData.GetNamedNumber(L"filtersWithoutProviderCount") == 0 &&
+	        empty.GetNamedString(L"status") == L"completed",
+	    "verbose WFP data with nothing to list has empty arrays");
+}
+
+struct WfpStatusScenario
+{
+	PCSTR name;
+	WfpLoadResults loadResults;
+	PCWSTR expectedStatus;
+	// the codes of the collection's error diagnostics, in callouts, sublayers, providers, filters order
+	std::vector<std::wstring> expectedCodes;
+	std::vector<std::wstring> expectedOperations;
+};
+
+//
+// CheckWfpStatusScenario
+//
+// Runs the production JSON sequence for one set of load results and checks the collection and result status, the
+// run status and the error diagnostics.
+//
+static void
+CheckWfpStatusScenario(PCWSTR outputPath, const WfpStatusScenario& scenario)
+{
+	auto analysis = MakeWfpJsonAnalysis();
+	analysis.loadResults = scenario.loadResults;
+	const auto report = WriteWfpJsonReport(outputPath, analysis, false);
+	const auto result = GetOnlyWfpResult(report);
+	const auto data = result.GetNamedObject(L"data");
+	const auto collection = data.GetNamedObject(L"collection");
+	const std::wstring expectedStatus{scenario.expectedStatus};
+	const auto message = std::string("WFP status: ") + scenario.name;
+	Check(collection.GetNamedString(L"status") == expectedStatus, (message + ": collection status").c_str());
+	Check(result.GetNamedString(L"status") == expectedStatus, (message + ": result status").c_str());
+	Check(
+	    report.GetNamedObject(L"run").GetNamedString(L"status") ==
+	        (expectedStatus == L"completed" ? L"completed" : L"partial"),
+	    (message + ": run status").c_str());
+	Check(
+	    data.HasKey(L"summary") && data.GetNamedObject(L"summary").GetNamedNumber(L"calloutCount") == 3,
+	    (message + ": the collected data is still reported").c_str());
+
+	const auto diagnostics = collection.GetNamedArray(L"diagnostics");
+	Check(diagnostics.Size() == scenario.expectedCodes.size(), (message + ": diagnostic count").c_str());
+	const std::pair<PCWSTR, const WfpObjectLoadResult*> loads[]{
+	    {L"callouts", &scenario.loadResults.callouts},
+	    {L"sublayers", &scenario.loadResults.sublayers},
+	    {L"providers", &scenario.loadResults.providers},
+	    {L"filters", &scenario.loadResults.filters}};
+	uint32_t index = 0;
+	for (const auto& [objectType, load] : loads)
+	{
+		if (SUCCEEDED(load->error))
+		{
+			continue;
+		}
+		const auto diagnostic = diagnostics.GetAt(index).GetObject();
+		const auto subject = diagnostic.GetNamedObject(L"subject");
+		const bool atStart = load->step == WfpLoadStep::OpenEngine || load->step == WfpLoadStep::CreateEnumHandle;
+		Check(
+		    diagnostic.GetNamedString(L"severity") == L"error" &&
+		        diagnostic.GetNamedString(L"code") == scenario.expectedCodes[index] &&
+		        diagnostic.GetNamedString(L"operation") == scenario.expectedOperations[index] &&
+		        subject.GetNamedString(L"objectType") == objectType &&
+		        subject.GetNamedString(L"inventory") == (atStart ? L"unavailable" : L"incomplete") &&
+		        diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") ==
+		            std::format(L"0x{:08X}", static_cast<uint32_t>(load->error)) &&
+		        !diagnostic.GetNamedString(L"message").empty(),
+		    (message + ": diagnostic").c_str());
+		++index;
+	}
+}
+
+constexpr HRESULT WfpAccessDenied = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+constexpr HRESULT WfpRpcUnavailable = HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
+constexpr HRESULT WfpGenFailure = HRESULT_FROM_WIN32(ERROR_GEN_FAILURE);
+
+//
+// TestWfpJsonStatus
+//
+// T13: the collection, result and run status for each kind of load failure (decision Q7: partial when any WFP
+// inventory was collected, failed only when access denial prevented collection overall), the error diagnostics,
+// and the unresolved-callout warnings.
+//
+static void
+TestWfpJsonStatus(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::vector<WfpStatusScenario> scenarios{
+	    {"all collected", {}, L"completed", {}, {}},
+	    {"callouts access denied at open",
+	     {.callouts = {WfpAccessDenied, WfpLoadStep::OpenEngine}},
+	     L"partial",
+	     {L"wfp_access_denied"},
+	     {L"open_wfp_engine"}},
+	    {"filters access denied at the enum handle",
+	     {.filters = {WfpAccessDenied, WfpLoadStep::CreateEnumHandle}},
+	     L"partial",
+	     {L"wfp_access_denied"},
+	     {L"create_wfp_enum_handle"}},
+	    {"sublayers access denied during enumeration",
+	     {.sublayers = {WfpAccessDenied, WfpLoadStep::Enumerate}},
+	     L"partial",
+	     {L"wfp_object_enumeration_failed"},
+	     {L"enumerate_wfp_objects"}},
+	    {"providers RPC failure at open",
+	     {.providers = {WfpRpcUnavailable, WfpLoadStep::OpenEngine}},
+	     L"partial",
+	     {L"wfp_object_enumeration_failed"},
+	     {L"open_wfp_engine"}},
+	    {"callout driver names",
+	     {.callouts = {WfpGenFailure, WfpLoadStep::ReadDriverNames}},
+	     L"partial",
+	     {L"wfp_callout_driver_names_unavailable"},
+	     {L"read_callout_driver_names"}},
+	    {"every type failed at start, one access denied",
+	     {.callouts = {WfpRpcUnavailable, WfpLoadStep::OpenEngine},
+	      .sublayers = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .providers = {WfpRpcUnavailable, WfpLoadStep::CreateEnumHandle},
+	      .filters = {WfpRpcUnavailable, WfpLoadStep::OpenEngine}},
+	     L"failed",
+	     {L"wfp_object_enumeration_failed",
+	      L"wfp_access_denied",
+	      L"wfp_object_enumeration_failed",
+	      L"wfp_object_enumeration_failed"},
+	     {L"open_wfp_engine", L"open_wfp_engine", L"create_wfp_enum_handle", L"open_wfp_engine"}},
+	    {"every type access denied at start",
+	     {.callouts = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .sublayers = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .providers = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .filters = {WfpAccessDenied, WfpLoadStep::CreateEnumHandle}},
+	     L"failed",
+	     {L"wfp_access_denied", L"wfp_access_denied", L"wfp_access_denied", L"wfp_access_denied"},
+	     {L"open_wfp_engine", L"open_wfp_engine", L"open_wfp_engine", L"create_wfp_enum_handle"}},
+	    {"every type failed, one after collection started",
+	     {.callouts = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .sublayers = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .providers = {WfpAccessDenied, WfpLoadStep::OpenEngine},
+	      .filters = {WfpAccessDenied, WfpLoadStep::Enumerate}},
+	     L"partial",
+	     {L"wfp_access_denied", L"wfp_access_denied", L"wfp_access_denied", L"wfp_object_enumeration_failed"},
+	     {L"open_wfp_engine", L"open_wfp_engine", L"open_wfp_engine", L"enumerate_wfp_objects"}}};
+	for (const auto& scenario : scenarios)
+	{
+		CheckWfpStatusScenario(outputPath, scenario);
+	}
+
+	// a filter whose callout was not collected is a warning, which does not change the status
+	auto unresolved = MakeWfpJsonAnalysis();
+	unresolved.unresolvedCalloutReferences = {WfpUnresolvedCalloutReference{
+	    .filterId = 9007199254740993,
+	    .filterKey = WfpJsonGuid(0x600),
+	    .filterName = L"missing callout",
+	    .calloutKey = WfpJsonGuid(0xDD),
+	    .disabled = true}};
+	const auto found = GetOnlyWfpResult(WriteWfpJsonReport(outputPath, unresolved, false));
+	const auto foundCollection = found.GetNamedObject(L"data").GetNamedObject(L"collection");
+	const auto foundDiagnostics = foundCollection.GetNamedArray(L"diagnostics");
+	Check(
+	    found.GetNamedString(L"status") == L"completed" && foundCollection.GetNamedString(L"status") == L"completed" &&
+	        foundDiagnostics.Size() == 1,
+	    "an unresolved callout reference alone leaves the WFP result completed");
+	const auto warning = foundDiagnostics.GetAt(0).GetObject();
+	const auto subject = warning.GetNamedObject(L"subject");
+	Check(
+	    warning.GetNamedString(L"severity") == L"warning" &&
+	        warning.GetNamedString(L"code") == L"referenced_callout_not_found" &&
+	        warning.GetNamedString(L"operation") == L"resolve_callout" &&
+	        warning.GetNamedValue(L"error").ValueType() == JsonValueType::Null &&
+	        GetTopLevelJsonKeys(subject) ==
+	            std::vector<std::wstring>{L"filterId", L"filterKey", L"filterName", L"calloutKey", L"enabled"} &&
+	        subject.GetNamedString(L"filterId") == L"9007199254740993" &&
+	        subject.GetNamedString(L"filterKey") == GuidToString(WfpJsonGuid(0x600)) &&
+	        subject.GetNamedString(L"filterName") == L"missing callout" &&
+	        subject.GetNamedString(L"calloutKey") == GuidToString(WfpJsonGuid(0xDD)) &&
+	        !subject.GetNamedBoolean(L"enabled"),
+	    "an unresolved callout reference is a referenced_callout_not_found warning naming the filter");
+
+	// with the callout inventory incomplete the callout may exist; the warning follows the load error
+	unresolved.calloutInventoryComplete = false;
+	unresolved.loadResults.callouts = {WfpGenFailure, WfpLoadStep::Enumerate};
+	const auto notCollected = GetOnlyWfpResult(WriteWfpJsonReport(outputPath, unresolved, false));
+	const auto notCollectedDiagnostics =
+	    notCollected.GetNamedObject(L"data").GetNamedObject(L"collection").GetNamedArray(L"diagnostics");
+	Check(
+	    notCollected.GetNamedString(L"status") == L"partial" && notCollectedDiagnostics.Size() == 2 &&
+	        notCollectedDiagnostics.GetAt(0).GetObject().GetNamedString(L"code") == L"wfp_object_enumeration_failed" &&
+	        notCollectedDiagnostics.GetAt(1).GetObject().GetNamedString(L"code") ==
+	            L"referenced_callout_not_collected",
+	    "with an incomplete callout inventory an unresolved reference is referenced_callout_not_collected");
+}
+
+//
+// TestWfpJsonPreflight
+//
+// T14: -analyze-wfp is accepted alone and with -verbose, and rejected with any other report command, in either
+// order, or twice, before the output is opened.
+//
+static void
+TestWfpJsonPreflight(PCWSTR outputPath)
+{
+	for (const auto verbose : {false, true})
+	{
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-verbose", L"-analyze-wfp"} : std::vector<PCWSTR>{L"-analyze-wfp"});
+		const auto run = g_jsonReport.GetNamedObject(L"run");
+		Check(
+		    run.GetNamedArray(L"requestedCommands").Size() == 1 &&
+		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"analyze_wfp" &&
+		        run.GetNamedBoolean(L"verbose") == verbose,
+		    "-analyze-wfp, with or without -verbose, requests analyze_wfp");
+		CloseProfileJsonReport();
+	}
+
+	{
+		std::ofstream sentinel(outputPath, std::ios::binary | std::ios::trunc);
+		sentinel << "existing output must survive preflight rejection";
+	}
+	std::vector<std::vector<PCWSTR>> invalidArguments{{L"-analyze-wfp", L"-analyze-wfp"}};
+	for (const auto* other :
+	     {L"-analyze-rules",
+	      L"-clean-rules",
+	      L"-analyze-inbound-rules",
+	      L"-list-app-packages",
+	      L"-analyze-app-package-rules",
+	      L"-enable-shields-up",
+	      L"-disable-shields-up:public"})
+	{
+		invalidArguments.push_back({L"-analyze-wfp", other});
+		invalidArguments.push_back({other, L"-verbose", L"-analyze-wfp"});
+	}
+	for (const auto& arguments : invalidArguments)
+	{
+		HRESULT error = S_OK;
+		try
+		{
+			InitializeProfileJsonReport(outputPath, arguments);
+		}
+		catch (const wil::ResultException& exception)
+		{
+			error = exception.GetErrorCode();
+		}
+		Check(
+		    error == E_INVALIDARG && IsProfileJsonReportClosed(),
+		    "-analyze-wfp with another report command, or twice, is rejected");
+		std::ifstream file(outputPath, std::ios::binary);
+		const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+		Check(
+		    text == "existing output must survive preflight rejection",
+		    "-analyze-wfp validation happens before output truncation");
+	}
+}
+
+//
+// TestWfpJsonEarlyFailure
+//
+// T15: a throw after StartWfpAnalysisJson, handled as wmain's catch handles it, leaves one analyze_wfp result
+// that is not completed, with empty data; after the admin check failed, the result is failed.
+//
+static void
+TestWfpJsonEarlyFailure(PCWSTR outputPath)
+{
+	for (const auto adminCheckFailed : {false, true})
+	{
+		InitializeProfileJsonReport(outputPath, {L"-analyze-wfp"});
+		StartWfpAnalysisJson();
+		if (adminCheckFailed)
+		{
+			RecordWfpAnalysisFailure(
+			    WfpAccessDenied,
+			    L"Administrative privileges are required to read the WFP configuration.");
+		}
+		RecordProfileJsonFailure(nullptr, adminCheckFailed ? WfpAccessDenied : E_OUTOFMEMORY, "test failure");
+		FinishProfileJsonReport(adminCheckFailed ? WfpAccessDenied : E_OUTOFMEMORY, ReportRunOutcome::StoppedEarly);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = GetOnlyWfpResult(report);
+		const auto diagnostics = result.GetNamedArray(L"diagnostics");
+		Check(
+		    result.GetNamedObject(L"data").Size() == 0 &&
+		        report.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+		        report.GetNamedArray(L"diagnostics").Size() == 1,
+		    "a WFP run that stopped early has empty data and a failed run");
+		if (adminCheckFailed)
+		{
+			Check(
+			    result.GetNamedString(L"status") == L"failed" && diagnostics.Size() == 1 &&
+			        diagnostics.GetAt(0).GetObject().GetNamedString(L"code") == L"firewall_admin_access_denied" &&
+			        diagnostics.GetAt(0).GetObject().GetNamedString(L"operation") == L"check_firewall_admin_access",
+			    "a failed WFP admin check leaves the result failed with firewall_admin_access_denied");
+		}
+		else
+		{
+			Check(
+			    result.GetNamedString(L"status") == L"partial" && diagnostics.Size() == 0,
+			    "a throw after StartWfpAnalysisJson leaves the WFP result partial");
+		}
+	}
+}
+
+//
+// TestWfpJsonDataIsPublishedOnce
+//
+// The analyze_wfp data is replaced whole by WriteWfpAnalysisJson: until then the result has empty data and cannot
+// be completed, and afterwards it has both the collection and the summary.
+//
+static void
+TestWfpJsonDataIsPublishedOnce(PCWSTR outputPath)
+{
+	InitializeProfileJsonReport(outputPath, {L"-analyze-wfp"});
+	StartWfpAnalysisJson();
+	auto result = GetJsonResultObject(L"analyze_wfp");
+	Check(
+	    result.GetNamedObject(L"data").Size() == 0 && !IsJsonResultComplete(result),
+	    "a registered WFP result has empty data and is not complete");
+	WriteWfpAnalysisJson(MakeWfpJsonAnalysis(), false);
+	result = GetJsonResultObject(L"analyze_wfp");
+	Check(
+	    g_jsonResults.Size() == 1 && result.GetNamedObject(L"data").HasKey(L"collection") &&
+	        result.GetNamedObject(L"data").HasKey(L"summary") && IsJsonResultComplete(result),
+	    "the written WFP data has the collection and the summary together");
+	CloseProfileJsonReport();
+}
+
+//
+// TestWfpJsonNothingCollectedIsFailed
+//
+// User decision 2026-12-05: when no WFP inventory was collected for any reason, the result is failed; partial
+// requires some collected data. Every type failing at collection start without access denial collected nothing.
+//
+static void
+TestWfpJsonNothingCollectedIsFailed(PCWSTR outputPath)
+{
+	CheckWfpStatusScenario(
+	    outputPath,
+	    {"every type failed at start, none access denied",
+	     {.callouts = {WfpRpcUnavailable, WfpLoadStep::OpenEngine},
+	      .sublayers = {WfpRpcUnavailable, WfpLoadStep::OpenEngine},
+	      .providers = {WfpRpcUnavailable, WfpLoadStep::CreateEnumHandle},
+	      .filters = {WfpRpcUnavailable, WfpLoadStep::OpenEngine}},
+	     L"failed",
+	     {L"wfp_object_enumeration_failed",
+	      L"wfp_object_enumeration_failed",
+	      L"wfp_object_enumeration_failed",
+	      L"wfp_object_enumeration_failed"},
+	     {L"open_wfp_engine", L"open_wfp_engine", L"create_wfp_enum_handle", L"open_wfp_engine"}});
+}
+
 int
 wmain(int argc, wchar_t** argv)
 try
@@ -3943,11 +4754,18 @@ try
 	TestAppPackageInventoryJsonStatuses(outputPath);
 	TestAppPackageReferenceJsonStores(outputPath);
 	TestAppPackageJsonOptionsAndPreflight(outputPath);
+	TestWfpJsonShapeAndOrder(outputPath);
+	TestWfpJsonVerbosity(outputPath);
+	TestWfpJsonStatus(outputPath);
+	TestWfpJsonPreflight(outputPath);
+	TestWfpJsonEarlyFailure(outputPath);
+	TestWfpJsonDataIsPublishedOnce(outputPath);
+	TestWfpJsonNothingCollectedIsFailed(outputPath);
 
 	std::printf(
 	    "Profile, rule-status, application-analysis, package-analysis, SID-owner-analysis, filter-ranking, "
 	    "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, package inventory/reference, "
-	    "and result-status JSON tests passed.\n");
+	    "WFP analysis, and result-status JSON tests passed.\n");
 	return 0;
 }
 catch (const std::exception& ex)

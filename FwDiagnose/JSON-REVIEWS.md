@@ -991,3 +991,228 @@ The store record, after `cleanup` and before `ruleCount`:
 - The build had no warnings, all three test executables passed, and the read-only `-analyze-rules -json` runs, with and without `-verbose`, completed. The verbose JSON had 269 rule entries, each with `resolvedName` and `resolvedDescription` and none with a resolution diagnostic, and every analyzed store's `ruleTextResolutionFailures` list was empty.
 - V-1 (Low): the new `ReturnJsonRuleTextDiagnosticObject` uses the `Return` prefix. Accepted by the user and deferred to the `Return` to `Get` rename (JSON-OUTPUT-PLAN.md, What to do next, item 4).
 - SR-1 (Low, predates this change): string-resource paths are not restricted to local files before `LoadLibraryExW`. Dropped by the user's decision on 2026-12-05: FwDiagnose does not check whether a referenced file is local or remote; it resolves whatever the rule specifies and reports the string or an error (JSON-OUTPUT-PLAN.md, What to do next, item 6).
+
+## Review 12: `-analyze-wfp`
+
+Status: implemented 2026-12-05 on top of `3bbf85e`, not yet committed. The tester-owned tests (T1-T17 and T3b, [TESTING-PLAN.md](TESTING-PLAN.md#wfp-analysis)) are written and pass; the review round is next.
+
+`-analyze-wfp -json <path> [-verbose]` writes one result, `analyze_wfp`. The new stateless `WfpAnalysis` module (`WfpAnalysis.h`, `WfpAnalysis.cpp`) has `AnalyzeWfp`, which builds a plain-data `WfpAnalysisResult` from copies of the loaded WFP callouts, sublayers, providers and filters, and `GetWfpAnalysisConsoleLines`, which renders the console text from that result. `WfpOutput.cpp` prints those lines and passes the same result to `WriteWfpAnalysisJson` (`ProfileJsonReport.cpp`). The `Write*` and `Print*FilterDetails` printers in `WfpCallouts.cpp`, `WfpSublayers.cpp`, `WfpProviders.cpp` and `WfpFilters.cpp` are removed. The schema is in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md#-analyze-wfp).
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| 1 | Verbose sections | Sections the console prints only with `-verbose` (`callouts`, `sublayers`, `providers`, `filtersWithoutProviderCount`) go under `data` and are absent without `-verbose`. |
+| 2 | Failed reads | Each loader records the step at which it failed (`WfpObjectLoadResult`: open engine, create enum handle, enumerate, read driver names) and the error. A failed read gives a `partial` result when some data was collected; when nothing was collected the result is `failed` (Q7 below). |
+| 3 | Unknown driver name | JSON `driverName: null` plus `driverNameResolution` with an `info` diagnostic; the console placeholder `(hidden)` is unchanged. |
+| 4 | Filter order | `AnalyzeWfp` sorts its copy of the filters by filter ID, then filter key. |
+| 5 | Combinations | With `-json`, `-analyze-wfp` is accepted only alone (plus `-verbose`). Preflight rejects any other combination, including `-analyze-wfp` twice, with `E_INVALIDARG` before the file is created or truncated. |
+| 6 | Option A | Without `-json`, `-analyze-rules -analyze-wfp` and `-clean-rules -analyze-wfp` print the filters under each third-party callout in filter-ID order, the same as `-analyze-wfp` alone, instead of the name order the rule analysis left the shared filter list in. |
+| Q1 | Verbose breakdowns | The console's "Filters per Callout", "Filter counts per sublayer" and "Filter counts per provider" sections are the counts on the inventory entries, not separate arrays. |
+| Q2 | `(no name)` | Callout `name` is the name as loaded, including the loader's `(no name)` placeholder. Keeping an empty name in the loader is a follow-up. |
+| Q3 | Integers | Sublayer `weight` (16-bit) and `calloutId` (32-bit) are JSON integers; 64-bit values (`filterId`) are decimal strings. |
+| Q6 | Callout classification | A callout is built in when its key is in the built-in callout table or has a firewall-plumber name (`IsBuiltInCalloutKey`), evaluated per callout. Before, a failed callout enumeration made every collected callout print as built in; now the collected third-party callouts print as third party. This changes the console only on that failure path; the unsupported-plumber-key behavior is unchanged. |
+| Q7 | Status | `partial` when any WFP inventory was collected and any load failed; `failed` when nothing was collected (every object type failed when opening the engine or creating the enumeration handle), for any reason, including access denial. User decision 2026-12-05 22:12 replaced the earlier rule, which also required one of those failures to be access denied. Each unavailable or incomplete inventory has its own diagnostic. |
+
+`data` is built completely in a local object and published once, so an exception cannot leave an incomplete result marked `completed`; the result stays `partial`, as for the other commands. When the firewall-policy access check (made after the WFP objects are read, as before) fails, the result is `failed` with a `firewall_admin_access_denied` diagnostic and has no `collection` or `summary`.
+
+### Console
+
+Without `-verbose` (from the development machine, third-party lists shortened):
+
+```text
+**************************************************************************************
+                                     WFP Callouts
+**************************************************************************************
+  * Total callouts: 126
+  * Total 3rd party callouts: 44
+       Illumio WFP Callout [callout id: 315] [\Driver\ilowfp]
+       ...
+
+**************************************************************************************
+                                     WFP Sublayers
+**************************************************************************************
+  * Total sublayers: 30
+  * Total 3rd party sublayers: 6
+      MdeRpcAuditingSublayer [weight 65535]
+      ...
+
+**************************************************************************************
+                                     WFP Providers
+**************************************************************************************
+  * Total Providers: 18
+  * Total 3rd party providers: 6
+      Illumio WFP IPsec Provider
+      ...
+
+**************************************************************************************
+                                     WFP Filters
+**************************************************************************************
+
+  * Total filters: 4207
+    * Disabled filters: 0
+    * Persistent filters: 32
+  * Total enabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): 818 [3rd party callout filters: 136]
+  * Total disabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): 0 [3rd party callout filters: 0]
+    * 3rd party callouts filters
+      callout id 315 : [33 filters enabled] [0 filters disabled] [callout name: Illumio WFP Callout] [driver name: \Driver\ilowfp]
+        - filter id 3835481 : [filter name: ilo_4d000051] [layer: FWPM_LAYER_ALE_AUTH_CONNECT_V6] [sublayer: Illumio WFP SubLayer]
+        ...
+```
+
+With `-verbose`, each section also lists every object, and the Filters section adds the per-sublayer and per-provider counts and "Filters per Callout":
+
+```text
+  * Filter counts per sublayer
+    {B3CDD441-AF90-41BA-A745-7C6008FF2301} : [filter count: 1967] FWPM_SUBLAYER_MPSSVC_WF (disabled filters: 0, persistent filters: 15)
+    ...
+  * Filter counts per provider
+    * Filters without provider: 12
+    {DECC16CA-3F33-4346-BE1E-8FB4AE0F3D62} : [filter count: 3711] FWPM_PROVIDER_MPSSVC_WF [Microsoft Corporation] (service name mpssvc) (disabled filters: 0, persistent filters: 32)
+    ...
+```
+
+A filter that references a callout that is not in the collected inventory prints, as before:
+
+```text
+  ** WARNING: Filter <filter name> references a callout that is not present on the system: <callout key>
+```
+
+### JSON
+
+Without `-verbose`, `data` has `collection` and `summary` (shortened):
+
+```json
+{
+  "command": "analyze_wfp",
+  "status": "completed",
+  "diagnostics": [],
+  "data": {
+    "collection": { "status": "completed", "diagnostics": [] },
+    "summary": {
+      "calloutCount": 126,
+      "thirdPartyCalloutCount": 44,
+      "sublayerCount": 30,
+      "thirdPartySublayerCount": 6,
+      "providerCount": 18,
+      "thirdPartyProviderCount": 6,
+      "filterCount": 4207,
+      "disabledFilterCount": 0,
+      "persistentFilterCount": 32,
+      "enabledCalloutFilterCount": 818,
+      "thirdPartyEnabledCalloutFilterCount": 136,
+      "disabledCalloutFilterCount": 0,
+      "thirdPartyDisabledCalloutFilterCount": 0,
+      "thirdPartyCallouts": [
+        {
+          "calloutKey": "{9EEE03FA-95EC-48B5-BDF1-C42E70ABC3A5}",
+          "calloutId": 315,
+          "name": "Illumio WFP Callout",
+          "symbolicName": null,
+          "driverName": "\\Driver\\ilowfp",
+          "layerKey": "{4A72393B-319F-44BC-84C3-BA54DCB3B6B4}",
+          "layerName": "FWPM_LAYER_ALE_AUTH_CONNECT_V6",
+          "toolClassification": "third_party",
+          "enabledFilterCount": 33,
+          "disabledFilterCount": 0
+        }
+      ],
+      "thirdPartySublayers": [
+        { "sublayerKey": "{C4D50501-D548-41C8-8B16-5157A8D94370}", "displayName": "MdeRpcAuditingSublayer", "weight": 65535 }
+      ],
+      "thirdPartyProviders": [
+        { "providerKey": "{2CEE43B9-EC0D-4FBF-B280-8B1685A92939}", "displayName": "Illumio WFP IPsec Provider", "serviceName": null }
+      ],
+      "filters": [
+        {
+          "filterId": "3468523",
+          "filterKey": "{B9BF586E-8C01-46F2-BEF4-E9DCDF261B32}",
+          "name": "microsoft naas platform ipv4 connection start",
+          "layerKey": "{C38D57D1-05A7-4C33-904F-7FBCEEE60E82}",
+          "layerName": "FWPM_LAYER_ALE_AUTH_CONNECT_V4",
+          "sublayerKey": "{EEBECC03-CED4-4380-819A-2734397B2B74}",
+          "sublayerName": "WFP Built-in Universal Sublayer",
+          "calloutKey": "{0E671C76-A0F4-4C56-A301-DAB9F5D528A2}",
+          "enabled": true
+        }
+      ]
+    }
+  }
+}
+```
+
+With `-verbose`, `data` also has `callouts`, `sublayers`, `providers` and `filtersWithoutProviderCount`. A callout without a driver name in the rundown:
+
+```json
+{
+  "calloutKey": "{079B1010-F1C5-4FCD-AE05-DA41107ABD0B}",
+  "calloutId": 27,
+  "name": "WFP Built-in Edge Traversal ALE Resource Assignment v4 Layer Callout",
+  "symbolicName": "FWPM_CALLOUT_EDGE_TRAVERSAL_ALE_RESOURCE_ASSIGNMENT_V4",
+  "driverName": null,
+  "driverNameResolution": {
+    "status": "unavailable",
+    "diagnostic": {
+      "severity": "info",
+      "code": "wfp_callout_driver_name_unavailable",
+      "message": "The callout rundown did not report a driver name for this callout.",
+      "operation": "read_callout_driver_names",
+      "subject": { "calloutKey": "{079B1010-F1C5-4FCD-AE05-DA41107ABD0B}", "calloutId": 27 },
+      "error": null
+    }
+  },
+  "layerKey": "{1247D66D-0B60-4A15-8D44-7155D0F53A0C}",
+  "layerName": "FWPM_LAYER_ALE_RESOURCE_ASSIGNMENT_V4",
+  "toolClassification": "built_in",
+  "enabledFilterCount": 160,
+  "disabledFilterCount": 0
+}
+```
+
+A sublayer and a provider in the verbose lists:
+
+```json
+{ "sublayerKey": "{C4D50501-D548-41C8-8B16-5157A8D94370}", "displayName": "MdeRpcAuditingSublayer", "description": "", "symbolicName": null, "weight": 65535, "toolClassification": "third_party", "filterCount": 11, "disabledFilterCount": 0, "persistentFilterCount": 0 }
+{ "providerKey": "{3CC2631F-2D5D-43A0-B174-614837D863A1}", "displayName": "@bfe.dll,-1217", "serviceName": "mpssvc", "symbolicName": "FWPM_PROVIDER_MPSSVC_APP_ISOLATION", "toolClassification": "built_in", "filterCount": 22, "disabledFilterCount": 0, "persistentFilterCount": 0 }
+```
+
+As in the other diagnostics, the keys inside `diagnostic` are not in a fixed order.
+
+### Console-to-JSON mapping
+
+| Console | JSON |
+|---|---|
+| `Total callouts`, `Total 3rd party callouts` | `summary.calloutCount`, `summary.thirdPartyCalloutCount` |
+| Third-party callout line (`name [callout id: N] [driver]`) | `summary.thirdPartyCallouts[]`: `symbolicName` or else `name`, `calloutId`, `driverName` (`(hidden)` is `null` plus `driverNameResolution`) |
+| `Total sublayers`, third-party sublayer lines | `summary.sublayerCount`, `summary.thirdPartySublayers[]` (`displayName`, `weight`) |
+| `Total Providers`, third-party provider lines | `summary.providerCount`, `summary.thirdPartyProviders[]` |
+| `Total filters`, `Disabled filters`, `Persistent filters` | `summary.filterCount`, `disabledFilterCount`, `persistentFilterCount` |
+| Enabled/disabled callout filter totals and their `[3rd party callout filters: N]` | `enabledCalloutFilterCount`, `thirdPartyEnabledCalloutFilterCount`, `disabledCalloutFilterCount`, `thirdPartyDisabledCalloutFilterCount` |
+| `callout id N : [E filters enabled] [D filters disabled] ...` | The callout entry's `enabledFilterCount` and `disabledFilterCount` |
+| `- filter id N : ...` under a callout | `summary.filters[]` with that `calloutKey`, in the same filter-ID order |
+| `** WARNING: Filter ... references a callout that is not present` | `collection.diagnostics[]` `referenced_callout_not_found` (or `referenced_callout_not_collected`) |
+| Verbose object lists, per-sublayer and per-provider counts, `Filters without provider`, `Filters per Callout` | `callouts`, `sublayers`, `providers` and their counts, `filtersWithoutProviderCount` |
+
+### Console compatibility
+
+The console output is byte-identical to `3bbf85e` for every invocation, except:
+
+- `-analyze-rules -analyze-wfp` and `-clean-rules -analyze-wfp` (without `-json`, with or without `-verbose`): the filters under each third-party callout, and the WARNING lines, print in filter-ID order, the same as `-analyze-wfp` alone (decision 6).
+- `-?`: the `-json` help lines list `-analyze-wfp` and say that it must be used alone.
+- Q6: when callout enumeration fails after at least one page, the collected third-party callouts print as third party instead of all as built in. This failure path cannot be triggered on a healthy machine.
+
+### On the development machine
+
+The Debug/x64 build had no warnings and all four test executables passed. Each comparison ran the saved `3bbf85e` binary and the new binary back to back, with stdout and stderr redirected by `cmd.exe` to separate files, and compared them byte for byte (SHA-256 and the first differing offset):
+
+- The four README baseline commands: console and stderr identical, exit code 0, JSON identical apart from `run.id`, `startedAt` and `finishedAt`.
+- `-analyze-wfp` and `-analyze-wfp -verbose`: identical to the base; the console with `-json` is identical to the console without it; stderr is empty and the console has no non-ASCII bytes.
+- The JSON agrees with the same run's console: 126 callouts (44 third party), 30 sublayers (6), 18 providers (6), 4207 filters, 818 enabled callout filters (136 third party), and for each third-party callout the counts, the driver name and the filter IDs in order. No WARNING lines and no unresolved-reference diagnostics.
+- The four combined runs (stdin redirected from `NUL`, so `-clean-rules` deletes nothing): the part before the WFP output is byte-identical, the WFP part equals the standalone run, and the output has the same lines as the base, in a different order (option A).
+- Preflight: `-analyze-wfp -analyze-rules -json`, `-analyze-wfp` twice, and `-analyze-wfp -wfp-events -json` fail with `E_INVALIDARG` without creating or truncating the file.
+
+Some first attempts differed because a third-party product re-created its WFP filters with new IDs between the two runs; the retries were identical. A run without elevation was not done.
+
+### Review round
+
+Pending: the tester-owned tests and the review round are next.

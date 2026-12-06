@@ -63,10 +63,14 @@ New-Item -ItemType Directory -Force $o | Out-Null
 .\x64\Debug\FwDiagnose.exe -analyze-rules -json "$o\analyze-rules.json" *> "$o\analyze-rules.txt"
 .\x64\Debug\FwDiagnose.exe -analyze-rules -verbose -json "$o\analyze-rules-verbose.json" *> "$o\analyze-rules-verbose.txt"
 .\x64\Debug\FwDiagnose.exe -analyze-inbound-rules -verbose -json "$o\analyze-inbound-rules-verbose.json" *> "$o\analyze-inbound-rules-verbose.txt"
+.\x64\Debug\FwDiagnose.exe -analyze-wfp -json "$o\analyze-wfp.json" *> "$o\analyze-wfp.txt"
+.\x64\Debug\FwDiagnose.exe -analyze-wfp -verbose -json "$o\analyze-wfp-verbose.json" *> "$o\analyze-wfp-verbose.txt"
 ```
 
 - Each test executable exits 0 when every check passes. Each FwDiagnose command exits 0, and each JSON file has `run.status` `completed`.
 - The baseline folder is under `x64\`, which git ignores. Diff it against the same commands run after the change. The console `.txt` output should be identical unless the change is meant to alter it. The JSON should be identical apart from `run.id`, `run.startedAt`, and `run.finishedAt`, which change on every run.
+- PowerShell `*>` re-encodes the output, which is enough for a diff. For a byte-for-byte comparison, run the commands through `cmd.exe` (for example `cmd /c "x64\Debug\FwDiagnose.exe -analyze-wfp > out.txt 2> err.txt"`), with stdout and stderr in separate files.
+- Firewall and WFP state changes on a live machine: security products in particular add and re-create WFP filters, with new filter IDs. Run the old and new builds back to back, and rerun both when they differ, before treating a difference as a code change.
 - Building the solution sets `SolutionDir` itself. When building a single project from `cmd.exe`, do not quote a `SolutionDir` that ends in a backslash: `"C:\path\"` escapes the closing quote and msbuild fails with MSB4184.
 - These commands only read firewall and WFP state. Do not add `-clean-rules`, Shields Up, or callout removal to a baseline.
 - The current status and next steps are at the top of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md).
@@ -78,9 +82,9 @@ New-Item -ItemType Directory -Force $o | Out-Null
 | [COMMAND-LINE.md](COMMAND-LINE.md) | Options, combinations, privileges, exit codes |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, execution flow, data model, design rules, known issues |
 | [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) | Design and per-command schema plan for `-json` / `-jsonl`; only partly implemented. Starts with the current status and the next steps. |
-| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for each implemented review (Reviews 1-11) |
+| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for each implemented review (Reviews 1-12) |
 | [TESTING-PLAN.md](TESTING-PLAN.md) | Test plan by phase, and what is covered so far |
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `4e4b40b` (same-name rules ordered by rule ID, and package names normalized once per inventory load). They were written by reading the code; the Review 10 output examples come from running the tool.
+These documents describe the source at commit `3bbf85e` plus the uncommitted `-analyze-wfp` JSON output (Review 12). They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.
