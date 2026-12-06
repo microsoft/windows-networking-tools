@@ -65,9 +65,12 @@ New-Item -ItemType Directory -Force $o | Out-Null
 .\x64\Debug\FwDiagnose.exe -analyze-inbound-rules -verbose -json "$o\analyze-inbound-rules-verbose.json" *> "$o\analyze-inbound-rules-verbose.txt"
 .\x64\Debug\FwDiagnose.exe -analyze-wfp -json "$o\analyze-wfp.json" *> "$o\analyze-wfp.txt"
 .\x64\Debug\FwDiagnose.exe -analyze-wfp -verbose -json "$o\analyze-wfp-verbose.json" *> "$o\analyze-wfp-verbose.txt"
+
+pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportPath $o
 ```
 
 - Each test executable exits 0 when every check passes. Each FwDiagnose command exits 0, and each JSON file has `run.status` `completed`.
+- The last line validates the JSON against the schemas in `schemas\`. It needs PowerShell 7.4 or later and exits 0 when every check passes. It lints the schemas, runs `ProfileJsonReportTests.exe` to capture its reports, validates those captures and the baseline reports, checks that broken copies are rejected, and checks schema coverage against `tests\schema-coverage.json`. It writes only under `x64\Debug\schema-validation`.
 - The baseline folder is under `x64\`, which git ignores. Diff it against the same commands run after the change. The console `.txt` output should be identical unless the change is meant to alter it. The JSON should be identical apart from `run.id`, `run.startedAt`, and `run.finishedAt`, which change on every run.
 - PowerShell `*>` re-encodes the output, which is enough for a diff. For a byte-for-byte comparison, run the commands through `cmd.exe` (for example `cmd /c "x64\Debug\FwDiagnose.exe -analyze-wfp > out.txt 2> err.txt"`), with stdout and stderr in separate files.
 - Firewall and WFP state changes on a live machine: security products in particular add and re-create WFP filters, with new filter IDs. Run the old and new builds back to back, and rerun both when they differ, before treating a difference as a code change.
@@ -83,6 +86,7 @@ New-Item -ItemType Directory -Force $o | Out-Null
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, execution flow, data model, design rules, known issues |
 | [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) | Design and per-command schema plan for `-json` / `-jsonl`; only partly implemented. Starts with the current status and the next steps. |
 | [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md) | Finished plan items and their history, moved verbatim from JSON-OUTPUT-PLAN.md |
+| [schemas\\](schemas) | JSON Schema (Draft 2020-12) files for the `-json` report: `fwdiagnose-report.schema.json` (the root), `common.schema.json`, and one file per fully described command |
 | [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for the latest review (Review 12), and an index of all reviews |
 | [JSON-REVIEWS-ARCHIVE.md](JSON-REVIEWS-ARCHIVE.md) | Completed Reviews 1-11, moved verbatim from JSON-REVIEWS.md |
 | [TESTING-PLAN.md](TESTING-PLAN.md) | Test plan by phase, and what is covered so far |

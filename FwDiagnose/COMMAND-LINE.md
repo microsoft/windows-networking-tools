@@ -119,6 +119,7 @@ If restoration fails, the tool prints a recommendation to reboot. See [Known iss
 - Each profile and store record has its own `status` and `diagnostics`, separate from the findings. Store status is `completed`, `not_present`, `not_collected`, `failed`, or `skipped` (a read-only store with rules, under `-clean-rules`).
 - The file is created and truncated at startup, held open exclusively, and written only at the end. If the process dies, the file is empty.
 - `-jsonl` appears in the plan but is not implemented.
+- The report conforms to the JSON Schema (Draft 2020-12) in [`schemas\fwdiagnose-report.schema.json`](schemas/fwdiagnose-report.schema.json), which describes `run` and `results`. The `data` of `analyze_rules`, `clean_rules`, and `analyze_inbound_rules` is described in full, with the keys present only with `-verbose`; for the other commands only the envelope is described so far.
 
 The JSON `run.requestedCommands` tokens for the package commands are `list_app_packages` and `analyze_app_package_rules`, and for `-analyze-wfp` it is `analyze_wfp`. Field-level details are in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md).
 

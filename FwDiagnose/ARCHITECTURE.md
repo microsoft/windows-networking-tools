@@ -30,6 +30,8 @@ FwDiagnose is a single-process C++ console application. It takes a snapshot of s
 | `tests/ProfileJsonReportTests.cpp` | JSON report checks on synthetic data; separate test project in the solution. |
 | `tests/FirewallRulePrintTests.cpp` | `PrintRule` and `PrintRuleContents` checks on synthetic `FW_RULE` data across schema versions and protocols; separate test project in the solution. |
 | `tests/WfpEventPrintTests.cpp` | Console-escaping checks for WFP net-event text on synthetic events; separate test project in the solution. |
+| `schemas/` | JSON Schema (Draft 2020-12) files for the `-json` report: the root `fwdiagnose-report.schema.json`, shared definitions in `common.schema.json`, and `analyze-rules`, `clean-rules`, and `analyze-inbound-rules` files for those commands' `data`. |
+| `tests/Test-FwDiagnoseJsonSchemas.ps1` | Validates the schemas and JSON reports against them (PowerShell 7.4, `Test-Json`); coverage is listed in `tests/schema-coverage.json`. Not part of the build. |
 
 ## Execution flow
 
@@ -164,6 +166,7 @@ Restoration uses `FwpmFilterAdd0` with the original security descriptor. If that
 - Keep the semantics of the comparison policies when changing duplicate or inbound grouping.
 - Respect the requested-version rule when adding `FW_RULE` fields.
 - Prefer `enum class` to boolean parameters and explicit `.has_value()`. The remaining conventions are in `.github/copilot-instructions.md`.
+- The JSON writer and the schemas in `schemas/` change together: a change to the report shape updates the schemas and `tests/schema-coverage.json` in the same commit.
 
 ## Testing
 
@@ -178,6 +181,12 @@ msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
 ```
 
 `NormalizedStringTests` checks millions of combinations and takes about a minute in Debug. Planned coverage for the rest of the tool is in [TESTING-PLAN.md](TESTING-PLAN.md).
+
+`tests/Test-FwDiagnoseJsonSchemas.ps1` checks the JSON report against the schemas in `schemas/`. It needs PowerShell 7.4 or later and uses only the built-in `Test-Json`; it is not part of the build. It lints the schemas, runs `ProfileJsonReportTests.exe` with `FWDIAGNOSE_JSON_CAPTURE_DIR` set so the tests save each report they finish, validates those captures and any real reports passed with `-ReportPath`, checks that broken copies of the captures are rejected, and checks that every schema branch and enum value is reached by a capture or listed as a known gap in `tests/schema-coverage.json`. Each capture is classed `conformance` (a report the tool could write) or `helper` (built from test helpers); coverage counts only `conformance` captures and real reports. `-SelfTest` runs the script's own tests. It exits nonzero on any failure:
+
+```powershell
+pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportPath <folder of -json reports>
+```
 
 Otherwise, the safe smoke test is `FwDiagnose.exe -?`, which exits before loading any data. Other commands depend on the machine's state, and the mutating ones need a test machine.
 
