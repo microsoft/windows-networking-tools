@@ -82,7 +82,9 @@ New-Item -ItemType Directory -Force $o | Out-Null
 | [COMMAND-LINE.md](COMMAND-LINE.md) | Options, combinations, privileges, exit codes |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, execution flow, data model, design rules, known issues |
 | [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) | Design and per-command schema plan for `-json` / `-jsonl`; only partly implemented. Starts with the current status and the next steps. |
-| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for each implemented review (Reviews 1-12) |
+| [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md) | Finished plan items and their history, moved verbatim from JSON-OUTPUT-PLAN.md |
+| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for the latest review (Review 12), and an index of all reviews |
+| [JSON-REVIEWS-ARCHIVE.md](JSON-REVIEWS-ARCHIVE.md) | Completed Reviews 1-11, moved verbatim from JSON-REVIEWS.md |
 | [TESTING-PLAN.md](TESTING-PLAN.md) | Test plan by phase, and what is covered so far |
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
