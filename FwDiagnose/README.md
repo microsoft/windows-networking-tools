@@ -87,4 +87,4 @@ New-Item -ItemType Directory -Force $o | Out-Null
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `3bbf85e` plus the uncommitted `-analyze-wfp` JSON output (Review 12). They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.
+These documents describe the source at commit `86badaf`. They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.

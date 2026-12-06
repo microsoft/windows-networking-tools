@@ -994,7 +994,7 @@ The store record, after `cleanup` and before `ruleCount`:
 
 ## Review 12: `-analyze-wfp`
 
-Status: implemented 2026-12-05 on top of `3bbf85e`, not yet committed. The tester-owned tests (T1-T17 and T3b, [TESTING-PLAN.md](TESTING-PLAN.md#wfp-analysis)) are written and pass; the review round is next.
+Status: implemented 2026-12-05 on top of `3bbf85e`, committed as `86badaf` after the full review passed. The tester-owned tests (T1-T17 and T3b, [TESTING-PLAN.md](TESTING-PLAN.md#wfp-analysis)) are written and pass.
 
 `-analyze-wfp -json <path> [-verbose]` writes one result, `analyze_wfp`. The new stateless `WfpAnalysis` module (`WfpAnalysis.h`, `WfpAnalysis.cpp`) has `AnalyzeWfp`, which builds a plain-data `WfpAnalysisResult` from copies of the loaded WFP callouts, sublayers, providers and filters, and `GetWfpAnalysisConsoleLines`, which renders the console text from that result. `WfpOutput.cpp` prints those lines and passes the same result to `WriteWfpAnalysisJson` (`ProfileJsonReport.cpp`). The `Write*` and `Print*FilterDetails` printers in `WfpCallouts.cpp`, `WfpSublayers.cpp`, `WfpProviders.cpp` and `WfpFilters.cpp` are removed. The schema is in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md#-analyze-wfp).
 
