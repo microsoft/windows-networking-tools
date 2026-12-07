@@ -103,6 +103,12 @@
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
     <ClCompile Include="..\AppPackageReferenceAnalysis.cpp" />
+    <ClCompile Include="..\ApplicationAnalysis.cpp" />
+    <ClCompile Include="..\PackageAnalysis.cpp" />
+    <ClCompile Include="..\UserOwnerAnalysis.cpp" />
+    <ClCompile Include="..\FilterRanking.cpp" />
+    <ClCompile Include="..\DuplicateAnalysis.cpp" />
+    <ClCompile Include="..\RuleStatusAnalysis.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ProfileJsonReport.h" />
@@ -115,6 +121,7 @@
     <ClInclude Include="..\DuplicateAnalysis.h" />
     <ClInclude Include="..\InboundProfileAnalysis.h" />
     <ClInclude Include="..\AppPackageReferenceAnalysis.h" />
+    <ClInclude Include="..\RuleStatusAnalysis.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

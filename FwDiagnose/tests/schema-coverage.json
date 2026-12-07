@@ -11,7 +11,7 @@
     "shields_up_change"
   ],
   "captureFloors": {
-    "conformance": 87,
+    "conformance": 93,
     "helper": 30
   },
   "requiredConformance": [
@@ -394,8 +394,8 @@
     {
       "id": "common:profileName=null",
       "schemaLocation": "common.schema.json#/$defs/profileName",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/subject/profile",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/firewallProfiles/*/diagnostics/*/subject/profile",
       "equals": null,
       "where": [
         {
@@ -2430,41 +2430,6 @@
       "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
     },
     {
-      "schemaLocation": "common.schema.json#/$defs/profileName",
-      "value": null,
-      "reason": "The writer writes a null profile only for a failed policy read outside any profile; no conformance capture fails one."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "service_hardening_static",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "service_hardening_configurable",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "interface_isolation",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "interface_isolation_dynamic",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "mdm",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/storeName",
-      "value": "tenant_restrictions",
-      "reason": "Met only by real reports (machine-dependent stores); no conformance capture analyzes this store."
-    },
-    {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then",
       "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
     },
@@ -2548,131 +2513,9 @@
       "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
     },
     {
-      "schemaLocation": "common.schema.json#/$defs/codedBoolean/properties/state",
-      "value": "false",
-      "reason": "No conformance capture writes a profile boolean that is false."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/codedBoolean/properties/state",
-      "value": "unknown",
-      "reason": "No conformance capture writes an unknown profile boolean."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/codedAction/properties/state",
-      "value": "not_configured",
-      "reason": "No conformance capture writes an unconfigured default action."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStatusCategory",
-      "value": "ignored",
-      "reason": "No conformance capture or local report has a rule with this status."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStatusCategory",
-      "value": "semantic_error",
-      "reason": "No conformance capture or local report has a rule with this status."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStatusCategory",
-      "value": "runtime_error",
-      "reason": "No conformance capture or local report has a rule with this status."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStatusCategory",
-      "value": "unknown",
-      "reason": "No conformance capture or local report has a rule with this status."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/ruleReferenceBase/properties/packageIdSource",
-      "value": "rule",
-      "reason": "Met by helper captures only; no conformance capture writes it."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/ruleReferenceBase/properties/packageIdSource",
-      "value": "derived_from_family_name",
-      "reason": "Met by real reports and helper captures only; no conformance capture writes it."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/properties/status",
-      "value": "skipped",
-      "reason": "No conformance capture skips application analysis."
-    },
-    {
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/then",
-      "reason": "No conformance capture skips application analysis."
-    },
-    {
       "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStoreBase/allOf/2/then/properties/status",
       "value": "partial",
-      "reason": "Only helper captures write an interrupted store that has a ruleCount."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/cleanupDecision",
-      "value": "skip_remaining",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/cleanupDecision",
-      "value": "delete_all",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/cleanupDecision",
-      "value": "end_of_input",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/cleanupDecision",
-      "value": "not_prompted",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/approvalSource",
-      "value": "delete_all",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/1/then",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/keepChoice/properties/result",
-      "value": "end_of_input",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/keepChoice/else",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteDuplicatesActionBase/properties/outcome",
-      "value": "not_attempted",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteDuplicatesActionBase/properties/outcome",
-      "value": "succeeded",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteDuplicatesActionBase/properties/outcome",
-      "value": "partial",
-      "reason": "No conformance capture reaches this cleanup branch: the clean_rules conformance captures (status-clean-completed, clean-rules-production) record no such action."
-    },
-    {
-      "verboseOnly": "/data/stores/*/ruleDetails/categories/*/rules",
-      "command": "clean_rules",
-      "reason": "The one verbose clean_rules conformance capture has no rule with a status category and no ranked filter; analyze_rules captures exercise the same overlay row."
-    },
-    {
-      "verboseOnly": "/data/stores/*/filterRankings/byFilterCount/*/ruleIds",
-      "command": "clean_rules",
-      "reason": "The one verbose clean_rules conformance capture has no rule with a status category and no ranked filter; analyze_rules captures exercise the same overlay row."
-    },
-    {
-      "verboseOnly": "/data/stores/*/filterRankings/byFilterConditionCount/*/ruleIds",
-      "command": "clean_rules",
-      "reason": "The one verbose clean_rules conformance capture has no rule with a status category and no ranked filter; analyze_rules captures exercise the same overlay row."
+      "reason": "Not reachable: ruleCount is written only on the not-analyzed path for a store that loaded with no rules, and ProcessFirewallRules then continues to the next store; an interruption before the store is appended writes status failed, not partial."
     }
   ]
 }

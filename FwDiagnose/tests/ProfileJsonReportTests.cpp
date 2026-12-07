@@ -25,6 +25,7 @@ GetTestGuid(GUID* guid) noexcept
 #include "..\ProfileJsonReport.cpp"
 #undef CoCreateGuid
 #include "..\ShieldsUpChange.h"
+#include "..\FwDiagnose.h"
 
 #include <algorithm>
 #include <array>
@@ -33,11 +34,13 @@ GetTestGuid(GUID* guid) noexcept
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <numeric>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 
@@ -52,6 +55,19 @@ bool
 DebugOutputEnabled() noexcept
 {
 	return false;
+}
+
+// the first failure the analysis modules compiled into this test report, kept as FwDiagnose.cpp keeps it for the
+// exit code; each production-order scenario resets it
+static HRESULT g_firstOperationFailure = S_OK;
+
+void
+RecordOperationFailure(HRESULT error) noexcept
+{
+	if (FAILED(error) && SUCCEEDED(g_firstOperationFailure))
+	{
+		g_firstOperationFailure = error;
+	}
 }
 
 static void
@@ -3268,25 +3284,42 @@ struct ProductionOrderStore
 	operator=(const ProductionOrderStore&) = delete;
 
 	//
+	// Own
+	//
+	// Returns:
+	//   A copy of value that the store owns, for a FW_RULE string field; nullptr when value is nullptr.
+	//
+	PWSTR
+	Own(PCWSTR value)
+	{
+		return value ? text.emplace_back(value).data() : nullptr;
+	}
+
+	//
 	// Add
 	//
-	// Adds a rule to the store. ruleId, name and application may be nullptr.
+	// Adds a rule to the store. ruleId, name and application may be nullptr. customize, when given, sets more fields
+	// of the FW_RULE before it is normalized; strings it sets must come from Own.
 	//
 	void
-	Add(PCWSTR ruleId, PCWSTR name, FW_RULE_STATUS status, PCWSTR application = nullptr)
+	Add(PCWSTR ruleId,
+	    PCWSTR name,
+	    FW_RULE_STATUS status,
+	    PCWSTR application = nullptr,
+	    const std::function<void(FW_RULE&)>& customize = {})
 	{
-		const auto owned = [&](PCWSTR value) -> PWSTR
-		{
-			return value ? text.emplace_back(value).data() : nullptr;
-		};
 		FW_RULE rule{};
 		rule.wSchemaVersion = FW_BINARY_VERSION_33;
-		rule.wszRuleId = owned(ruleId);
-		rule.wszName = owned(name);
-		rule.wszLocalApplication = owned(application);
+		rule.wszRuleId = Own(ruleId);
+		rule.wszName = Own(name);
+		rule.wszLocalApplication = Own(application);
 		rule.Direction = FW_DIR_IN;
 		rule.Action = FW_RULE_ACTION_ALLOW;
 		rule.Status = status;
+		if (customize)
+		{
+			customize(rule);
+		}
 		policy.normalizedRules.emplace_back(
 		    &fwRules.emplace_back(rule),
 		    FW_BINARY_VERSION_33,
@@ -3340,6 +3373,154 @@ MakeCollectedProfile(PCWSTR name)
 	return profile;
 }
 
+// the positions in AddProductionOrderStores of the stores the tests fill
+constexpr size_t LocalStoreIndex = 0;
+constexpr size_t GroupPolicyStoreIndex = 1;
+constexpr size_t RsopStoreIndex = 2;
+constexpr size_t AppIsoStoreIndex = 7;
+constexpr size_t TenantRestrictionsStoreIndex = 9;
+
+//
+// AddProductionOrderStores
+//
+// Adds the ten stores ProcessFirewallRules visits, in its order and with its display names (g_policy_objects,
+// FirewallRules.cpp:52-94). Each is loaded and has no rules.
+//
+static void
+AddProductionOrderStores(std::deque<ProductionOrderStore>& stores)
+{
+	stores.emplace_back(FW_STORE_TYPE_LOCAL, "Local");
+	stores.emplace_back(FW_STORE_TYPE_GPO, "Group Policy");
+	stores.emplace_back(FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)");
+	stores.emplace_back(FW_STORE_TYPE_WSH_STATIC, "Windows Service Hardening (Static)");
+	stores.emplace_back(FW_STORE_TYPE_WSH_CONFIGURABLE, "Windows Service Hardening (Configurable)");
+	stores.emplace_back(FW_STORE_TYPE_IF_ISO, "Interface-Isolation");
+	stores.emplace_back(FW_STORE_TYPE_IF_ISO_DYNAMIC, "Interface-Isolation (Dynamic)");
+	stores.emplace_back(FW_STORE_TYPE_APP_ISO, "Application-Isolation");
+	stores.emplace_back(FW_STORE_TYPE_MDM, "Mobile-Device-Management (MDM)");
+	stores.emplace_back(FW_STORE_TYPE_TENANT_RESTRICTIONS, "Tenant Restrictions");
+}
+
+// what -clean-rules reads its answers from and how it deletes a rule, for WriteProductionOrderStoreJson
+struct ProductionOrderCleanup
+{
+	std::wistream& input;
+	DeleteFirewallRuleFunction deleteRule;
+};
+
+//
+// WriteProductionOrderStoreJson
+//
+// Analyzes one store and writes it to the open report as ProcessFirewallRules does (FirewallRules.cpp:1140-1365),
+// with the analysis modules production calls producing every section. A store -clean-rules cannot modify gets its
+// record and its skipped entry; a store that is not loaded or has no rules gets only its record. Otherwise the
+// rules are sorted, and the rule status, rule text, application, package, owner, filter ranking and duplicate
+// sections are written in production order; with cleanup, the deletion functions run between them and the cleanup
+// section is written last. Every package is installed but the one named, and every owner has no local profile.
+//
+// Parameters:
+//   store        [in, out] - the store; its rules are sorted and marked deleted as production does
+//   verbose      [in] - whether the report was started with -verbose; selects the ranking limit
+//   fileCheck    [in] - SkippedWow64Redirection for a 32-bit build on 64-bit Windows, otherwise Completed
+//   countFilters [in] - the WFP filter counts for a rule name
+//   cleanup      [in] - nullptr for -analyze-rules
+//   missingFamily [in] - the lowercase package family name of the one package that is not installed, or empty
+//
+static void
+WriteProductionOrderStoreJson(
+    ProductionOrderStore& store,
+    bool verbose,
+    ApplicationFileCheck fileCheck,
+    const FilterCounter& countFilters,
+    const ProductionOrderCleanup* cleanup,
+    std::wstring_view missingFamily = {})
+{
+	const PCWSTR command = cleanup ? L"clean_rules" : L"analyze_rules";
+	auto& policy = store.policy;
+	auto& rules = policy.normalizedRules;
+	const auto storeType = policy.store_type;
+
+	if (cleanup && StoreAllowsOnlyReadAccess(storeType))
+	{
+		WriteFirewallRuleStatusJson(policy, 0, {}, command, RuleStatusAnalysis::NotPerformed);
+		WriteCleanupSkippedStoreJson(policy, command);
+		return;
+	}
+
+	const bool failedToLoad = StoreFailedToLoad(policy);
+	if (failedToLoad || rules.empty())
+	{
+		if (failedToLoad)
+		{
+			RecordOperationFailure(policy.load_result);
+		}
+		WriteFirewallRuleStatusJson(policy, 0, {}, command, RuleStatusAnalysis::NotPerformed);
+		return;
+	}
+
+	SortRulesByName(rules);
+	const auto status = AnalyzeRuleStatus(rules);
+	WriteFirewallRuleStatusJson(policy, status.noErrorCount, status.categories, command, RuleStatusAnalysis::Performed);
+	WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
+	WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules, fileCheck), command);
+	const PackageLookups lookups{
+	    [](PCWSTR)
+	    {
+		    return true;
+	    },
+	    [missingFamily](const NormalizedString& packageFamilyName)
+	    {
+		    return packageFamilyName.value != missingFamily;
+	    }};
+	WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, lookups, {}), command);
+
+	StoreCleanup storeCleanup;
+	if (cleanup)
+	{
+		DeleteMissingAppRules(rules, cleanup->input, cleanup->deleteRule, storeCleanup);
+	}
+
+	// CheckUnresolvedUserAccountRules checks local profiles only for these stores (FirewallRules.cpp:342-345)
+	LocalProfiles localProfiles;
+	if (storeType == FW_STORE_TYPE_APP_ISO || storeType == FW_STORE_TYPE_IF_ISO)
+	{
+		localProfiles.check = LocalProfileCheck::Completed;
+	}
+	WriteUserOwnerAnalysisJson(policy, AnalyzeUserOwnerRules(rules, localProfiles), command);
+	if (cleanup)
+	{
+		DeleteUnresolvedUserAccountRules(rules, cleanup->input, cleanup->deleteRule, storeCleanup);
+	}
+
+	WriteFilterRankingsJson(
+	    policy,
+	    AnalyzeFilterRankings(rules, S_OK, verbose ? AnalysisOutput::Verbose : AnalysisOutput::Summary, countFilters),
+	    command);
+	const auto duplicates = AnalyzeDuplicateRules(rules);
+	WriteDuplicateAnalysisJson(policy, duplicates, command);
+	if (cleanup)
+	{
+		DeleteDuplicateRules(duplicates, cleanup->input, cleanup->deleteRule, storeCleanup);
+		WriteCleanupJson(policy, storeCleanup, command, S_OK);
+	}
+}
+
+//
+// WithProtocol
+//
+// Returns:
+//   A ProductionOrderStore::Add customization that sets the rule's IP protocol, so rules that differ only in name,
+//   status or rule ID are not duplicates of each other.
+//
+static std::function<void(FW_RULE&)>
+WithProtocol(UINT16 protocol)
+{
+	return [protocol](FW_RULE& rule)
+	{
+		rule.wIpProtocol = protocol;
+	};
+}
+
 //
 // GetProductionOrderStores
 //
@@ -3378,7 +3559,7 @@ GetDiagnosticCodes(const winrt::Windows::Data::Json::JsonObject& owner)
 // TestAnalyzeRulesProductionOrderJson
 //
 // Gap fill G1: -analyze-rules reports written in the order ProcessFirewallPolicy and ProcessFirewallRules write
-// them (FirewallRules.cpp:1100-1466), each in summary and verbose, so the schemas see production-shaped
+// them (FirewallRules.cpp:999-1365), each in summary and verbose, so the schemas see production-shaped
 // analyze_rules stores: (a) a store with every finding kind, (b) degraded sections and interrupted stores, and
 // (c) a profile failure before the stores.
 //
@@ -3665,7 +3846,7 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 // TestCleanRulesProductionOrderJson
 //
 // Gap fill G2: -clean-rules reports written in the order ProcessFirewallRules writes them
-// (FirewallRules.cpp:1241-1466), in summary and verbose: a cleaned Local store with each deletion kind, a Group
+// (FirewallRules.cpp:1140-1365), in summary and verbose: a cleaned Local store with each deletion kind, a Group
 // Policy store skipped because it cannot be modified locally, and an Application-Isolation store whose cleanup
 // was interrupted at delete_duplicates.
 //
@@ -3733,9 +3914,7 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	     .rules =
 	         {recordOf(localRules[2], DeletionOutcome::Kept),
 	          recordOf(localRules[3], DeletionOutcome::Failed, HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))},
-	     .keptRuleIndex = 0,
-	     .keepChoice = DuplicateKeepRecord{
-	         .choices = {L"Dup", L"Dup"}, .choiceRuleIds = {local.Id(2), local.Id(3)}, .answer = 1}});
+	     .keptRuleIndex = 0});
 
 	ProductionOrderStore gpo(FW_STORE_TYPE_GPO, "Group Policy");
 	gpo.Add(L"{g2-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
@@ -3857,9 +4036,11 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 // TestProfileDiagnosticsProductionOrderJson
 //
 // Behavior 10: an -analyze-rules report whose profile has the two diagnostics ReadFirewallProfileProperty
-// records (FirewallRules.cpp:1022-1066), an unrecognized value and a failed read, written as ProcessFirewallPolicy
+// records (FirewallRules.cpp:921-965), an unrecognized value and a failed read, written as ProcessFirewallPolicy
 // and ProcessFirewallRules write them, in summary and verbose. The Local store has no rules, so production writes
-// its record without analysis and stops there.
+// its record without analysis and stops there. A second pair has a profile whose Name could not be read, so its name
+// and Shields-Up setting are null, with an unrecognized Enabled code and unconfigured default actions, and a profile
+// that is off.
 //
 static void
 TestProfileDiagnosticsProductionOrderJson(PCWSTR outputPath)
@@ -3919,6 +4100,433 @@ TestProfileDiagnosticsProductionOrderJson(PCWSTR outputPath)
 		    local.GetNamedString(L"status") == L"completed" && local.GetNamedNumber(L"ruleCount") == 0 &&
 		        !local.HasKey(L"ruleDetails"),
 		    "A Local store with no rules is not a completed record with no analysis.");
+	}
+
+	// a profile whose Name could not be read, so ReadShieldsUp fails with E_INVALIDARG before it asks
+	// INetFwPolicy2 (FirewallRules.cpp:966-994), with an unrecognized Enabled code and unconfigured default actions;
+	// the diagnostics are in the order ProcessFirewallPolicy reads the properties (FirewallRules.cpp:1039-1084)
+	auto unnamed = MakeCollectedProfile(L"Domain");
+	unnamed.name.reset();
+	unnamed.diagnostics.push_back(
+	    {.property = L"profile",
+	     .operation = L"IWbemClassObject::Get",
+	     .message = L"Could not read firewall profile property Name.",
+	     .sourceProperty = L"Name",
+	     .error = E_ACCESSDENIED});
+	unnamed.enabled = 3;
+	unnamed.diagnostics.push_back(
+	    {.property = L"enabled",
+	     .operation = L"IWbemClassObject::Get",
+	     .message = L"The policy value is not recognized; its raw code is preserved.",
+	     .sourceProperty = L"Enabled",
+	     .unknownValue = 3});
+	unnamed.defaultInboundAction = 0;
+	unnamed.defaultOutboundAction = 0;
+	auto disabled = MakeCollectedProfile(L"Private");
+	disabled.enabled = 0;
+	unnamed.blockAllInboundTraffic.reset();
+	unnamed.diagnostics.push_back(
+	    {.property = L"blockAllInboundTraffic",
+	     .operation = L"INetFwPolicy2::get_BlockAllInboundTraffic",
+	     .message = L"Could not read the Shields-Up setting.",
+	     .error = E_INVALIDARG});
+	for (const bool verbose : {false, true})
+	{
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		WriteFirewallProfileJson(unnamed, command);
+		WriteFirewallProfileJson(disabled, command);
+		WriteFirewallProfileJson(MakeCollectedProfile(L"Public"), command);
+		ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
+		WriteProductionOrderStoreJson(local, verbose, ApplicationFileCheck::Completed, {}, nullptr);
+		// a failed profile read is not an operation failure
+		Check(SUCCEEDED(g_firstOperationFailure), "An unnamed profile recorded an operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-production-profile-unnamed-verbose"
+		            : L"analyze-rules-production-profile-unnamed-summary",
+		    CaptureClass::Conformance);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto profiles = report.GetNamedArray(L"results")
+		                          .GetAt(0)
+		                          .GetObject()
+		                          .GetNamedObject(L"data")
+		                          .GetNamedArray(L"firewallProfiles");
+		const auto profile = profiles.GetAt(0).GetObject();
+		Check(
+		    profile.GetNamedValue(L"profile").ValueType() == JsonValueType::Null &&
+		        profile.GetNamedValue(L"displayName").ValueType() == JsonValueType::Null &&
+		        GetDiagnosticCodes(profile) ==
+		            std::vector<std::wstring>{
+		                L"policy_property_read_failed",
+		                L"unknown_policy_value",
+		                L"policy_property_read_failed"},
+		    "A profile whose Name could not be read does not have a null name and its three diagnostics.");
+		Check(
+		    profile.GetNamedObject(L"enabled").GetNamedString(L"state") == L"unknown" &&
+		        profile.GetNamedObject(L"defaultInboundAction").GetNamedString(L"state") == L"not_configured" &&
+		        profile.GetNamedObject(L"defaultOutboundAction").GetNamedString(L"state") == L"not_configured" &&
+		        profiles.GetAt(1).GetObject().GetNamedObject(L"enabled").GetNamedString(L"state") == L"false",
+		    "A profile's off, unrecognized or unconfigured setting does not have its state.");
+	}
+}
+
+//
+// GetProductionOrderStoreNames
+//
+// Returns:
+//   The store names of the stores array, in order.
+//
+static std::vector<std::wstring>
+GetProductionOrderStoreNames(const winrt::Windows::Data::Json::JsonArray& stores)
+{
+	std::vector<std::wstring> names;
+	for (const auto& store : stores)
+	{
+		names.emplace_back(store.GetObject().GetNamedString(L"store"));
+	}
+	return names;
+}
+
+// the stores array of a report that wrote every store, in production order
+static const std::vector<std::wstring> AllProductionOrderStoreNames{
+    L"local",
+    L"group_policy",
+    L"group_policy_rsop",
+    L"service_hardening_static",
+    L"service_hardening_configurable",
+    L"interface_isolation",
+    L"interface_isolation_dynamic",
+    L"application_isolation",
+    L"mdm",
+    L"tenant_restrictions"};
+
+//
+// TestAnalyzeRulesAllStoresProductionOrderJson
+//
+// An -analyze-rules report of all ten stores, in summary and verbose, written as ProcessFirewallRules writes it
+// (FirewallRules.cpp:1140-1365) by the 32-bit build on 64-bit Windows, which skips the application file check
+// (FirewallRules.cpp:303-308). The RSOP store is not present and every store but Local has no rules. The Local rules
+// have the ignored, runtime-error, semantic-error and an unknown status, a package ID set in the rule and one derived
+// from a package family name that is not installed, and an application path with a per-user variable, which is reported missing with or
+// without WOW64 (NormalizedFirewallRule.cpp:1447-1453).
+//
+static void
+TestAnalyzeRulesAllStoresProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	// a status class bit that none of the six classes AnalyzeRuleStatus tests has
+	// (FW_RULE_STATUS_ALL is 0xFFFF0000)
+	constexpr auto unknownStatus = static_cast<FW_RULE_STATUS>(0x00400000);
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& local = stores[LocalStoreIndex];
+		local.Add(L"{b-app}", L"App rule", FW_RULE_STATUS_OK, L"%HOMEPATH%\\app.exe", WithProtocol(2));
+		local.Add(
+		    L"{b-ignored}",
+		    L"Ignored rule",
+		    FW_RULE_STATUS_IGNORED,
+		    nullptr,
+		    [&local](FW_RULE& rule)
+		    {
+			    rule.wIpProtocol = 3;
+			    rule.wszPackageId = local.Own(L"S-1-15-2-1-2-3-4-5-6-7");
+		    });
+		local.Add(L"{b-runtime}", L"Runtime rule", FW_RULE_STATUS_RUNTIME_ERROR, nullptr, WithProtocol(4));
+		local.Add(
+		    L"{b-semantic}",
+		    L"Semantic rule",
+		    FW_RULE_STATUS_SEMANTIC_ERROR_PORTS,
+		    nullptr,
+		    [&local](FW_RULE& rule)
+		    {
+			    rule.wIpProtocol = 5;
+			    rule.wszPackageFamilyName = local.Own(L"Contoso.App_8wekyb3d8bbwe");
+		    });
+		local.Add(L"{b-unknown}", L"Unknown rule", unknownStatus, nullptr, WithProtocol(7));
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(
+			    store,
+			    verbose,
+			    ApplicationFileCheck::SkippedWow64Redirection,
+			    noFilters,
+			    nullptr,
+			    L"contoso.app_8wekyb3d8bbwe");
+		}
+		Check(SUCCEEDED(g_firstOperationFailure), "An analysis of all stores recorded an operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-production-all-stores-verbose" : L"analyze-rules-production-all-stores-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A report of all stores does not have the ten stores in production order.");
+		for (uint32_t index = 1; index < storesJson.Size(); ++index)
+		{
+			const auto store = storesJson.GetAt(index).GetObject();
+			Check(
+			    index == RsopStoreIndex
+			        ? store.GetNamedString(L"status") == L"not_present"
+			        : store.GetNamedString(L"status") == L"completed" && store.GetNamedNumber(L"ruleCount") == 0,
+			    "A store with no rules is not a completed record with a ruleCount of 0, or RSOP is not not_present.");
+		}
+
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		std::vector<std::wstring> categoryNames;
+		std::vector<std::wstring> packageIdSources;
+		for (const auto& category : localJson.GetNamedObject(L"ruleDetails").GetNamedArray(L"categories"))
+		{
+			categoryNames.emplace_back(category.GetObject().GetNamedString(L"category"));
+			if (verbose)
+			{
+				for (const auto& rule : category.GetObject().GetNamedArray(L"rules"))
+				{
+					if (rule.GetObject().HasKey(L"packageIdSource"))
+					{
+						packageIdSources.emplace_back(rule.GetObject().GetNamedString(L"packageIdSource"));
+					}
+				}
+			}
+		}
+		Check(
+		    categoryNames == std::vector<std::wstring>{L"ignored", L"semantic_error", L"runtime_error", L"unknown"},
+		    "The Local rules are not in the ignored, semantic_error, runtime_error and unknown categories.");
+		Check(
+		    !verbose || packageIdSources == std::vector<std::wstring>{L"rule", L"derived_from_family_name"},
+		    "The verbose Local rules do not have a package ID from the rule and one derived from the family name.");
+		const auto packages = localJson.GetNamedObject(L"packageAnalysis");
+		Check(
+		    !verbose || packages.GetNamedArray(L"missingPackageFamilyNameRules").Size() == 1,
+		    "The verbose Local package analysis does not have the rule whose package family is not installed.");
+
+		const auto applications = localJson.GetNamedObject(L"applicationAnalysis");
+		Check(
+		    applications.GetNamedString(L"status") == L"skipped" &&
+		        applications.GetNamedString(L"reason") == L"wow64_redirection",
+		    "The application analysis of a 32-bit build on 64-bit Windows is not skipped for wow64_redirection.");
+	}
+}
+
+//
+// TestCleanRulesPromptsProductionOrderJson
+//
+// A -clean-rules report of all ten stores, in summary and verbose, written as ProcessFirewallRules writes it
+// (FirewallRules.cpp:1140-1365), with the analyses and deletions done by the modules production calls, reading
+// scripted answers from one stream as production reads std::wcin. A delete fails for two of the rules.
+//   Local: missing-application rules answered 'a', so the two after it are deleted without asking; a set of
+//          duplicates with different names answered 'y' and then 2 for the name to keep; a set of three answered
+//          'y', of which one delete fails; a partially ignored rule; and two rule names with WFP filters.
+//   Application-Isolation: missing-application rules answered 's'; a set with different names answered 'y' whose
+//          name to keep is not answered before the input ends; and a set whose prompt the input never reaches.
+//   Tenant Restrictions: a missing-application rule, whose prompt the input has already ended before.
+//   Group Policy has a rule and is skipped; the other read-only stores and the other stores have no rules.
+//
+static void
+TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"clean_rules";
+	const FilterCounter countFilters = [](const NormalizedString& ruleName)
+	{
+		if (ruleName.value == L"gamma dup")
+		{
+			return FilterCounts{.filterCount = 2, .filterConditionCount = 3};
+		}
+		if (ruleName.value == L"alpha dup")
+		{
+			return FilterCounts{.filterCount = 1, .filterConditionCount = 0};
+		}
+		return FilterCounts{};
+	};
+	const auto statusOf = [](const JsonObject& object)
+	{
+		return std::wstring(object.GetNamedString(L"status"));
+	};
+	const auto actionsOf = [](const JsonObject& store)
+	{
+		std::vector<std::tuple<std::wstring, std::wstring, std::wstring>> actions;
+		for (const auto& action : store.GetNamedObject(L"cleanup").GetNamedArray(L"actions"))
+		{
+			const auto entry = action.GetObject();
+			const auto approval = entry.GetNamedValue(L"approvalSource");
+			actions.emplace_back(
+			    entry.GetNamedString(L"decision"),
+			    approval.ValueType() == JsonValueType::Null ? std::wstring(L"null")
+			                                                : std::wstring(approval.GetString()),
+			    entry.GetNamedString(L"outcome"));
+		}
+		return actions;
+	};
+
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[GroupPolicyStoreIndex].Add(L"{c-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
+		auto& local = stores[LocalStoreIndex];
+		local.Add(L"{c-alpha}", L"Alpha dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(47));
+		local.Add(L"{c-app-1}", L"App rule 1", FW_RULE_STATUS_OK, L"%HOMEPATH%\\app1.exe");
+		local.Add(L"{c-app-2}", L"App rule 2", FW_RULE_STATUS_OK, L"%HOMEPATH%\\app2.exe");
+		local.Add(L"{c-app-3}", L"App rule 3", FW_RULE_STATUS_OK, L"%HOMEPATH%\\app3.exe");
+		local.Add(L"{c-beta}", L"Beta dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(47));
+		local.Add(L"{c-gamma-1}", L"Gamma dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(50));
+		local.Add(L"{c-gamma-2}", L"Gamma dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(50));
+		local.Add(L"{c-gamma-3}", L"Gamma dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(50));
+		local.Add(L"{c-partial}", L"Partial rule", FW_RULE_STATUS_PARTIALLY_IGNORED, nullptr, WithProtocol(3));
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{c-delta}", L"Delta dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(51));
+		appIso.Add(L"{c-epsilon}", L"Epsilon dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(51));
+		appIso.Add(L"{c-iso-app-1}", L"Iso app rule 1", FW_RULE_STATUS_OK, L"%HOMEPATH%\\iso1.exe");
+		appIso.Add(L"{c-iso-app-2}", L"Iso app rule 2", FW_RULE_STATUS_OK, L"%HOMEPATH%\\iso2.exe");
+		appIso.Add(L"{c-zeta-1}", L"Zeta dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(132));
+		appIso.Add(L"{c-zeta-2}", L"Zeta dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(132));
+		stores[TenantRestrictionsStoreIndex]
+		    .Add(L"{c-tenant-app}", L"Tenant app rule", FW_RULE_STATUS_OK, L"%HOMEPATH%\\tenant.exe");
+
+		// Local: 'a' for the missing applications, 'y' and 2 for alpha/beta, 'y' for gamma; Application-Isolation:
+		// 's' for the missing applications, 'y' for delta/epsilon, then the input ends at the name to keep
+		std::wistringstream input(L"a\ny\n2\ny\ns\ny\n");
+		std::vector<std::wstring> deleted;
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [&deleted](PCWSTR ruleId) -> DWORD
+		    {
+			    deleted.emplace_back(ruleId);
+			    const std::wstring_view id(ruleId);
+			    return id == L"{c-app-2}" || id == L"{c-gamma-3}" ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
+		    }};
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, countFilters, &cleanup);
+		}
+		Check(
+		    deleted ==
+		        std::vector<std::wstring>{
+		            L"{c-app-1}",
+		            L"{c-app-2}",
+		            L"{c-app-3}",
+		            L"{c-alpha}",
+		            L"{c-gamma-2}",
+		            L"{c-gamma-3}"},
+		    "The cleanup did not delete the rules the scripted answers approve, in order.");
+		Check(
+		    g_firstOperationFailure == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+		    "The first failed delete is not the operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-production-prompts-verbose" : L"clean-rules-production-prompts-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A -clean-rules report of all stores does not have the ten stores in production order.");
+		Check(
+		    statusOf(storesJson.GetAt(GroupPolicyStoreIndex).GetObject()) == L"skipped",
+		    "The Group Policy store with a rule is not skipped.");
+
+		using Action = std::tuple<std::wstring, std::wstring, std::wstring>;
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		Check(
+		    actionsOf(localJson) ==
+		        std::vector<Action>{
+		            {L"delete_all", L"prompt", L"succeeded"},
+		            {L"not_prompted", L"delete_all", L"failed"},
+		            {L"not_prompted", L"delete_all", L"succeeded"},
+		            {L"yes", L"prompt", L"succeeded"},
+		            {L"yes", L"prompt", L"partial"}},
+		    "The Local cleanup actions do not have the decisions, approvals and outcomes of the answers.");
+		const auto localActions = localJson.GetNamedObject(L"cleanup").GetNamedArray(L"actions");
+		Check(
+		    localActions.GetAt(1).GetObject().GetNamedValue(L"error").ValueType() == JsonValueType::Object,
+		    "A failed delete_rule action has no error.");
+		const auto chosen = localActions.GetAt(3).GetObject().GetNamedObject(L"keepChoice");
+		Check(
+		    chosen.GetNamedString(L"result") == L"chosen" && chosen.GetNamedNumber(L"answer") == 2 &&
+		        chosen.GetNamedArray(L"choices").GetAt(0).GetString() == L"alpha dup" &&
+		        chosen.GetNamedArray(L"choices").GetAt(1).GetString() == L"beta dup" &&
+		        localActions.GetAt(3).GetObject().GetNamedObject(L"keptRule").GetNamedString(L"ruleId") == L"{c-beta}",
+		    "The duplicate set with different names does not keep the chosen name.");
+		Check(
+		    localActions.GetAt(4).GetObject().GetNamedValue(L"keepChoice").ValueType() == JsonValueType::Null,
+		    "A duplicate set whose rules share a name has a keep choice.");
+
+		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		Check(
+		    actionsOf(appIsoJson) ==
+		        std::vector<Action>{
+		            {L"skip_remaining", L"null", L"not_attempted"},
+		            {L"not_prompted", L"null", L"not_attempted"},
+		            {L"yes", L"prompt", L"not_attempted"},
+		            {L"end_of_input", L"null", L"not_attempted"}},
+		    "The Application-Isolation cleanup actions do not have the decisions of 's' and the end of input.");
+		const auto ended = appIsoJson.GetNamedObject(L"cleanup").GetNamedArray(L"actions").GetAt(2).GetObject();
+		Check(
+		    ended.GetNamedObject(L"keepChoice").GetNamedString(L"result") == L"end_of_input" &&
+		        ended.GetNamedObject(L"keepChoice").GetNamedValue(L"answer").ValueType() == JsonValueType::Null &&
+		        ended.GetNamedValue(L"keptRule").ValueType() == JsonValueType::Null,
+		    "A keep choice ended by the input does not have a null answer and no kept rule.");
+		Check(
+		    actionsOf(storesJson.GetAt(TenantRestrictionsStoreIndex).GetObject()) ==
+		        std::vector<Action>{{L"end_of_input", L"null", L"not_attempted"}},
+		    "A missing-application prompt after the input ended does not have the end_of_input decision.");
+
+		const auto summary = result.GetNamedObject(L"data").GetNamedObject(L"cleanupSummary");
+		Check(
+		    summary.GetNamedNumber(L"cleanedStoreCount") == 3 && summary.GetNamedArray(L"skippedStores").Size() == 1,
+		    "cleanupSummary does not count the three cleaned stores and the one skipped store.");
+		const auto rankings = localJson.GetNamedObject(L"filterRankings");
+		Check(
+		    rankings.GetNamedNumber(L"limit") == (verbose ? 10 : 3) &&
+		        rankings.GetNamedArray(L"byFilterCount").Size() == 2 &&
+		        rankings.GetNamedArray(L"byFilterConditionCount").Size() == 1,
+		    "The Local filter rankings do not rank the two rule names with filters.");
+		if (verbose)
+		{
+			const auto categories = localJson.GetNamedObject(L"ruleDetails").GetNamedArray(L"categories");
+			Check(
+			    categories.Size() == 1 && categories.GetAt(0).GetObject().GetNamedArray(L"rules").Size() == 1 &&
+			        rankings.GetNamedArray(L"byFilterCount").GetAt(0).GetObject().HasKey(L"ruleIds") &&
+			        rankings.GetNamedArray(L"byFilterConditionCount").GetAt(0).GetObject().HasKey(L"ruleIds"),
+			    "The verbose Local store does not have its categorized rule and ranked rule IDs.");
+		}
 	}
 }
 
@@ -5481,7 +6089,7 @@ try
 	// result and run status: a result is completed only when everything it reports finished
 	FirewallProfileData completedProfile;
 	completedProfile.name = L"Public";
-	// production analyzes only a store with rules (FirewallRules.cpp:1329-1345)
+	// production analyzes only a store with rules (FirewallRules.cpp:1228-1244)
 	ProductionOrderStore statusLocal(FW_STORE_TYPE_LOCAL, "Local");
 	statusLocal.Add(L"{status-rule}", L"Status rule", FW_RULE_STATUS_OK);
 	const auto& statusStore = statusLocal.policy;
@@ -6227,6 +6835,8 @@ try
 	TestAnalyzeRulesProductionOrderJson(outputPath);
 	TestCleanRulesProductionOrderJson(outputPath);
 	TestProfileDiagnosticsProductionOrderJson(outputPath);
+	TestAnalyzeRulesAllStoresProductionOrderJson(outputPath);
+	TestCleanRulesPromptsProductionOrderJson(outputPath);
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set
 	if (g_captureSink.folder.empty())

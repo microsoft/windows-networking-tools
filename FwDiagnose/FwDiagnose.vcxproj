@@ -247,6 +247,7 @@
     <ClCompile Include="FilterRanking.cpp" />
     <ClCompile Include="DuplicateAnalysis.cpp" />
     <ClCompile Include="InboundProfileAnalysis.cpp" />
+    <ClCompile Include="RuleStatusAnalysis.cpp" />
     <ClCompile Include="FirewallRules.cpp" />
     <ClCompile Include="FwDiagnose.cpp" />
     <ClCompile Include="IpProperties.cpp" />
@@ -286,6 +287,7 @@
     <ClInclude Include="InboundProfileAnalysis.h" />
     <ClInclude Include="RuleDeletion.h" />
     <ClInclude Include="RulePackageIdentity.h" />
+    <ClInclude Include="RuleStatusAnalysis.h" />
     <ClInclude Include="TcpipEvents.h" />
     <ClInclude Include="WfpAnalysis.h" />
     <ClInclude Include="WfpCounters.h" />

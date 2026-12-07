@@ -18,26 +18,12 @@
 #include "DuplicateAnalysis.h"
 #include "InboundProfileAnalysis.h"
 #include "RuleDeletion.h"
+#include "RuleStatusAnalysis.h"
 
 struct FirewallPolicyObjects;
 struct NormalizedFirewallRule;
 struct WfpAnalysisResult;
 struct ShieldsUpChangeResult;
-struct RuleStatusCategory
-{
-	PCWSTR name;
-	std::vector<const NormalizedFirewallRule*> rules;
-};
-
-struct RuleStatusCategories
-{
-	RuleStatusCategory partiallyIgnored{L"partially_ignored", {}};
-	RuleStatusCategory ignored{L"ignored", {}};
-	RuleStatusCategory parsingError{L"parsing_error", {}};
-	RuleStatusCategory semanticError{L"semantic_error", {}};
-	RuleStatusCategory runtimeError{L"runtime_error", {}};
-	RuleStatusCategory unknown{L"unknown", {}};
-};
 
 enum class RuleStatusAnalysis : uint8_t
 {

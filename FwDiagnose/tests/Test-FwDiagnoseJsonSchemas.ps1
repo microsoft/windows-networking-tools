@@ -12,7 +12,7 @@ Runs the steps of JSON-OUTPUT-PLAN batch 4 (schemas):
   4. Validate every *.json under -ReportPath (real reports) against the full schema.
   5. Check that mutated copies of the conformance captures are rejected.
   6. Check what the schemas cannot express: every results[].command is in run.requestedCommands.
-  7. Check that every coverage predicate in the manifest is met by a conformance capture or a real report.
+  7. Check that every coverage predicate in the manifest is met by a conformance capture. Real reports never count.
 
 Prints one line per check result: "PASS <file>", or "FAIL <file> <JSON pointer> <message>". NOTE lines are
 information and SUGGEST lines are draft coverage predicates for schema branches the manifest does not name.
@@ -31,7 +31,9 @@ ProfileJsonReportTests.exe, run with FWDIAGNOSE_JSON_CAPTURE_DIR=<WorkPath>\synt
 Real reports: files, or folders searched recursively for *.json.
 
 .PARAMETER WorkPath
-The script's work folder, recreated each run. Default: x64\Debug\schema-validation.
+The script's work folder, deleted and recreated each run. The script refuses a folder that holds anything it did not
+create: it deletes the folder only when it is empty or holds just its marker file (.fwdiagnose-schema-validation),
+test-exe.log and the synthetic capture folder. Default: x64\Debug\schema-validation.
 
 .PARAMETER CapturePath
 An existing capture folder to validate instead of running -TestExe.
@@ -827,7 +829,13 @@ function Read-Schemas
         Write-Fail $SchemaPath '/' 'the schema folder does not exist'
         return
     }
-    foreach ($file in Get-ChildItem -LiteralPath $SchemaPath -Filter '*.schema.json' -File | Sort-Object Name)
+    $files = @(Get-ChildItem -LiteralPath $SchemaPath -Filter '*.schema.json' -File | Sort-Object Name)
+    if ($files.Count -eq 0)
+    {
+        Write-Fail $SchemaPath '/' 'the schema folder has no *.schema.json files'
+        return
+    }
+    foreach ($file in $files)
     {
         $text = Get-Content -LiteralPath $file.FullName -Raw
         try
@@ -1106,7 +1114,8 @@ function Test-Manifest($Manifest)
         $ids[$id] = $true
         $extra = @($predicate.Keys | Where-Object { $_ -cnotin 'id', 'schemaLocation', 'command', 'instancePath', 'equals', 'present', 'where' })
         if ($extra.Count -gt 0 -or [string]::IsNullOrEmpty($predicate['schemaLocation']) -or [string]::IsNullOrEmpty($predicate['command']) -or
-            $null -eq $predicate['instancePath'] -or ($predicate.Contains('equals') -eq $predicate.Contains('present')))
+            $null -eq $predicate['instancePath'] -or ($predicate.Contains('equals') -eq $predicate.Contains('present')) -or
+            ($predicate.Contains('present') -and -not ($predicate['present'] -is [bool] -and $predicate['present'])))
         {
             Write-Fail $file $pointer "'$id' needs schemaLocation, command, instancePath, and equals or present: true, and nothing else"
             continue
@@ -1254,9 +1263,22 @@ function Initialize-WorkPath
 {
     if (Test-Path -LiteralPath $WorkPath)
     {
-        if (-not (Test-Path -LiteralPath (Join-Path $WorkPath $WorkMarker)) -and @(Get-ChildItem -LiteralPath $WorkPath -Force).Count -gt 0)
+        $entries = @(Get-ChildItem -LiteralPath $WorkPath -Force)
+        if (-not (Test-Path -LiteralPath (Join-Path $WorkPath $WorkMarker)) -and $entries.Count -gt 0)
         {
             Write-Fail $WorkPath '/' "is not empty and was not created by this script (no $WorkMarker); choose another -WorkPath"
+            return $false
+        }
+        # delete only what this script creates: the marker, test-exe.log and the synthetic capture folder
+        $unexpected = @($entries | Where-Object {
+                $isLink = ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+                $expected = ($_.Name -ceq $WorkMarker -and -not $_.PSIsContainer) -or ($_.Name -ceq 'test-exe.log' -and -not $_.PSIsContainer) -or
+                    ($_.Name -ceq 'synthetic' -and $_.PSIsContainer)
+                $isLink -or -not $expected
+            } | ForEach-Object Name)
+        if ($unexpected.Count -gt 0)
+        {
+            Write-Fail $WorkPath '/' "holds entries this script did not create ($($unexpected -join ', ')); remove them or choose another -WorkPath"
             return $false
         }
         Remove-Item -LiteralPath $WorkPath -Recurse -Force
@@ -1715,10 +1737,10 @@ function Invoke-Coverage($Eligible)
         }
         elseif (-not $gap)
         {
-            Write-Fail 'schema-coverage.json' "/predicates/$($entry.Index)" "'$($entry.Id)' is not met by any conformance capture or real report"
+            Write-Fail 'schema-coverage.json' "/predicates/$($entry.Index)" "'$($entry.Id)' is not met by any conformance capture"
         }
     }
-    Write-Note "coverage: $covered of $($script:Predicates.Count) predicates met; $($script:GapTargets.Count) known gaps; $($docs.Count) reports"
+    Write-Note "coverage: $covered of $($script:Predicates.Count) predicates met; $($script:GapTargets.Count) known gaps; $($docs.Count) conformance captures"
     foreach ($target in $script:MissingTargets)
     {
         $suggestion = $null
@@ -1826,8 +1848,12 @@ if ($bundled)
 
     # Steps 5 and 7 (step 6 runs with each report above)
     Invoke-Mutations $captures $reports $manifest
-    $eligible = @($captures | Where-Object { $_.Class -eq 'conformance' -and $_.Valid }) + @($reports | Where-Object Valid)
-    Invoke-Coverage $eligible
+    # Coverage counts only conformance captures, so it does not depend on the machine; real reports are validated above.
+    Invoke-Coverage @($captures | Where-Object { $_.Class -eq 'conformance' -and $_.Valid })
+}
+elseif ($script:FailCount -eq 0)
+{
+    Write-Fail $SchemaPath '/' 'the schemas were not bundled, so nothing was validated'
 }
 
 if ($script:FailCount -gt 0)

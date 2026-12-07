@@ -20,6 +20,7 @@
 #include "firewall.h"
 #include "FirewallRules.h"
 #include "ProfileJsonReport.h"
+#include "RuleStatusAnalysis.h"
 
 #include <icftypes.h>
 #include <netfw.h>
@@ -92,22 +93,6 @@ static FirewallPolicyObjects g_policy_objects[] = // NOLINT(bugprone-throwing-st
          .store_type_string = "Tenant Restrictions",
          .store_type = FW_STORE_TYPE_TENANT_RESTRICTIONS},
 };
-
-// These stores deny read/write access, even to Administrators
-// -clean-rules opens them read-only to report issues, but cannot delete rules from them
-static bool
-StoreAllowsOnlyReadAccess(FW_STORE_TYPE store_type) noexcept
-{
-	return store_type == FW_STORE_TYPE_MDM || store_type == FW_STORE_TYPE_GPO || store_type == FW_STORE_TYPE_GP_RSOP ||
-	       store_type == FW_STORE_TYPE_WSH_STATIC || store_type == FW_STORE_TYPE_WSH_CONFIGURABLE;
-}
-
-// A store that does not exist on this system is not a failure: it simply has no rules
-static bool
-StoreFailedToLoad(const FirewallPolicyObjects& policy) noexcept
-{
-	return FAILED(policy.load_result) && policy.load_result != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
-}
 
 static void
 PrintStoreLoadFailure(const FirewallPolicyObjects& policy) noexcept
@@ -574,22 +559,6 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 }
 
 //
-// SortRulesByName
-//
-// Sorts rules alphabetically by name, ignoring case, then by rule ID (IsOrderedByNameThenId), the order the later
-// analyses report them in.
-//
-// Parameters:
-//   normalized_rules [in, out] - the store's rules, sorted in place
-//
-static void
-SortRulesByName(std::vector<NormalizedFirewallRule>& normalized_rules)
-{
-	// the analyses that follow report rules in this order
-	std::ranges::sort(normalized_rules, IsOrderedByNameThenId);
-}
-
-//
 // ReportRuleTextResolutionFailures
 //
 // Prints and writes to the JSON report the store's rule names and descriptions whose string resource could not
@@ -611,87 +580,17 @@ static void
 CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 {
 	const auto& normalized_rules = policy.normalizedRules;
-	size_t rules_with_no_errors = 0;
-	RuleStatusCategories status_categories;
+	const auto status = AnalyzeRuleStatus(normalized_rules);
+	const auto rules_with_no_errors = status.noErrorCount;
+	const auto& status_categories = status.categories;
 
-	std::vector<std::wstring> verbose_rules_partially_ignored_error_strings;
-	std::vector<std::wstring> verbose_rules_completely_ignored_error_strings;
-	std::vector<std::wstring> verbose_rules_with_parsing_errors_error_strings;
-	std::vector<std::wstring> verbose_rules_with_semantic_errors_error_strings;
-	std::vector<std::wstring> verbose_rules_with_runtime_errors_error_strings;
-	std::vector<std::wstring> verbose_rules_with_unknown_errors_error_strings;
-
-	for (const auto& rule : normalized_rules)
-	{
-		if ((rule.fw_rule->Status & FW_RULE_STATUS_OK) == FW_RULE_STATUS_OK)
-		{
-			++rules_with_no_errors;
-		}
-		else if ((rule.fw_rule->Status & FW_RULE_STATUS_PARTIALLY_IGNORED) == FW_RULE_STATUS_PARTIALLY_IGNORED)
-		{
-			status_categories.partiallyIgnored.rules.push_back(&rule);
-			verbose_rules_partially_ignored_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"A rule has some fields that were not understood and ignored:  %ls:  %ls\n",
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-		else if ((rule.fw_rule->Status & FW_RULE_STATUS_IGNORED) == FW_RULE_STATUS_IGNORED)
-		{
-			status_categories.ignored.rules.push_back(&rule);
-			verbose_rules_completely_ignored_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"A rule was completely ignored:  %ls:  %ls\n",
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-		else if ((rule.fw_rule->Status & FW_RULE_STATUS_PARSING_ERROR) == FW_RULE_STATUS_PARSING_ERROR)
-		{
-			status_categories.parsingError.rules.push_back(&rule);
-			verbose_rules_with_parsing_errors_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"A rule has parsing error (0x%08X):  %ls:  %ls\n",
-			        rule.fw_rule->Status,
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-		else if ((rule.fw_rule->Status & FW_RULE_STATUS_SEMANTIC_ERROR) == FW_RULE_STATUS_SEMANTIC_ERROR)
-		{
-			status_categories.semanticError.rules.push_back(&rule);
-			verbose_rules_with_semantic_errors_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"A rule has semantic error (0x%08X):  %ls:  %ls\n",
-			        rule.fw_rule->Status,
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-		else if ((rule.fw_rule->Status & FW_RULE_STATUS_RUNTIME_ERROR) == FW_RULE_STATUS_RUNTIME_ERROR)
-		{
-			status_categories.runtimeError.rules.push_back(&rule);
-			verbose_rules_with_runtime_errors_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"A rule has runtime error (0x%08X):  %ls:  %ls\n",
-			        rule.fw_rule->Status,
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-		else
-		{
-			status_categories.unknown.rules.push_back(&rule);
-			verbose_rules_with_unknown_errors_error_strings.emplace_back(
-			    wil::str_printf<std::wstring>(
-			        L"    A rule has unknown error status (0x%08X):  %ls:  %ls\n",
-			        rule.fw_rule->Status,
-			        rule.rule_name.value.empty() ? L"(no Rule Name) RuleId" : L"Rule Name",
-			        GetEscapedConsoleText(rule.rule_name.value.empty() ? rule.rule_id : rule.GetRuleNameForConsole())
-			            .c_str()));
-		}
-	}
+	const auto verbose_lines = GetRuleStatusConsoleLines(status_categories);
+	const auto& verbose_rules_partially_ignored_error_strings = verbose_lines.partiallyIgnored;
+	const auto& verbose_rules_completely_ignored_error_strings = verbose_lines.ignored;
+	const auto& verbose_rules_with_parsing_errors_error_strings = verbose_lines.parsingError;
+	const auto& verbose_rules_with_semantic_errors_error_strings = verbose_lines.semanticError;
+	const auto& verbose_rules_with_runtime_errors_error_strings = verbose_lines.runtimeError;
+	const auto& verbose_rules_with_unknown_errors_error_strings = verbose_lines.unknown;
 
 	WriteFirewallRuleStatusJson(
 	    policy,
@@ -1347,7 +1246,7 @@ ProcessFirewallRules()
 
 			ChronoTimer timer;
 			timer.start("SortRulesByName");
-			details::SortRulesByName(policy.normalizedRules);
+			SortRulesByName(policy.normalizedRules);
 			timer.end();
 
 			timer.start("CheckForRulesWithErrorStatus");

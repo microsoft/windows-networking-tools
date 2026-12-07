@@ -12,7 +12,8 @@
       5   a $ref to a missing definition fails the bundle step;
       6   each manifest inconsistency fails the lint;
       12  uint64String accepts and rejects the lexical edge values (validated directly against the shipped definition);
-      23  a coverage predicate whose where clause omits its enclosing code condition fails the lint.
+      23  a coverage predicate whose where clause omits its enclosing code condition fails the lint;
+      and a coverage predicate that only a -ReportPath real report meets is not covered.
     The test exe is run once to make a capture folder, which every validator run reads with -CapturePath.
     Nothing outside the temp folder is written; the folder is deleted at the end.
 
@@ -95,19 +96,22 @@ function New-Fixture {
     [pscustomobject]@{ Folder = $folder; Schemas = $schemas; Manifest = $manifest }
 }
 
-function Invoke-Validator($fixture) {
-    $output = & pwsh -NoProfile -File $ValidatorPath `
-        -SchemaPath $fixture.Schemas `
-        -ManifestPath $fixture.Manifest `
-        -TestExe $TestExe `
-        -WorkPath (Join-Path $fixture.Folder 'work') `
-        -CapturePath $captures 2>&1 | ForEach-Object { "$_" }
+# reportPath, when given, is one folder of real reports for -ReportPath
+function Invoke-Validator($fixture, [string] $reportPath) {
+    $arguments = @(
+        '-SchemaPath', $fixture.Schemas,
+        '-ManifestPath', $fixture.Manifest,
+        '-TestExe', $TestExe,
+        '-WorkPath', (Join-Path $fixture.Folder 'work'),
+        '-CapturePath', $captures)
+    if ($reportPath) { $arguments += @('-ReportPath', $reportPath) }
+    $output = & pwsh -NoProfile -File $ValidatorPath @arguments 2>&1 | ForEach-Object { "$_" }
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = @($output) }
 }
 
 # the validator must exit nonzero with a FAIL line that contains every token
-function Test-Rejected([string] $name, $fixture, [string[]] $tokens) {
-    $result = Invoke-Validator $fixture
+function Test-Rejected([string] $name, $fixture, [string[]] $tokens, [string] $reportPath) {
+    $result = Invoke-Validator $fixture $reportPath
     $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
     $named = @($failLines | Where-Object {
             $line = $_
@@ -355,6 +359,46 @@ try {
         $predicate['where'] = @($predicate['where'] | Where-Object { $_['path'] -notlike '*code' })
         Write-Json $fixture.Manifest $manifest
         Test-Rejected 'b23-where-omits-code' $fixture @($predicate['id'])
+    }
+
+    # coverage counts only conformance captures: a predicate that only a -ReportPath real report meets fails. The
+    # report is a conformance capture with a result diagnostic whose subject has a null profile, which no capture
+    # writes; the fixture adds a predicate for it and drops any knownGaps entry for its target.
+    $fixture = New-Fixture
+    $manifest = Read-Json $fixture.Manifest
+    $realOnly = [ordered]@{
+        'id'             = 'selftest-real-report-only'
+        'schemaLocation' = "$commonFile#/`$defs/profileName"
+        'command'        = '*'
+        'instancePath'   = '/results/*/diagnostics/*/subject/profile'
+        'equals'         = $null
+        'where'          = @([ordered]@{ 'path' = '../../code'; 'equals' = 'policy_property_read_failed' })
+    }
+    $manifest['predicates'] = @($manifest['predicates']) + $realOnly
+    $manifest['knownGaps'] = @(@($manifest['knownGaps']) | Where-Object {
+            -not ($_['schemaLocation'] -ceq $realOnly['schemaLocation'] -and $_.Contains('value') -and $null -eq $_['value'])
+        })
+    Write-Json $fixture.Manifest $manifest
+    $source = Get-ChildItem -LiteralPath $captures -Filter '*-conformance-analyze-rules-production-complete-summary.json' -File |
+        Select-Object -First 1
+    if (-not $source) {
+        Write-CaseResult 'coverage-real-report-only' $false 'No analyze-rules-production-complete-summary conformance capture.'
+    }
+    else {
+        $report = Read-Json $source.FullName
+        $report['results'][0]['status'] = 'partial'
+        $report['results'][0]['diagnostics'] = @([ordered]@{
+                'severity'  = 'error'
+                'code'      = 'policy_property_read_failed'
+                'message'   = 'Could not read firewall profile property Name.'
+                'operation' = 'IWbemClassObject::Get'
+                'subject'   = [ordered]@{ 'property' = 'profile'; 'profile' = $null; 'sourceProperty' = 'Name' }
+                'error'     = [ordered]@{ 'domain' = 'hresult'; 'code' = 2147942405; 'hex' = '0x80070005' }
+            })
+        $reports = Join-Path $fixture.Folder 'reports'
+        $null = New-Item -ItemType Directory -Path $reports
+        Write-Json (Join-Path $reports 'real-report.json') $report
+        Test-Rejected 'coverage-real-report-only' $fixture @($realOnly['id'], 'not met') $reports
     }
 }
 finally {

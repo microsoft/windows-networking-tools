@@ -38,6 +38,8 @@
 #include "..\WfpAnalysis.h"
 #include "..\ProfileJsonReport.h"
 #include "..\ShieldsUpChange.h"
+#include "..\RuleStatusAnalysis.h"
+#include "..\FirewallRules.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -7484,6 +7486,269 @@ TestShieldsUpChangeReadback()
 		    "a target with no named record is not collected");
 	}
 }
+
+// synthetic rules for AnalyzeRuleStatus; each FW_RULE and its strings stay at a fixed address while the rules use them
+struct RuleStatusFixture
+{
+	std::deque<std::wstring> text;
+	std::deque<FW_RULE> fwRules;
+	std::vector<NormalizedFirewallRule> rules;
+
+	// name is nullptr for a rule with no name
+	void
+	Add(std::wstring_view ruleId, PCWSTR name, UINT32 status)
+	{
+		auto& fwRule = fwRules.emplace_back(MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP));
+		fwRule.wszRuleId = text.emplace_back(ruleId).data();
+		if (name)
+		{
+			fwRule.wszName = text.emplace_back(name).data();
+		}
+		fwRule.Status = static_cast<FW_RULE_STATUS>(status);
+		rules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
+	}
+};
+
+void
+CheckRuleStatusLines(
+    const std::vector<std::wstring>& actual, const std::vector<std::wstring>& expected, const char* description)
+{
+	Check(actual == expected, description);
+	if (actual != expected)
+	{
+		for (const auto& line : actual)
+		{
+			std::printf("  actual:   '%ls'\n", line.c_str());
+		}
+		for (const auto& line : expected)
+		{
+			std::printf("  expected: '%ls'\n", line.c_str());
+		}
+	}
+}
+
+//
+// TestRuleStatusConsoleLines
+//
+// The -verbose rule-status lines for each of the six categories, checked against the text that
+// CheckForRulesWithErrorStatus printed before the lines moved to GetRuleStatusConsoleLines. The input mixes the
+// categories, named and unnamed rules, and names out of alphabetical order: each category keeps the input order.
+// Rule names print normalized (lowercase); rule IDs print as stored.
+//
+void
+TestRuleStatusConsoleLines()
+{
+	RuleStatusFixture fixture;
+	fixture.Add(L"{rs-01}", L"zulu partial", 0x00020000);
+	fixture.Add(L"{rs-02}", L"ok rule", 0x00010000);
+	fixture.Add(L"{RS-Unnamed-Ignored}", nullptr, 0x00040000);
+	fixture.Add(L"{rs-04}", L"yankee parsing", 0x0008000A);
+	fixture.Add(L"{RS-Unnamed-Semantic}", nullptr, 0x00100020);
+	fixture.Add(L"{rs-06}", L"x-ray runtime", 0x00200008);
+	fixture.Add(L"{rs-07}", L"whiskey unknown", 0x00400000);
+	fixture.Add(L"{RS-Unnamed-Partial}", nullptr, 0x00020000);
+	fixture.Add(L"{rs-09}", L"alpha ignored", 0x00040000);
+	fixture.Add(L"{RS-Unnamed-Parsing}", nullptr, 0x00080000);
+	fixture.Add(L"{rs-11}", L"alpha semantic", 0x00100000);
+	fixture.Add(L"{RS-Unnamed-Runtime}", nullptr, 0x00200000);
+	fixture.Add(L"{RS-Unnamed-Unknown}", nullptr, 0x00000000);
+	fixture.Add(L"{rs-14}", L"another ok", 0x00010000);
+	const auto& rules = fixture.rules;
+
+	const auto result = AnalyzeRuleStatus(rules);
+	const auto& categories = result.categories;
+	Check(result.noErrorCount == 2, "the OK rules are counted and not categorized");
+	Check(
+	    categories.partiallyIgnored.rules == std::vector{&rules[0], &rules[7]} &&
+	        categories.ignored.rules == std::vector{&rules[2], &rules[8]} &&
+	        categories.parsingError.rules == std::vector{&rules[3], &rules[9]} &&
+	        categories.semanticError.rules == std::vector{&rules[4], &rules[10]} &&
+	        categories.runtimeError.rules == std::vector{&rules[5], &rules[11]} &&
+	        categories.unknown.rules == std::vector{&rules[6], &rules[12]},
+	    "each category points at its input rules, in input order");
+
+	const auto lines = GetRuleStatusConsoleLines(categories);
+	CheckRuleStatusLines(
+	    lines.partiallyIgnored,
+	    {L"A rule has some fields that were not understood and ignored:  Rule Name:  zulu partial\n",
+	     L"A rule has some fields that were not understood and ignored:  (no Rule Name) RuleId:  "
+	     L"{RS-Unnamed-Partial}\n"},
+	    "the partially ignored lines");
+	CheckRuleStatusLines(
+	    lines.ignored,
+	    {L"A rule was completely ignored:  (no Rule Name) RuleId:  {RS-Unnamed-Ignored}\n",
+	     L"A rule was completely ignored:  Rule Name:  alpha ignored\n"},
+	    "the ignored lines");
+	CheckRuleStatusLines(
+	    lines.parsingError,
+	    {L"A rule has parsing error (0x0008000A):  Rule Name:  yankee parsing\n",
+	     L"A rule has parsing error (0x00080000):  (no Rule Name) RuleId:  {RS-Unnamed-Parsing}\n"},
+	    "the parsing error lines, with the status as eight uppercase hex digits");
+	CheckRuleStatusLines(
+	    lines.semanticError,
+	    {L"A rule has semantic error (0x00100020):  (no Rule Name) RuleId:  {RS-Unnamed-Semantic}\n",
+	     L"A rule has semantic error (0x00100000):  Rule Name:  alpha semantic\n"},
+	    "the semantic error lines");
+	CheckRuleStatusLines(
+	    lines.runtimeError,
+	    {L"A rule has runtime error (0x00200008):  Rule Name:  x-ray runtime\n",
+	     L"A rule has runtime error (0x00200000):  (no Rule Name) RuleId:  {RS-Unnamed-Runtime}\n"},
+	    "the runtime error lines");
+	CheckRuleStatusLines(
+	    lines.unknown,
+	    {L"    A rule has unknown error status (0x00400000):  Rule Name:  whiskey unknown\n",
+	     L"    A rule has unknown error status (0x00000000):  (no Rule Name) RuleId:  {RS-Unnamed-Unknown}\n"},
+	    "the unknown status lines, indented by four spaces");
+}
+
+//
+// TestRuleStatusPrecedence
+//
+// When a status has several class bits, the first category in the order OK, partially ignored, ignored, parsing
+// error, semantic error, runtime error wins; a status with none of them is unknown. The printed status is the whole
+// value. Empty input has no counts and no lines.
+//
+void
+TestRuleStatusPrecedence()
+{
+	RuleStatusFixture fixture;
+	fixture.Add(L"{p-0}", L"ok and parsing", 0x00090000);
+	fixture.Add(L"{p-1}", L"ok and unknown bit", 0x00410000);
+	fixture.Add(L"{p-2}", L"partial and ignored", 0x00060000);
+	fixture.Add(L"{p-3}", L"ignored and parsing", 0x000C0000);
+	fixture.Add(L"{p-4}", L"parsing and semantic", 0x00180000);
+	fixture.Add(L"{p-5}", L"semantic and runtime", 0x00300000);
+	fixture.Add(L"{p-6}", L"runtime and unknown bit", 0x00600000);
+	fixture.Add(L"{p-7}", L"high bit only", 0x80000000);
+	const auto& rules = fixture.rules;
+
+	const auto result = AnalyzeRuleStatus(rules);
+	const auto& categories = result.categories;
+	Check(result.noErrorCount == 2, "the OK bit wins over every other bit");
+	Check(
+	    categories.partiallyIgnored.rules == std::vector{&rules[2]} &&
+	        categories.ignored.rules == std::vector{&rules[3]} &&
+	        categories.parsingError.rules == std::vector{&rules[4]} &&
+	        categories.semanticError.rules == std::vector{&rules[5]} &&
+	        categories.runtimeError.rules == std::vector{&rules[6]} &&
+	        categories.unknown.rules == std::vector{&rules[7]},
+	    "the first matching category wins, and a status with no known class bit is unknown");
+
+	const auto lines = GetRuleStatusConsoleLines(categories);
+	CheckRuleStatusLines(
+	    lines.partiallyIgnored,
+	    {L"A rule has some fields that were not understood and ignored:  Rule Name:  partial and ignored\n"},
+	    "partially ignored wins over ignored");
+	CheckRuleStatusLines(
+	    lines.ignored, {L"A rule was completely ignored:  Rule Name:  ignored and parsing\n"}, "ignored wins over parsing");
+	CheckRuleStatusLines(
+	    lines.parsingError,
+	    {L"A rule has parsing error (0x00180000):  Rule Name:  parsing and semantic\n"},
+	    "parsing wins over semantic and prints the whole status");
+	CheckRuleStatusLines(
+	    lines.semanticError,
+	    {L"A rule has semantic error (0x00300000):  Rule Name:  semantic and runtime\n"},
+	    "semantic wins over runtime and prints the whole status");
+	CheckRuleStatusLines(
+	    lines.runtimeError,
+	    {L"A rule has runtime error (0x00600000):  Rule Name:  runtime and unknown bit\n"},
+	    "runtime wins over an unknown bit and prints the whole status");
+	CheckRuleStatusLines(
+	    lines.unknown,
+	    {L"    A rule has unknown error status (0x80000000):  Rule Name:  high bit only\n"},
+	    "a status with no known class bit is unknown");
+
+	const std::vector<NormalizedFirewallRule> noRules;
+	const auto empty = AnalyzeRuleStatus(noRules);
+	const auto emptyLines = GetRuleStatusConsoleLines(empty.categories);
+	Check(
+	    empty.noErrorCount == 0 && empty.categories.partiallyIgnored.rules.empty() &&
+	        empty.categories.ignored.rules.empty() && empty.categories.parsingError.rules.empty() &&
+	        empty.categories.semanticError.rules.empty() && empty.categories.runtimeError.rules.empty() &&
+	        empty.categories.unknown.rules.empty(),
+	    "empty input has no counts and no categorized rules");
+	Check(
+	    emptyLines.partiallyIgnored.empty() && emptyLines.ignored.empty() && emptyLines.parsingError.empty() &&
+	        emptyLines.semanticError.empty() && emptyLines.runtimeError.empty() && emptyLines.unknown.empty(),
+	    "empty input has no console lines");
+}
+
+//
+// TestRuleStatusConsoleLinesAreEscaped
+//
+// Control characters in a rule name, or in the rule ID of a rule with no name, print as their console escapes, so
+// rule text cannot break or forge a rule-status line.
+//
+void
+TestRuleStatusConsoleLinesAreEscaped()
+{
+	RuleStatusFixture fixture;
+	// U+000D U+000A: a carriage return and line feed that would start a forged line
+	fixture.Add(L"{e-0}", L"evil\x000D\x000A" L"forged line", 0x00040000);
+	// U+0007 (bell) and U+001B (escape)
+	fixture.Add(L"{e-1}", L"bell\x0007" L"ring\x001B" L"[2m", 0x00080000);
+	// U+0009 (tab) in the rule ID of a rule with no name
+	fixture.Add(L"{id\x0009" L"tab}", nullptr, 0x00400000);
+
+	const auto lines = GetRuleStatusConsoleLines(AnalyzeRuleStatus(fixture.rules).categories);
+	CheckRuleStatusLines(
+	    lines.ignored,
+	    {L"A rule was completely ignored:  Rule Name:  evil\\r\\nforged line\n"},
+	    "a carriage return and line feed in a rule name print escaped");
+	CheckRuleStatusLines(
+	    lines.parsingError,
+	    {L"A rule has parsing error (0x00080000):  Rule Name:  bell\\u0007ring\\u001B[2m\n"},
+	    "other control characters in a rule name print as \\uXXXX");
+	CheckRuleStatusLines(
+	    lines.unknown,
+	    {L"    A rule has unknown error status (0x00400000):  (no Rule Name) RuleId:  {id\\ttab}\n"},
+	    "a tab in the rule ID of an unnamed rule prints escaped");
+}
+
+//
+// TestRuleStoreAccessAndLoadChecks
+//
+// The five stores that deny read/write access are opened read-only, and only a store that does not exist
+// (file not found) is exempt from being reported as failing to load.
+//
+void
+TestRuleStoreAccessAndLoadChecks()
+{
+	for (const auto storeType :
+	     {FW_STORE_TYPE_GP_RSOP,
+	      FW_STORE_TYPE_GPO,
+	      FW_STORE_TYPE_MDM,
+	      FW_STORE_TYPE_WSH_STATIC,
+	      FW_STORE_TYPE_WSH_CONFIGURABLE})
+	{
+		Check(
+		    StoreAllowsOnlyReadAccess(storeType),
+		    std::format("store type {} is read-only", static_cast<int>(storeType)).c_str());
+	}
+	for (const auto storeType : {FW_STORE_TYPE_LOCAL, FW_STORE_TYPE_DYNAMIC, FW_STORE_TYPE_APP_ISO})
+	{
+		Check(
+		    !StoreAllowsOnlyReadAccess(storeType),
+		    std::format("store type {} is writable", static_cast<int>(storeType)).c_str());
+	}
+
+	FirewallPolicyObjects policy;
+	const std::pair<HRESULT, bool> loadResults[]{
+	    {S_OK, false},
+	    {HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), false},
+	    {HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND), true},
+	    {E_ACCESSDENIED, true},
+	    {E_PENDING, true}};
+	for (const auto& [loadResult, failed] : loadResults)
+	{
+		policy.load_result = loadResult;
+		Check(
+		    StoreFailedToLoad(policy) == failed,
+		    std::format(
+		        "load result 0x{:08X} {} a load failure", static_cast<unsigned>(loadResult), failed ? "is" : "is not")
+		        .c_str());
+	}
+}
 } // namespace
 int
 wmain()
@@ -7575,6 +7840,10 @@ wmain()
 	TestApplyShieldsUpChangePolicyCreationFailure();
 	TestShieldsUpChangeConsoleLines();
 	TestShieldsUpChangeReadback();
+	TestRuleStatusConsoleLines();
+	TestRuleStatusPrecedence();
+	TestRuleStatusConsoleLinesAreEscaped();
+	TestRuleStoreAccessAndLoadChecks();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
