@@ -87,10 +87,10 @@ pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportPat
 | [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) | Design and per-command schema plan for `-json` / `-jsonl`; only partly implemented. Starts with the current status and the next steps. |
 | [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md) | Finished plan items and their history, moved verbatim from JSON-OUTPUT-PLAN.md |
 | [schemas\\](schemas) | JSON Schema (Draft 2020-12) files for the `-json` report: `fwdiagnose-report.schema.json` (the root), `common.schema.json`, and one file per fully described command |
-| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for the latest review (Review 12), and an index of all reviews |
+| [JSON-REVIEWS.md](JSON-REVIEWS.md) | Worked console and JSON examples, and the decisions, for the latest reviews (Reviews 12, 13 and 14a), and an index of all reviews |
 | [JSON-REVIEWS-ARCHIVE.md](JSON-REVIEWS-ARCHIVE.md) | Completed Reviews 1-11, moved verbatim from JSON-REVIEWS.md |
 | [TESTING-PLAN.md](TESTING-PLAN.md) | Test plan by phase, and what is covered so far |
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 
-These documents describe the source at commit `2e24b04`. They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.
+These documents describe the source at commit `9865e15`. They were written by reading the code; the Review 10 and Review 12 output examples come from running the tool.

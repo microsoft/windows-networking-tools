@@ -332,3 +332,44 @@ No Shields Up enable or disable command was run on the development machine. The 
 - The README baseline commands (`-analyze-rules`, `-analyze-inbound-rules`, `-analyze-wfp`, each with and without `-verbose`, with `-json`): console and stderr byte-identical, the same exit code, and the JSON identical apart from `run.id`, `startedAt` and `finishedAt`.
 - `-?`: identical apart from the removed line (change 2).
 - Rejection paths, which stop before any firewall change: `-enable-shields-up -disable-shields-up -json` creates the file with the run `failed`, and differs from the base only by the NOTE and usage lines. `-enable-shields-up:invalid -json` and `-enable-shields-up -analyze-wfp -json` fail with `E_INVALIDARG` without creating the file, as before. In those two runs the only console difference is the source line number, address and thread ID in the WIL error text.
+
+## Review 14a: JSON Schema files, batch 4a
+
+Status: implemented 2026-12-06 on top of `e023785`, committed as `9865e15` after the full review passed. The known gaps below are proposed and still to be agreed by the user.
+
+Batch 4a is item 10, section 7 step 1 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md). It changes no console or JSON output; it describes the report that `ProfileJsonReport.cpp` already writes, and checks it.
+
+- `schemas\`: the Draft 2020-12 root `fwdiagnose-report.schema.json`, `common.schema.json`, and full `data` schemas for `analyze_rules`, `clean_rules` and `analyze_inbound_rules`. The other four commands are validated at the envelope level only until batch 4b.
+- `tests\Test-FwDiagnoseJsonSchemas.ps1` lints the schemas, validates the `ProfileJsonReportTests` captures and any real reports passed with `-ReportPath`, checks that broken copies are rejected (mutations), and checks coverage against `tests\schema-coverage.json`. `tests\Test-FwDiagnoseJsonSchemas.SelfTest.ps1` tests the validator as a black box.
+- `ProfileJsonReportTests` copies every report it finishes, classed `conformance` or `helper`, when `FWDIAGNOSE_JSON_CAPTURE_DIR` is set ([TESTING-PLAN.md](TESTING-PLAN.md#json-schemas)). The tester's production-order `Conformance` tests fill the coverage gaps.
+- The new stateless `RuleStatusAnalysis` module (`RuleStatusAnalysis.h`, `RuleStatusAnalysis.cpp`) has `AnalyzeRuleStatus`, which classifies a store's rules by status into one `RuleStatusResult`, and `GetRuleStatusConsoleLines`, which renders the per-category console lines from it. `StoreAllowsOnlyReadAccess`, `StoreFailedToLoad` and `SortRulesByName` moved there from `FirewallRules.cpp`. `CheckForRulesWithErrorStatus` and both test executables call it, so the conformance captures use production's own classifier.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | What coverage counts | Only `conformance` captures count toward coverage. Real reports passed with `-ReportPath` are still validated, but never count. |
+| D2 | The null `profileName` predicate (2026-12-06 18:57) | The predicate looks in the diagnostics of a `firewallProfiles` entry, where a null profile is written, not in result-level diagnostics, which never have a profile. The gap is removed. |
+| D3 | A store whose section failed (2026-12-06 19:16) | The batch 4a schema describes the writer as it is today: the store stays `completed` while the result and run are `partial`. Changing the store status, and keeping the literal value when a derivation fails, is item 14, a separate batch after 4a. |
+| D4 | Tests that copied production logic (2026-12-06 22:37) | Fixed in this batch with the separate `RuleStatusAnalysis` module rather than inline functions in `FirewallRules.h`, to keep the analysis apart from the other `FirewallRules` header constructs. This follows "How each review is done" step 2 and the TESTING-PLAN decision that static functions tests need are declared in headers and made non-static. |
+
+### Known gaps, proposed
+
+The manifest lists 26 `knownGaps`, down from 58 ([TESTING-PLAN.md](TESTING-PLAN.md#json-schemas)):
+
+- 25 for batch 4b: the WFP and app-package diagnostic codes and their diagnostic branches, the WFP operation values, and the `wfpLoadSubject` values. They are written only inside the data of an envelope-only command.
+- `ruleCount` with store status `partial`: not reachable. `ruleCount` is written only for a store that loaded with no rules, and an interruption before the store is written records it as `failed`.
+
+### Deferred follow-ups
+
+- Existing `conformance` captures that break the classification rule (store subsets, the filter-ranking `limit` of 10 in summary captures, and mismatched findings in `TestAnalyzeRulesProductionOrderJson` and G2); listed in "Where we left off" in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md).
+- The validator's work-folder check and delete is not atomic; a same-user process could change the folder in between. Non-blocking; listed in the same place.
+- The `-analyze-rules` summary, count and verbose console block in `FirewallRules.cpp` is not unit-tested ([TESTING-PLAN.md](TESTING-PLAN.md)).
+
+### On the development machine
+
+An independent Debug and Release x64 rebuild of the committed source had 0 warnings, and all four test executables passed in both. The read-only `-analyze-rules` (with and without `-verbose`), `-analyze-inbound-rules` and `-analyze-wfp` reports completed and validated. The validator, with and without `-ReportPath`, checked 93 `conformance` and 30 `helper` captures and 1110 mutations, and met 198 of 224 coverage predicates; the self-test passed 17 of 17. The `-analyze-rules` console, with and without `-verbose`, was byte-identical to a binary built before the `RuleStatusAnalysis` change.
+
+### Review round
+
+Done. The full review (Vault with the code-structure review, bug-hunter, security-sdl) passed with one Low finding, the copied logic (D4). After the fix, the targeted re-review passed.
