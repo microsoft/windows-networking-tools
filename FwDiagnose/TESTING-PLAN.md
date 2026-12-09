@@ -168,7 +168,7 @@ Batch 4a validates `-analyze-rules`, `-clean-rules` and `-analyze-inbound-rules`
 
 The self-test runs the validator as a black box. It works on copies of the schemas and manifest in its own temp folder, and runs the test exe once to make the capture folder every validator run reads. It requires the unchanged copy to pass, and each break to fail with a `FAIL` line that names it. Last run 2026-12-06 against the source committed as `9865e15` (independent Debug and Release x64 rebuild): the self-test passes 17 of 17 cases, and the validator exits 0 with and without `-ReportPath`.
 
-Known gaps (`knownGaps` in `tests\schema-coverage.json`), 26 entries, proposed in Review 14a ([JSON-REVIEWS.md](JSON-REVIEWS.md)) and still to be agreed:
+Known gaps (`knownGaps` in `tests\schema-coverage.json`), 26 entries, agreed by the user on 2026-12-08 (Review 14a, D5 in [JSON-REVIEWS.md](JSON-REVIEWS.md)):
 
 - 25 entries for batch 4b: the WFP and app-package diagnostic codes and their diagnostic branches, the WFP operation values, and the `wfpLoadSubject` values. They are written only inside the data of an envelope-only command, so they are covered when batch 4b validates that data.
 - `ruleCount` with store status `partial`: not reachable. `ruleCount` is written only for a store that loaded with no rules, and `ProcessFirewallRules` then moves to the next store; an interruption before the store is written records it as `failed`.

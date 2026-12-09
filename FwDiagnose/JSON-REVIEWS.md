@@ -335,7 +335,7 @@ No Shields Up enable or disable command was run on the development machine. The 
 
 ## Review 14a: JSON Schema files, batch 4a
 
-Status: implemented 2026-12-06 on top of `e023785`, committed as `9865e15` after the full review passed. The known gaps below are proposed and still to be agreed by the user.
+Status: implemented 2026-12-06 on top of `e023785`, committed as `9865e15` after the full review passed. The user agreed the known gaps below on 2026-12-08 (D5).
 
 Batch 4a is item 10, section 7 step 1 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md). It changes no console or JSON output; it describes the report that `ProfileJsonReport.cpp` already writes, and checks it.
 
@@ -352,8 +352,9 @@ Batch 4a is item 10, section 7 step 1 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.
 | D2 | The null `profileName` predicate (2026-12-06 18:57) | The predicate looks in the diagnostics of a `firewallProfiles` entry, where a null profile is written, not in result-level diagnostics, which never have a profile. The gap is removed. |
 | D3 | A store whose section failed (2026-12-06 19:16) | The batch 4a schema describes the writer as it is today: the store stays `completed` while the result and run are `partial`. Changing the store status, and keeping the literal value when a derivation fails, is item 14, a separate batch after 4a. |
 | D4 | Tests that copied production logic (2026-12-06 22:37) | Fixed in this batch with the separate `RuleStatusAnalysis` module rather than inline functions in `FirewallRules.h`, to keep the analysis apart from the other `FirewallRules` header constructs. This follows "How each review is done" step 2 and the TESTING-PLAN decision that static functions tests need are declared in headers and made non-static. |
+| D5 | The 26 known gaps (2026-12-08 20:34) | Agreed as listed below. The 25 WFP and app-package gaps are deferred to batch 4b, which adds their `data` schemas and conformance tests. The `ruleCount` gap on a `partial` store stays a known gap, because production cannot write it; the schema is not tightened. |
 
-### Known gaps, proposed
+### Known gaps, agreed
 
 The manifest lists 26 `knownGaps`, down from 58 ([TESTING-PLAN.md](TESTING-PLAN.md#json-schemas)):
 

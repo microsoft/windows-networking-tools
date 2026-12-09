@@ -1,4 +1,4 @@
-# Item 14 design proposal: Revision 3 (plan phase only, awaiting the user's decisions)
+# Item 14 design proposal: Revision 3 (plan phase only; Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open)
 
 - **Workflow:** `os:squad:forge`, ID item14-design.
 - **Repository:** `windows-networking-tools`, branch `khorton/FirewallRuleAnalysis`, HEAD `5622288` (code at `9865e15`). Paths are relative to `FwDiagnose\`.
@@ -298,6 +298,7 @@ No change. The rollup, the cleanup status and the finalization change touch only
   - The placeholder `E_UNEXPECTED` case (`143-158`; the SID is missing with no recorded error) keeps `derive_app_container_sid`, as today.
 - **JSON:** `ProfileJsonReport.cpp:1873` writes `operation` from `failure.step`.
 - **Schema:** in `common.schema.json`, the `app_container_sid_not_derived` branch (`~368-420`) changes `operation` from `const derive_app_container_sid` to `enum [derive_app_container_sid, convert_sid_to_string]`.
+- **Superseded (user decision 2026-12-08, Q1 in section 7):** `operation` is the literal name of the API that failed, not a snake_case step name such as `convert_sid_to_string`.
 - **[I]** This also changes `list_app_packages` / `analyze_app_package_rules` JSON when the convert step fails. Those commands share the record, and the operation becomes more accurate. Their console is unchanged.
 
 ### 4.2 Store-level `propertyDerivationFailures` (summary and verbose)
@@ -356,6 +357,7 @@ The evidence must not depend on verbose lists (B5). Mirror `ruleTextResolutionFa
   | `local_user_owner_not_resolved` | `convert_string_sid_to_sid`, `lookup_account_sid` |
   | `application_lookup_failed` | `find_first_file` |
 
+- **Superseded (user decision 2026-12-08, Q1 in section 7):** the `operation` values in this section (the example and the table) are the literal API names, for example `FindFirstFileExW` and `LookupAccountSidW`, not `find_first_file` and `lookup_account_sid`.
 - Each branch also has a `subject` that requires `property` plus the raw field, and `required: [error]`.
 - `packageIdError` is kept and marked deprecated (Q9).
 
@@ -371,6 +373,7 @@ The evidence must not depend on verbose lists (B5). Mirror `ruleTextResolutionFa
 - Implement one pure classifier per lookup (for example `IsExpectedFileAbsence(HRESULT)`) in the module that records the error, and unit-test each.
 - **In 14.2 this is JSON-only:** an operational file error stays in `missingApplicationRules` (the console is unchanged) and is also listed as a failure.
 - **C2/C3 (section 8):** whether the console and cleanup should stop treating operational errors as missing or unresolved is a separate decision.
+- **Superseded (user decision 2026-12-08, Q1 and Q12 in section 7):** the two bullets above. 14.3 goes before 14.2 and builds these classifiers; an operational file or owner lookup error is listed as not checked, with `operation` and `error`, and is never offered for deletion.
 
 ### 4.4 Lowering the containing section: `inboundRuleAnalysis` and `packageAnalysis`
 
@@ -414,7 +417,7 @@ Following the user's decision, a section whose output contains a failed derivati
 |---|---|---|
 | Code | `ProfileJsonReport.cpp`: `RollUpJsonStoreStatus`, `SetJsonStoreSection`, 9 call sites, `1702`, `2487-2491`, cleanup status `2685`, finalization `1411-1419`, run `1426-1431`, inbound section status `2381` (rule text) | `RulePackageIdentity.h`, `NormalizedFirewallRule.cpp` (`898-910`; error classifiers), `AppContainers.h/.cpp`, `AppPackageReferenceAnalysis.h/.cpp`, `PackageAnalysis.h`, `ApplicationAnalysis.cpp` and `UserOwnerAnalysis.cpp` (section status inputs), `FirewallRules.cpp:573-578, 1433` (new writer call), `ProfileJsonReport.cpp` (`SetJsonPackageIdentity`, inbound entry, `1873`, new writer, section statuses `1770-1773`, `2065-2068`) |
 | Schemas | section 2.7 | `common.schema.json`: 3 codes plus branches, `app_container_sid_not_derived` operation enum, `ruleReferenceBase` `packageIdDerivation` (+ `dependentRequired`), new `propertyDerivationFailure` def. `analyze-rules` / `analyze-inbound-rules`: a `propertyDerivationFailures` property on both stores, `inboundRule.localUserOwnerSid` / `userResolution` (`275-306`), and `maxItems 0` added to the 14.1 completed-store conditionals |
-| `tests\schema-coverage.json` | `then` of the new `ruleStoreBase.allOf.3`, the clean-store and inbound-store conditionals; the `cleanup.then.anyOf.0/1` branches; `analyze-rules:storeStatus=partial` reached without `store_analysis_interrupted` (a `where` predicate); `clean-rules:cleanup.status=partial` without `cleanup_interrupted` | `common:diagnosticCode=` x 3, the new `diagnostic.allOf.N.then` predicates, the `app_container_sid_not_derived` operation=`convert_sid_to_string` predicate, and `propertyDerivationFailures` / `packageIdDerivation` / `userResolution` presence predicates |
+| `tests\schema-coverage.json` | `then` of the new `ruleStoreBase.allOf.3`, the clean-store and inbound-store conditionals; the `cleanup.then.anyOf.0/1` branches; `analyze-rules:storeStatus=partial` reached without `store_analysis_interrupted` (a `where` predicate); `clean-rules:cleanup.status=partial` without `cleanup_interrupted` | `common:diagnosticCode=` x 3, the new `diagnostic.allOf.N.then` predicates, the `app_container_sid_not_derived` operation=`ConvertSidToStringSidW` predicate, and `propertyDerivationFailures` / `packageIdDerivation` / `userResolution` presence predicates |
 | Validator mutations (`Invoke-Mutations` `1444-...`) | completed store with a failed section -> invalid; completed store with a non-empty `ruleTextResolutionFailures` -> invalid; partial cleanup with `failedCount 0` and no diagnostic -> invalid | `packageIdDerivation` without `packageIdError` -> invalid |
 | Tests | section 2.8 | One conformance capture per new code. Step tests for rule and inventory. Classifier unit tests. An inbound unresolved owner: `contents.user` unchanged, `userResolution` / `localUserOwnerSid` present. Summary-mode tests that `propertyDerivationFailures` is present with no verbose lists |
 | Docs | `COMMAND-LINE.md:119` (status rule, cleanup, result failed); `JSON-OUTPUT-PLAN.md:32`, `52-55`, and section 3 (`255-312`); `JSON-REVIEWS.md` D3 (`353`) resolved; `TESTING-PLAN.md` coverage and gaps (`174`); `ARCHITECTURE.md` (the rollup helper, if it lists writer helpers) | `JSON-OUTPUT-PLAN.md` section 2 Firewall rule (`201-231`), Diagnostic (`232-252`), section 3 inbound; `TESTING-PLAN.md` (`117`: the full-name SID operation); `COMMAND-LINE.md` (no change unless it lists fields) |
@@ -434,11 +437,19 @@ Following the user's decision, a section whose output contains a failed derivati
 | **14.2** | A + 10 (failed step), B (inbound evidence), `propertyDerivationFailures`, error classifiers, section statuses for operational errors | **14.1** (rollup, completed-store conditionals) | none |
 | **14.3** (optional, per decision) | C2: operational file-lookup errors are not "missing" (not deleted). C3: operational owner-lookup errors are not "unresolved" (not deleted) | 14.2 (classifiers) | yes, stated in section 8 |
 
+**Superseded (user decision 2026-12-08, Q12 in section 7):** 14.3 is approved, not optional, and does not depend on 14.2. The order is 14.0, 14.3, 14.1, 14.2; 14.3 builds the classifiers and 14.2 reuses them.
+
 ---
 
 ## 7. Open questions for the user
 
 1. **Q1.** Confirm that expected lookup outcomes are findings, not failures: the file does not exist, `ERROR_NONE_MAPPED`, a malformed SID string. Only operational errors make a section `partial`. **Recommendation: yes.** Otherwise every stale rule would make its store `partial`.
+   - **Decided (user, 2026-12-08 20:37): yes, with a requirement.** Every operational lookup failure must write the API that failed and its error code to the JSON. For 14.3, which goes before 14.2, operational errors go into `uncheckedApplicationRules` (already written in both modes) with `reason`, `operation` and `error`.
+   - **Decided (user, 2026-12-08 21:06):** the API name and error code are written in summary as well as verbose output. The coordinator proposed this at 20:37; the user confirmed it at 21:06.
+   - **Decided (user, 2026-12-08 20:44-20:51):**
+     - `operation` is the literal name of the API that failed, as called (for example `FindFirstFileExW`, `ConvertStringSidToSid`, `LookupAccountSidW`), not a snake_case step name. This supersedes the snake_case `operation` values proposed in sections 4.1, 4.2, 5 and 8 (for example `find_first_file`, `lookup_account_sid`, `convert_sid_to_string`); new fields in item 14 use the API name.
+     - The owner lookup gets the same treatment: an operational failure writes `operation` (the API) and `error`, the rule is listed as not checked, and it is never offered for deletion (C3).
+     - Existing `operation` values and console error text are changed to literal API names in a separate item (JSON-OUTPUT-PLAN.md item 15), not in item 14. A step that calls several APIs reports the exact API that failed.
 2. **Q2.** Rule-text resolution failures (for example, an uninstalled app's resource DLL) will make the store, result and run `partial` on many machines. Accept this as the decision requires, or class some outcomes as expected (such as `ERROR_MOD_NOT_FOUND` for the DLL)? **Recommendation:** accept; the decision says derivation failure = `partial`.
 3. **Q3.** Does a `not_present` store count as collected data when deciding whether a result is `failed`? **Recommendation: no.** Only `completed` or `partial` stores, or any profile, count.
 4. *(Q4 and Q5 from revision 2 were removed: the run-level rule and section lowering follow the decision; section 2.6, section 4.4.)*
@@ -447,8 +458,25 @@ Following the user's decision, a section whose output contains a failed derivati
 8. **Q8.** Apply the same rule to the other commands' result statuses (`list_app_packages`, `analyze_wfp`, `shields_up_change`) in a later item? **Recommendation:** yes, as a separate item. It is out of item 14's scope.
 9. **Q9.** Should `packageIdError` be kept but deprecated, or removed? **Recommendation:** keep and deprecate.
 10. **Q10.** Which `FindFirstFileExW` errors mean "absent"? **Proposed:** `FILE_NOT_FOUND`, `PATH_NOT_FOUND`, `INVALID_DRIVE` and `INVALID_NAME`.
+    - **Decided (user, 2026-12-08 20:43): accepted as proposed.** UNC errors are not on the list, so they are operational ("not checked", never deleted).
+    - **Probe evidence** (2026-12-08, development machine, same arguments as `NormalizedFirewallRule.cpp:1487-1488`):
+      - missing file in an existing folder: `ERROR_FILE_NOT_FOUND` (2)
+      - missing folder: `ERROR_PATH_NOT_FOUND` (3)
+      - drive letter that does not exist: `ERROR_PATH_NOT_FOUND` (3), not `ERROR_INVALID_DRIVE`
+      - folder path with a trailing `\`: `ERROR_FILE_NOT_FOUND` (2)
+      - invalid character in the name: `ERROR_INVALID_NAME` (123)
+      - UNC path to a host that does not exist: `ERROR_NETNAME_DELETED` (64), 2.7 s
+      - UNC path to a missing share on an existing host: `ERROR_BAD_NET_NAME` (67), 5.0 s
+      - folder path instead of a file: succeeds
+    - UNC codes may differ with the DNS or SMB configuration.
+    - A rule whose application is a folder path without a trailing `\` counts as present (`FindFirstFileExW` succeeds), so it is never offered for deletion. The user decided it needs no change.
+    - **Decided (user, 2026-12-08 21:06):** a folder path with a trailing `\` returns `ERROR_FILE_NOT_FOUND`, so the rule stays reported as missing and can be offered for deletion, as today. Only the firewall rule is deleted (`-clean-rules` uses `FWDeleteFirewallRule`), never the folder.
 11. **Q11.** Should every package-ID derivation failure count as a failure (`partial`), including `E_INVALIDARG` from a malformed family name? **Recommendation:** yes; there is no finding category for it.
 12. **Q12.** Approve 14.0 (item C) ahead of 14.1? And approve 14.3 (C2, C3)?
+    - **Decided (user, 2026-12-08 20:59):**
+      - **Order:** 14.0, then 14.3, then 14.1, then 14.2. This supersedes the section 6 dependency of 14.3 on 14.2.
+      - **Classifiers:** the section 4.3 error classifiers (file lookup, using the Q10 list, and owner lookup) are built first in 14.3, and 14.2 reuses them.
+      - **Owner "not checked" list:** 14.3 adds one, with its console and JSON output, because only file lookups have one today (`uncheckedApplicationRules`).
 
 ---
 
@@ -471,6 +499,7 @@ Following the user's decision, a section whose output contains a failed derivati
    - Name resolution is used only for the `-debug` line.
 2. **Record failures.** Each name-resolution failure is kept as `{sid, step, error}`. In JSON, `userOwnerAnalysis.diagnostics` gets `local_profile_name_not_resolved`:
    - severity `info`, `operation` `convert_string_sid_to_sid` or `lookup_account_sid`, `subject.localProfileSid`, `error`;
+     **Superseded (user decision 2026-12-08, Q1 in section 7):** `operation` is the literal API name, `ConvertStringSidToSid` or `LookupAccountSidW`.
    - the section stays `completed`, because the name is no longer used for anything.
    - A new code, `diagnosticCode` and branch in `common.schema.json`, plus coverage predicates.
 3. **Tests.** The asymmetric scenario with a fake resolver:
