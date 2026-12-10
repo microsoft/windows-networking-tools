@@ -1104,6 +1104,425 @@ TestUserOwnerAnalysisWithNullFindingFields()
 	    printed.ends_with(L"     SID:  '(none)' ((empty))  [(no Rule Name) RuleId:  (none)]\n"),
 	    "a missing-profile finding without a rule ID, SID, or account prints placeholders");
 }
+
+// ProfileList key names: the first resolves, the second fails its account lookup, and the third is not a SID
+// string
+wchar_t g_profile_resolved_sid[] = L"S-1-5-21-1-2-3-2001";
+wchar_t g_profile_lookup_failed_sid[] = L"S-1-5-21-1-2-3-2002";
+wchar_t g_profile_not_a_sid[] = L"NotASid-2003";
+// an owner with no ProfileList key
+wchar_t g_profile_absent_sid[] = L"S-1-5-21-1-2-3-2004";
+wchar_t g_name_failure_rule_ids[2][24]{L"{NAME-FAILURE-RULE-0}", L"{NAME-FAILURE-RULE-1}"};
+wchar_t g_name_failure_rule_name[] = L"name failure owner rule";
+wchar_t g_absent_profile_rule_name[] = L"absent profile owner rule";
+const HRESULT g_profile_lookup_error = HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
+const HRESULT g_profile_convert_error = HRESULT_FROM_WIN32(ERROR_INVALID_SID);
+
+//
+// MakeNameFailureProfiles
+//
+// Returns:
+//   The local profiles BuildLocalProfiles builds from the three ProfileList key names above, with a fake
+//   resolver that fails the second key's account lookup and the third key's SID conversion. calls receives the
+//   key names the resolver was called with, in order.
+//
+LocalProfiles
+MakeNameFailureProfiles(std::vector<std::wstring>& calls)
+{
+	const std::vector<std::wstring> keyNames{g_profile_resolved_sid, g_profile_lookup_failed_sid, g_profile_not_a_sid};
+	return BuildLocalProfiles(
+	    keyNames,
+	    [&](PCWSTR sid) -> std::optional<LocalProfileNameError>
+	    {
+		    calls.emplace_back(sid);
+		    if (std::wstring_view{sid} == g_profile_lookup_failed_sid)
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::AccountLookupFailed,
+			        .error = g_profile_lookup_error};
+		    }
+		    if (std::wstring_view{sid} == g_profile_not_a_sid)
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::InvalidSidString,
+			        .error = g_profile_convert_error};
+		    }
+		    return std::nullopt;
+	    });
+}
+
+//
+// NameFailuresAreTheTwoFailedKeys
+//
+// Returns:
+//   true when failures are the account-lookup failure of the second key, then the SID-conversion failure of the
+//   third key, each with its error.
+//
+bool
+NameFailuresAreTheTwoFailedKeys(const std::vector<LocalProfileNameFailure>& failures)
+{
+	return failures.size() == 2 && failures[0].sid == g_profile_lookup_failed_sid &&
+	       failures[0].step == UserOwnerResolveFailure::AccountLookupFailed &&
+	       failures[0].error == g_profile_lookup_error && failures[1].sid == g_profile_not_a_sid &&
+	       failures[1].step == UserOwnerResolveFailure::InvalidSidString &&
+	       failures[1].error == g_profile_convert_error;
+}
+
+//
+// TestBuildLocalProfilesKeepsUnresolvedSids
+//
+// Item 14.0: a ProfileList key whose name does not resolve to an account still counts as a local profile.
+// Checks that BuildLocalProfiles keeps every key name in sids, in enumeration order, records one name failure
+// for each failed resolution, and calls the resolver once per key name, in order.
+//
+void
+TestBuildLocalProfilesKeepsUnresolvedSids()
+{
+	std::vector<std::wstring> calls;
+	const auto profiles = MakeNameFailureProfiles(calls);
+	const std::vector<std::wstring> expected{g_profile_resolved_sid, g_profile_lookup_failed_sid, g_profile_not_a_sid};
+	Check(
+	    profiles.check == LocalProfileCheck::Completed && profiles.readResult == S_OK,
+	    "the local-profile check is completed even when some names do not resolve");
+	Check(profiles.sids == expected, "every key name is a local profile SID, in enumeration order");
+	Check(NameFailuresAreTheTwoFailedKeys(profiles.nameFailures), "each failed name resolution is recorded, in order");
+	Check(calls == expected, "the resolver is called once for each key name, in order");
+}
+
+//
+// TestBuildLocalProfilesEmpty
+//
+// Checks that an empty ProfileList gives a completed check with no SIDs and no name failures, without calling
+// the resolver.
+//
+void
+TestBuildLocalProfilesEmpty()
+{
+	size_t calls{};
+	const auto profiles = BuildLocalProfiles(
+	    {},
+	    [&](PCWSTR) -> std::optional<LocalProfileNameError>
+	    {
+		    ++calls;
+		    return std::nullopt;
+	    });
+	Check(
+	    profiles.check == LocalProfileCheck::Completed && profiles.readResult == S_OK && profiles.sids.empty() &&
+	        profiles.nameFailures.empty(),
+	    "an empty profile list is a completed check with no profiles");
+	Check(calls == 0, "the resolver is not called for an empty profile list");
+}
+
+//
+// TestUserOwnerAnalysisLocalProfileNameFailure
+//
+// Item 14.0: a rule whose owner is a local profile with an unresolved name is not reported as having no local
+// profile; a rule whose owner has no local profile still is. The analysis keeps the name failures, and the
+// console prints only the rule without a local profile.
+//
+void
+TestUserOwnerAnalysisLocalProfileNameFailure()
+{
+	std::vector<std::wstring> calls;
+	const auto profiles = MakeNameFailureProfiles(calls);
+
+	FW_RULE fw_rules[2]{};
+	for (size_t index = 0; index < std::size(fw_rules); ++index)
+	{
+		fw_rules[index] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fw_rules[index].wszRuleId = g_name_failure_rule_ids[index];
+	}
+	fw_rules[0].wszName = g_name_failure_rule_name;
+	fw_rules[1].wszName = g_absent_profile_rule_name;
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fw_rule : fw_rules)
+	{
+		rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
+	}
+	// the owners are set after normalization so the test does not depend on account lookups
+	fw_rules[0].wszLocalUserOwner = g_profile_lookup_failed_sid;
+	rules[0].successfully_resolved_user_name = true;
+	rules[0].local_user_domain_name = L"CONTOSO";
+	rules[0].local_user_owner_name = L"alice";
+	fw_rules[1].wszLocalUserOwner = g_profile_absent_sid;
+	rules[1].successfully_resolved_user_name = true;
+	rules[1].local_user_domain_name = L"CONTOSO";
+	rules[1].local_user_owner_name = L"bob";
+
+	const auto analysis = AnalyzeUserOwnerRules(rules, profiles);
+	Check(
+	    analysis.localProfileCheck == LocalProfileCheck::Completed && analysis.localUserOwnerRuleCount == 2 &&
+	        analysis.unresolvedSidRules.empty(),
+	    "both owners are counted and resolved");
+	Check(
+	    analysis.missingLocalProfileRules.size() == 1 &&
+	        std::wstring_view{analysis.missingLocalProfileRules[0].ruleId} == g_name_failure_rule_ids[1] &&
+	        std::wstring_view{analysis.missingLocalProfileRules[0].localUserOwnerSid} == g_profile_absent_sid,
+	    "only the owner with no ProfileList key has no local profile");
+	Check(
+	    rules[0].successfully_resolved_user_name_with_local_profile == true &&
+	        rules[1].successfully_resolved_user_name_with_local_profile == false,
+	    "the owner whose profile name did not resolve is flagged as having a local profile");
+	Check(
+	    NameFailuresAreTheTwoFailedKeys(analysis.localProfileNameFailures),
+	    "the analysis keeps the local profile name failures");
+	Check(
+	    PrintUserOwnerAnalysis(analysis, AnalysisOutput::Verbose) ==
+	        UserOwnerCounts(2, 0) + MissingProfileCount(1) + L"   - rules with no local profile:\n" +
+	            L"     SID:  'S-1-5-21-1-2-3-2004' (CONTOSO\\bob)  [Rule Name:  absent profile owner rule]\n",
+	    "verbose output lists only the rule whose owner has no local profile");
+}
+
+//
+// TestUserOwnerAnalysisNameFailuresWithoutResolvedOwners
+//
+// Checks that AnalyzeUserOwnerRules keeps the local profile name failures when no rule has a resolved owner:
+// with no rules, and with one rule whose owner did not resolve. The name failures print nothing on the console.
+//
+void
+TestUserOwnerAnalysisNameFailuresWithoutResolvedOwners()
+{
+	const auto profiles = BuildLocalProfiles(
+	    {g_profile_resolved_sid, g_profile_lookup_failed_sid},
+	    [](PCWSTR sid) -> std::optional<LocalProfileNameError>
+	    {
+		    if (std::wstring_view{sid} == g_profile_lookup_failed_sid)
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::AccountLookupFailed,
+			        .error = g_profile_lookup_error};
+		    }
+		    return std::nullopt;
+	    });
+	const auto oneFailure = [](const UserOwnerAnalysis& analysis)
+	{
+		return analysis.localProfileNameFailures.size() == 1 &&
+		       analysis.localProfileNameFailures[0].sid == g_profile_lookup_failed_sid &&
+		       analysis.localProfileNameFailures[0].step == UserOwnerResolveFailure::AccountLookupFailed &&
+		       analysis.localProfileNameFailures[0].error == g_profile_lookup_error;
+	};
+
+	std::vector<NormalizedFirewallRule> noRules;
+	const auto withoutRules = AnalyzeUserOwnerRules(noRules, profiles);
+	Check(oneFailure(withoutRules), "the name failure is kept when there are no rules");
+	Check(
+	    PrintUserOwnerAnalysis(withoutRules, AnalysisOutput::Summary).empty(),
+	    "a local profile name failure prints nothing in the summary");
+
+	auto fw_rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	fw_rule.wszRuleId = g_name_failure_rule_ids[0];
+	std::vector<NormalizedFirewallRule> rules;
+	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
+	// set after normalization so the test does not depend on account lookups
+	fw_rule.wszLocalUserOwner = g_unmapped_sid;
+	rules[0].successfully_resolved_user_name = false;
+	rules[0].resolve_name_failure = UserOwnerResolveFailure::AccountLookupFailed;
+	rules[0].resolve_name_error = HRESULT_FROM_WIN32(ERROR_NONE_MAPPED);
+	const auto unresolvedOnly = AnalyzeUserOwnerRules(rules, profiles);
+	Check(
+	    unresolvedOnly.unresolvedSidRules.size() == 1 && unresolvedOnly.missingLocalProfileRules.empty(),
+	    "the only owner is unresolved");
+	Check(oneFailure(unresolvedOnly), "the name failure is kept when no owner resolved");
+}
+
+// a local profile SID whose ProfileList key may be named <SID>.bak, and a second profile SID
+wchar_t g_bak_profile_sid[] = L"S-1-5-21-1-2-3-3001";
+wchar_t g_bak_other_profile_sid[] = L"S-1-5-21-1-2-3-3002";
+// an owner with no ProfileList key
+wchar_t g_bak_absent_sid[] = L"S-1-5-21-1-2-3-3003";
+wchar_t g_bak_rule_ids[2][20]{L"{BAK-PROFILE-RULE}", L"{BAK-ABSENT-RULE}"};
+
+//
+// BuildRecordingLocalProfiles
+//
+// Returns:
+//   BuildLocalProfiles of keyNames with a fake resolver that records each name it is called with in calls, in
+//   order, and fails the SID conversion of failSid (compared exactly) with ERROR_INVALID_SID.
+//
+LocalProfiles
+BuildRecordingLocalProfiles(
+    const std::vector<std::wstring>& keyNames, std::vector<std::wstring>& calls, std::wstring_view failSid = {})
+{
+	return BuildLocalProfiles(
+	    keyNames,
+	    [&](PCWSTR sid) -> std::optional<LocalProfileNameError>
+	    {
+		    calls.emplace_back(sid);
+		    if (!failSid.empty() && std::wstring_view{sid} == failSid)
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::InvalidSidString,
+			        .error = g_profile_convert_error};
+		    }
+		    return std::nullopt;
+	    });
+}
+
+//
+// TestBuildLocalProfilesBakKeyIsTheSid
+//
+// Item 14.0: a ProfileList key named <SID>.bak, with the suffix in any case, is the local profile <SID>. Checks that
+// sids holds <SID> and the resolver is called with <SID>, never with the key name.
+//
+void
+TestBuildLocalProfilesBakKeyIsTheSid()
+{
+	const std::pair<PCWSTR, const char*> suffixes[]{
+	    {L".bak", ".bak"},
+	    {L".BAK", ".BAK"},
+	    {L".Bak", ".Bak"},
+	    {L".bAK", ".bAK"}};
+	for (const auto& [suffix, label] : suffixes)
+	{
+		std::vector<std::wstring> calls;
+		const auto profiles = BuildRecordingLocalProfiles({std::wstring{g_bak_profile_sid} + suffix}, calls);
+		const std::vector<std::wstring> expected{g_bak_profile_sid};
+		Check(
+		    profiles.check == LocalProfileCheck::Completed && profiles.sids == expected &&
+		        profiles.nameFailures.empty(),
+		    std::format("a <SID>{} key is the local profile <SID>", label).c_str());
+		Check(calls == expected, std::format("the resolver is called with <SID> for a <SID>{} key", label).c_str());
+	}
+}
+
+//
+// TestBuildLocalProfilesBakAndPlainKeysAreOneProfile
+//
+// Item 14.0: <SID> and <SID>.bak keys, in either order, are one local profile at the first key's position. The
+// resolver is called once for it, and a failed resolution is recorded once.
+//
+void
+TestBuildLocalProfilesBakAndPlainKeysAreOneProfile()
+{
+	const std::wstring plain{g_bak_profile_sid};
+	const std::wstring backup = plain + L".bak";
+	const std::vector<std::vector<std::wstring>> orders{
+	    {plain, g_bak_other_profile_sid, backup},
+	    {backup, g_bak_other_profile_sid, plain}};
+	const std::vector<std::wstring> expected{plain, g_bak_other_profile_sid};
+	for (size_t index = 0; index < orders.size(); ++index)
+	{
+		const auto& keyNames = orders[index];
+		const auto order = index == 0 ? "(<SID> first)" : "(<SID>.bak first)";
+		std::vector<std::wstring> calls;
+		const auto resolved = BuildRecordingLocalProfiles(keyNames, calls);
+		Check(
+		    resolved.sids == expected && resolved.nameFailures.empty(),
+		    std::format("<SID> and <SID>.bak are one profile at the first key's position {}", order).c_str());
+		Check(calls == expected, std::format("the resolver is called once for <SID> and <SID>.bak {}", order).c_str());
+
+		std::vector<std::wstring> failedCalls;
+		const auto failed = BuildRecordingLocalProfiles(keyNames, failedCalls, plain);
+		Check(
+		    failed.sids == expected && failedCalls == expected && failed.nameFailures.size() == 1 &&
+		        failed.nameFailures[0].sid == plain &&
+		        failed.nameFailures[0].step == UserOwnerResolveFailure::InvalidSidString &&
+		        failed.nameFailures[0].error == g_profile_convert_error,
+		    std::format("a failed resolution of <SID> and <SID>.bak is recorded once {}", order).c_str());
+	}
+}
+
+//
+// TestBuildLocalProfilesCaseOnlyKeysAreOneProfile
+//
+// Item 14.0: key names that differ only in case, with or without .bak, are one local profile, kept as the first
+// key spells it, and resolved once.
+//
+void
+TestBuildLocalProfilesCaseOnlyKeysAreOneProfile()
+{
+	const std::wstring upper{g_bak_profile_sid};
+	const std::wstring lower{L"s-1-5-21-1-2-3-3001"};
+	std::vector<std::wstring> calls;
+	const auto profiles = BuildRecordingLocalProfiles({lower, upper, upper + L".BAK", lower + L".bak"}, calls);
+	const std::vector<std::wstring> expected{lower};
+	Check(profiles.sids == expected, "keys that differ only in case are one profile, spelled as the first key");
+	Check(calls == expected, "the resolver is called once for keys that differ only in case");
+}
+
+//
+// TestBuildLocalProfilesBakEdgeNames
+//
+// Item 14.0: only one trailing .bak is removed, and only from a name longer than the suffix. A key named exactly
+// .bak stays .bak; x.bak.bak becomes x.bak; a.bak becomes a; S-1-5-18bak, without the dot, is unchanged. The edge
+// names stay distinct profiles in enumeration order.
+//
+void
+TestBuildLocalProfilesBakEdgeNames()
+{
+	std::vector<std::wstring> calls;
+	const auto profiles = BuildRecordingLocalProfiles({L".bak", L"x.bak.bak", L"a.bak", L"S-1-5-18bak"}, calls);
+	const std::vector<std::wstring> expected{L".bak", L"x.bak", L"a", L"S-1-5-18bak"};
+	Check(profiles.sids == expected, "only one trailing .bak is removed, and only from a name longer than .bak");
+	Check(calls == expected, "the resolver is called with each edge name after the .bak removal");
+}
+
+//
+// TestBuildLocalProfilesBakConversionFailure
+//
+// Item 14.0: a foo.bak key whose name is not a SID string records its conversion failure under foo, the name the
+// resolver was called with and that rule owners are matched against.
+//
+void
+TestBuildLocalProfilesBakConversionFailure()
+{
+	std::vector<std::wstring> calls;
+	const auto profiles = BuildRecordingLocalProfiles({L"foo.bak"}, calls, L"foo");
+	const std::vector<std::wstring> expected{L"foo"};
+	Check(profiles.sids == expected && calls == expected, "a foo.bak key is the local profile foo");
+	Check(
+	    profiles.nameFailures.size() == 1 && profiles.nameFailures[0].sid == L"foo" &&
+	        profiles.nameFailures[0].step == UserOwnerResolveFailure::InvalidSidString &&
+	        profiles.nameFailures[0].error == g_profile_convert_error,
+	    "the conversion failure of a foo.bak key is recorded under foo");
+}
+
+//
+// TestUserOwnerAnalysisBakProfileKey
+//
+// Item 14.0 regression: a rule owned by <SID> whose only ProfileList key is <SID>.bak has a local profile and is not
+// reported; a rule owned by a SID with no key still is. Without the .bak removal, <SID>.bak does not match the owner
+// and both rules are reported.
+//
+void
+TestUserOwnerAnalysisBakProfileKey()
+{
+	std::vector<std::wstring> calls;
+	const auto profiles = BuildRecordingLocalProfiles({std::wstring{g_bak_profile_sid} + L".bak"}, calls);
+
+	FW_RULE fw_rules[2]{};
+	for (size_t index = 0; index < std::size(fw_rules); ++index)
+	{
+		fw_rules[index] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fw_rules[index].wszRuleId = g_bak_rule_ids[index];
+	}
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fw_rule : fw_rules)
+	{
+		rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
+	}
+	// the owners are set after normalization so the test does not depend on account lookups
+	fw_rules[0].wszLocalUserOwner = g_bak_profile_sid;
+	rules[0].successfully_resolved_user_name = true;
+	fw_rules[1].wszLocalUserOwner = g_bak_absent_sid;
+	rules[1].successfully_resolved_user_name = true;
+
+	const auto analysis = AnalyzeUserOwnerRules(rules, profiles);
+	Check(
+	    analysis.localProfileCheck == LocalProfileCheck::Completed && analysis.localUserOwnerRuleCount == 2 &&
+	        analysis.unresolvedSidRules.empty() && analysis.localProfileNameFailures.empty(),
+	    "both owners are counted and resolved");
+	Check(
+	    analysis.missingLocalProfileRules.size() == 1 &&
+	        std::wstring_view{analysis.missingLocalProfileRules[0].ruleId} == g_bak_rule_ids[1] &&
+	        std::wstring_view{analysis.missingLocalProfileRules[0].localUserOwnerSid} == g_bak_absent_sid,
+	    "a rule owned by <SID> with only a <SID>.bak key is not missing a local profile; the other owner is");
+	Check(
+	    rules[0].successfully_resolved_user_name_with_local_profile == true &&
+	        rules[1].successfully_resolved_user_name_with_local_profile == false,
+	    "the owner with a <SID>.bak key is flagged as having a local profile");
+}
+
 wchar_t g_alpha_name[] = L"Alpha";
 wchar_t g_alpha_upper_name[] = L"ALPHA";
 wchar_t g_beta_name[] = L"beta";
@@ -7772,6 +8191,16 @@ wmain()
 	TestUserOwnerAnalysisWithNoOwnerRules();
 	TestUserOwnerAnalysisWithEveryKindOfOwnerRule();
 	TestUserOwnerAnalysisWithNullFindingFields();
+	TestBuildLocalProfilesKeepsUnresolvedSids();
+	TestBuildLocalProfilesEmpty();
+	TestUserOwnerAnalysisLocalProfileNameFailure();
+	TestUserOwnerAnalysisNameFailuresWithoutResolvedOwners();
+	TestBuildLocalProfilesBakKeyIsTheSid();
+	TestBuildLocalProfilesBakAndPlainKeysAreOneProfile();
+	TestBuildLocalProfilesCaseOnlyKeysAreOneProfile();
+	TestBuildLocalProfilesBakEdgeNames();
+	TestBuildLocalProfilesBakConversionFailure();
+	TestUserOwnerAnalysisBakProfileKey();
 	TestFilterRankingsGroupAndOrderRuleNames();
 	TestFilterRankingsWithoutFilters();
 	TestRulesOrderedByNameThenId();

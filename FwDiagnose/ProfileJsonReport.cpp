@@ -2082,6 +2082,25 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 		section.SetNamedValue(L"localProfileCheck", String(L"completed"));
 		section.SetNamedValue(L"missingLocalProfileRulesRecreated", JsonValue::CreateBooleanValue(true));
 		section.SetNamedValue(L"missingLocalProfileRuleCount", count(analysis.missingLocalProfileRules.size()));
+		if (!analysis.localProfileNameFailures.empty())
+		{
+			// in registry enumeration order
+			JsonArray diagnostics;
+			for (const auto& failure : analysis.localProfileNameFailures)
+			{
+				auto diagnostic = GetJsonDiagnosticObject(
+				    L"localProfiles",
+				    GetUserOwnerLookupApiName(failure.step),
+				    failure.error,
+				    L"The local profile's ProfileList key did not resolve to an account name; a rule owner whose account "
+				    L"name resolved and that matches localProfileSid is not reported as missing a local profile.");
+				diagnostic.SetNamedValue(L"severity", String(L"info"));
+				diagnostic.SetNamedValue(L"code", String(L"local_profile_name_not_resolved"));
+				diagnostic.GetNamedObject(L"subject").SetNamedValue(L"localProfileSid", String(failure.sid));
+				diagnostics.Append(diagnostic);
+			}
+			section.SetNamedValue(L"diagnostics", diagnostics);
+		}
 		break;
 	}
 	case LocalProfileCheck::Failed:

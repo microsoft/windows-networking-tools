@@ -600,16 +600,21 @@
               },
               "missingLocalProfileRulesRecreated": {
                 "const": true
+              },
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "code": {
+                      "const": "local_profile_name_not_resolved"
+                    }
+                  }
+                }
               }
             },
             "required": [
               "missingLocalProfileRuleCount"
-            ],
-            "not": {
-              "required": [
-                "diagnostics"
-              ]
-            }
+            ]
           }
         },
         {

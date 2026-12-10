@@ -104,7 +104,8 @@
         "wfp_callout_driver_name_unavailable",
         "referenced_callout_not_found",
         "referenced_callout_not_collected",
-        "firewall_admin_access_denied"
+        "firewall_admin_access_denied",
+        "local_profile_name_not_resolved"
       ]
     },
     "diagnostic": {
@@ -842,6 +843,40 @@
               "error"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "local_profile_name_not_resolved"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed; a rule owner whose account name resolved and that matches localProfileSid is not reported as missing a local profile.",
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "enum": [
+                  "ConvertStringSidToSid",
+                  "LookupAccountSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/localProfileSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "operation",
+              "subject",
+              "error"
+            ]
+          }
         }
       ]
     },
@@ -856,6 +891,25 @@
       },
       "required": [
         "property"
+      ],
+      "additionalProperties": false
+    },
+    "localProfileSubject": {
+      "description": "The subject of a diagnostic about one local profile in the registry's ProfileList.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "localProfiles"
+        },
+        "localProfileSid": {
+          "description": "The ProfileList key name, without a trailing .bak (any case), that rule owners are matched against; it need not be a valid SID string.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property",
+        "localProfileSid"
       ],
       "additionalProperties": false
     },

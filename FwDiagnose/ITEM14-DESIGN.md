@@ -1,4 +1,4 @@
-# Item 14 design proposal: Revision 3 (plan phase only; Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open)
+# Item 14 design proposal: Revision 3 (Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open; 14.0 implemented 2026-12-09, to be committed)
 
 - **Workflow:** `os:squad:forge`, ID item14-design.
 - **Repository:** `windows-networking-tools`, branch `khorton/FirewallRuleAnalysis`, HEAD `5622288` (code at `9865e15`). Paths are relative to `FwDiagnose\`.
@@ -432,7 +432,7 @@ Following the user's decision, a section whose output contains a failed derivati
 
 | Batch | Contents | Depends on | Console change |
 |---|---|---|---|
-| **14.0** (bug fix, may go first) | Item C: keep enumerated profile SIDs regardless of name resolution (section 8) | none | yes, stated in section 8 |
+| **14.0** (bug fix, may go first) | Item C: keep enumerated profile SIDs regardless of name resolution (section 8). **Implemented and reviewed 2026-12-09, to be committed** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)) | none | yes, stated in section 8 |
 | **14.1** | Shared rollup, sections -> store, rule-text -> store, cleanup failed deletions, result and run `failed` only when nothing was collected, inbound section lowered by rule-text failures, schema, coverage, capture regeneration | none | none |
 | **14.2** | A + 10 (failed step), B (inbound evidence), `propertyDerivationFailures`, error classifiers, section statuses for operational errors | **14.1** (rollup, completed-store conditionals) | none |
 | **14.3** (optional, per decision) | C2: operational file-lookup errors are not "missing" (not deleted). C3: operational owner-lookup errors are not "unresolved" (not deleted) | 14.2 (classifiers) | yes, stated in section 8 |
@@ -477,10 +477,21 @@ Following the user's decision, a section whose output contains a failed derivati
       - **Order:** 14.0, then 14.3, then 14.1, then 14.2. This supersedes the section 6 dependency of 14.3 on 14.2.
       - **Classifiers:** the section 4.3 error classifiers (file lookup, using the Q10 list, and owner lookup) are built first in 14.3, and 14.2 reuses them.
       - **Owner "not checked" list:** 14.3 adds one, with its console and JSON output, because only file lookups have one today (`uncheckedApplicationRules`).
+13. **Implementation-plan questions for 14.0 and 14.3** (the plan is a session artifact, not in the repo; the user approved it 2026-12-08 22:05).
+    - **Decided (user, 2026-12-08 21:45-21:57):**
+      - OQ-2: a file-lookup failure uses one reason, `file_lookup_failed`, in both `missingApplicationRules` and `uncheckedApplicationRules`. Every such entry has `operation` (`FindFirstFileExW`) and `error`; entries with other reasons have no `operation`. (14.3)
+      - OQ-3: the owner list is `uncheckedSidRules` / `uncheckedSidRuleCount`, always written, in summary and verbose. (14.3)
+      - OQ-4: unchecked owner entries have `operation` and `error`, and no `reason`. (14.3)
+      - OQ-7: leave out keys that are always empty, and write keys the object could fill ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md#agreed-behavior)). Both owner lists are always written. Under WOW64, where the file check is skipped, the unchecked application keys are still written, because item 16 will fill them (21:56).
+      - OQ-8: profile-name diagnostics are in registry enumeration order. (14.0)
+14. **`.bak` profile keys** (raised by the 14.0 review: a profile whose only key is `<SID>.bak` did not match its owner `<SID>`).
+    - **Decided (user, 2026-12-09 07:11): "be conservative and allow both".** A key named `<SID>` or `<SID>.bak` means `<SID>` has a local profile. One `.bak` suffix, in any case, is removed from a name longer than 4 characters. `<SID>` and `<SID>.bak`, or names that differ only in case, are one profile. Implemented in 14.0 (section 8).
 
 ---
 
 ## 8. Separate bug-fix proposal: item C, live user's rules proposed for deletion (14.0)
+
+**Status: implemented and reviewed 2026-12-09, to be committed** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)). As built, beyond the proposal below: a `<SID>.bak` key counts as a profile for `<SID>`, and duplicate keys are one profile (section 7, question 14). The diagnostic message says only that an owner whose name resolved and that matches `localProfileSid` is not reported as missing a local profile; an owner whose own lookup failed is still unresolved (C3). The debug lines are written by the resolver; no command-line switch turns them on.
 
 **Scope:** App-Isolation and Interface-Isolation stores only (`FirewallRules.cpp:344-345`), under `-analyze-rules` (reporting) and `-clean-rules` (deletion).
 

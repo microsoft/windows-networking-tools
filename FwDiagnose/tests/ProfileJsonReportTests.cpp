@@ -3,6 +3,7 @@
 
 #include <Windows.h>
 #include <objbase.h>
+#include <sddl.h>
 
 // set to make InitializeProfileJsonReport fail after it has opened the output and built the report
 static bool g_failCreateGuid = false;
@@ -3261,6 +3262,84 @@ TestShieldsUpChangeJsonWriterException(PCWSTR outputPath)
 }
 
 //
+// TestUserOwnerNameFailureJson
+//
+// Item 14.0: each local profile whose SID did not resolve to an account is an info diagnostic in the
+// userOwnerAnalysis section, in summary and verbose, naming the failed API and the profile SID, with the error.
+// The section, store, result and run stay completed, and the profiles still count, so there is no missing
+// local profile.
+//
+static void
+TestUserOwnerNameFailureJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	FirewallPolicyObjects store;
+	store.store_type = FW_STORE_TYPE_APP_ISO;
+	store.store_type_string = "Application-Isolation";
+	store.load_result = S_OK;
+	UserOwnerAnalysis owners;
+	owners.localProfileCheck = LocalProfileCheck::Completed;
+	owners.localUserOwnerRuleCount = 1;
+	owners.localProfileNameFailures.push_back(
+	    {.sid = L"S-1-5-21-1-2-3-2002",
+	     .step = UserOwnerResolveFailure::AccountLookupFailed,
+	     .error = HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)});
+	owners.localProfileNameFailures.push_back(
+	    {.sid = L"NotASid-2003",
+	     .step = UserOwnerResolveFailure::InvalidSidString,
+	     .error = HRESULT_FROM_WIN32(ERROR_INVALID_SID)});
+	const std::tuple<PCWSTR, PCWSTR, PCWSTR> expected[]{
+	    {L"LookupAccountSidW", L"S-1-5-21-1-2-3-2002", L"0x800706BA"},
+	    {L"ConvertStringSidToSid", L"NotASid-2003", L"0x80070539"}};
+	for (const bool verbose : {false, true})
+	{
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		WriteFirewallRuleStatusJson(store, 0, {}, command, RuleStatusAnalysis::Performed);
+		WriteUserOwnerAnalysisJson(store, owners, command);
+		const auto section = FindJsonStoreObject(command, FW_STORE_TYPE_APP_ISO).GetNamedObject(L"userOwnerAnalysis");
+		Check(
+		    section.GetNamedString(L"status") == L"completed" &&
+		        section.GetNamedString(L"localProfileCheck") == L"completed" &&
+		        section.GetNamedNumber(L"localUserOwnerRuleCount") == 1 &&
+		        section.GetNamedNumber(L"missingLocalProfileRuleCount") == 0,
+		    "A SID-owner analysis with local profile name failures is not completed, or has a missing profile.");
+		const auto diagnostics = section.GetNamedArray(L"diagnostics");
+		Check(diagnostics.Size() == ARRAYSIZE(expected), "Not every local profile name failure is a diagnostic.");
+		for (uint32_t index = 0; index < ARRAYSIZE(expected) && index < diagnostics.Size(); ++index)
+		{
+			const auto& [operation, sid, hex] = expected[index];
+			const auto diagnostic = diagnostics.GetAt(index).GetObject();
+			const auto subject = diagnostic.GetNamedObject(L"subject");
+			Check(
+			    diagnostic.GetNamedString(L"severity") == L"info" &&
+			        diagnostic.GetNamedString(L"code") == L"local_profile_name_not_resolved" &&
+			        diagnostic.GetNamedString(L"operation") == operation &&
+			        !diagnostic.GetNamedString(L"message").empty() && subject.Size() == 2 &&
+			        subject.GetNamedString(L"property") == L"localProfiles" &&
+			        subject.GetNamedString(L"localProfileSid") == sid &&
+			        diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == hex,
+			    "A local_profile_name_not_resolved diagnostic is not the failure, in order.");
+		}
+		// helper: writes only the rule-status and SID-owner sections of a store, with no profiles
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"user-owner-name-failure-verbose" : L"user-owner-name-failure-summary",
+		    CaptureClass::Helper);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto record = result.GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
+		        result.GetNamedString(L"status") == L"completed" && record.GetNamedString(L"status") == L"completed",
+		    "An info diagnostic for a local profile name failure does not leave the run, result and store completed.");
+	}
+}
+
+//
 // ProductionOrderStore
 //
 // A store for the production-order reports, with the FW_RULEs and strings it owns. Rule text is resolved with the
@@ -3416,7 +3495,8 @@ struct ProductionOrderCleanup
 // record and its skipped entry; a store that is not loaded or has no rules gets only its record. Otherwise the
 // rules are sorted, and the rule status, rule text, application, package, owner, filter ranking and duplicate
 // sections are written in production order; with cleanup, the deletion functions run between them and the cleanup
-// section is written last. Every package is installed but the one named, and every owner has no local profile.
+// section is written last. Every package is installed but the one named, and no owner has a local profile unless
+// isolationProfiles lists it.
 //
 // Parameters:
 //   store        [in, out] - the store; its rules are sorted and marked deleted as production does
@@ -3425,6 +3505,8 @@ struct ProductionOrderCleanup
 //   countFilters [in] - the WFP filter counts for a rule name
 //   cleanup      [in] - nullptr for -analyze-rules
 //   missingFamily [in] - the lowercase package family name of the one package that is not installed, or empty
+//   isolationProfiles [in] - the local profiles CheckUnresolvedUserAccountRules reads for an Application-Isolation
+//                            or Interface-Isolation store; nullptr for a completed read with no profiles
 //
 static void
 WriteProductionOrderStoreJson(
@@ -3433,7 +3515,8 @@ WriteProductionOrderStoreJson(
     ApplicationFileCheck fileCheck,
     const FilterCounter& countFilters,
     const ProductionOrderCleanup* cleanup,
-    std::wstring_view missingFamily = {})
+    std::wstring_view missingFamily = {},
+    const LocalProfiles* isolationProfiles = nullptr)
 {
 	const PCWSTR command = cleanup ? L"clean_rules" : L"analyze_rules";
 	auto& policy = store.policy;
@@ -3485,6 +3568,10 @@ WriteProductionOrderStoreJson(
 	if (storeType == FW_STORE_TYPE_APP_ISO || storeType == FW_STORE_TYPE_IF_ISO)
 	{
 		localProfiles.check = LocalProfileCheck::Completed;
+		if (isolationProfiles)
+		{
+			localProfiles = *isolationProfiles;
+		}
 	}
 	WriteUserOwnerAnalysisJson(policy, AnalyzeUserOwnerRules(rules, localProfiles), command);
 	if (cleanup)
@@ -4329,6 +4416,267 @@ TestAnalyzeRulesAllStoresProductionOrderJson(PCWSTR outputPath)
 		    applications.GetNamedString(L"status") == L"skipped" &&
 		        applications.GetNamedString(L"reason") == L"wow64_redirection",
 		    "The application analysis of a 32-bit build on 64-bit Windows is not skipped for wow64_redirection.");
+	}
+}
+
+//
+// TestLocalProfileNameFailureProductionOrderJson
+//
+// Item 14.0: an -analyze-rules report of all ten stores, in summary and verbose, written as ProcessFirewallRules
+// writes it (FirewallRules.cpp:1140-1365) with the analysis modules production calls. The RSOP store is not
+// present, and only the Application-Isolation store has rules. Its ProfileList has a key that resolves, a key whose
+// account lookup fails, and a key that is not a SID string; the local profiles are built by BuildLocalProfiles, as
+// CheckUnresolvedUserAccountRules builds them, with a fake resolver in place of ConvertStringSidToSid and
+// LookupAccountSidW. One rule is owned by the profile whose lookup failed, which still counts as a local profile;
+// the other is owned by a SID with no profile.
+//
+static void
+TestLocalProfileNameFailureProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	const auto profiles = BuildLocalProfiles(
+	    {L"S-1-5-21-1-2-3-2001", L"S-1-5-21-1-2-3-2002", L"NotASid-2003"},
+	    [](PCWSTR sid) -> std::optional<LocalProfileNameError>
+	    {
+		    if (std::wstring_view{sid} == L"S-1-5-21-1-2-3-2002")
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::AccountLookupFailed,
+			        .error = HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)};
+		    }
+		    if (std::wstring_view{sid} == L"NotASid-2003")
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::InvalidSidString,
+			        .error = HRESULT_FROM_WIN32(ERROR_INVALID_SID)};
+		    }
+		    return std::nullopt;
+	    });
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{n-profile}", L"Profile owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		appIso.Add(L"{n-no-profile}", L"No profile owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(3));
+		// the owners are set after normalization so the report does not depend on account lookups
+		const auto setOwner = [&appIso](size_t index, PCWSTR sid, PCWSTR user)
+		{
+			appIso.fwRules[index].wszLocalUserOwner = appIso.Own(sid);
+			auto& rule = appIso.policy.normalizedRules[index];
+			rule.successfully_resolved_user_name = true;
+			rule.local_user_domain_name = L"CONTOSO";
+			rule.local_user_owner_name = user;
+		};
+		setOwner(0, L"S-1-5-21-1-2-3-2002", L"alice");
+		setOwner(1, L"S-1-5-21-1-2-3-2004", L"bob");
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(
+			    store,
+			    verbose,
+			    ApplicationFileCheck::Completed,
+			    noFilters,
+			    nullptr,
+			    {},
+			    &profiles);
+		}
+		Check(SUCCEEDED(g_firstOperationFailure), "A local profile name failure recorded an operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-local-profile-name-not-resolved-verbose"
+		            : L"analyze-rules-local-profile-name-not-resolved-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A report of all stores does not have the ten stores in production order.");
+		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		const auto owners = appIsoJson.GetNamedObject(L"userOwnerAnalysis");
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
+		        report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"completed" &&
+		        appIsoJson.GetNamedString(L"status") == L"completed" &&
+		        (!appIsoJson.HasKey(L"diagnostics") || appIsoJson.GetNamedArray(L"diagnostics").Size() == 0) &&
+		        owners.GetNamedString(L"status") == L"completed",
+		    "Local profile name failures do not leave the report completed.");
+		Check(
+		    owners.GetNamedString(L"localProfileCheck") == L"completed" &&
+		        owners.GetNamedNumber(L"localUserOwnerRuleCount") == 2 &&
+		        owners.GetNamedNumber(L"missingLocalProfileRuleCount") == 1,
+		    "Only the rule owned by a SID with no profile is missing a local profile.");
+		Check(
+		    !verbose ||
+		        (owners.GetNamedArray(L"missingLocalProfileRules").Size() == 1 &&
+		         owners.GetNamedArray(L"missingLocalProfileRules").GetAt(0).GetObject().GetNamedString(L"ruleId") ==
+		             L"{n-no-profile}"),
+		    "The verbose missing local profile list is not only the rule owned by a SID with no profile.");
+		std::vector<std::wstring> operations;
+		std::vector<std::wstring> sids;
+		if (owners.HasKey(L"diagnostics"))
+		{
+			for (const auto& diagnostic : owners.GetNamedArray(L"diagnostics"))
+			{
+				operations.emplace_back(diagnostic.GetObject().GetNamedString(L"operation"));
+				sids.emplace_back(diagnostic.GetObject().GetNamedObject(L"subject").GetNamedString(L"localProfileSid"));
+			}
+		}
+		Check(
+		    GetDiagnosticCodes(owners) ==
+		            std::vector<std::wstring>{L"local_profile_name_not_resolved", L"local_profile_name_not_resolved"} &&
+		        operations == std::vector<std::wstring>{L"LookupAccountSidW", L"ConvertStringSidToSid"} &&
+		        sids == std::vector<std::wstring>{L"S-1-5-21-1-2-3-2002", L"NotASid-2003"},
+		    "The SID-owner section does not have one local_profile_name_not_resolved diagnostic for each failed step.");
+		Check(
+		    appIsoJson.GetNamedObject(L"filterRankings").GetNamedNumber(L"limit") == (verbose ? 10 : 3),
+		    "The filter-ranking limit is not production's for the verbosity.");
+	}
+}
+
+//
+// TestLocalProfileBakKeyProductionOrderJson
+//
+// Item 14.0: an -analyze-rules report of all ten stores, in summary and verbose, written as ProcessFirewallRules
+// writes it (FirewallRules.cpp:1140-1365) with the analysis modules production calls. The RSOP store is not
+// present, and only the Application-Isolation store has rules. Its ProfileList has a key named <SID>.bak, a key
+// named <SID2> and a key named NotASid.bak; the local profiles are built by BuildLocalProfiles, as
+// CheckUnresolvedUserAccountRules builds them, with the real ConvertStringSidToSid and a fake LookupAccountSidW
+// that resolves every SID, as it resolved the rule owners. One rule is owned by <SID>, which has a local profile;
+// the other is owned by a SID with no profile. The one diagnostic is ConvertStringSidToSid failing for NotASid,
+// the key name without .bak.
+//
+static void
+TestLocalProfileBakKeyProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	constexpr PCWSTR bakSid = L"S-1-5-21-1-2-3-3001";
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	std::vector<std::wstring> resolved;
+	const auto profiles = BuildLocalProfiles(
+	    {L"S-1-5-21-1-2-3-3001.bak", L"S-1-5-21-1-2-3-3002", L"NotASid.bak"},
+	    [&resolved](PCWSTR sid) -> std::optional<LocalProfileNameError>
+	    {
+		    resolved.emplace_back(sid);
+		    wil::unique_sid binarySid;
+		    if (!ConvertStringSidToSidW(sid, binarySid.addressof()))
+		    {
+			    return LocalProfileNameError{
+			        .step = UserOwnerResolveFailure::InvalidSidString,
+			        .error = HRESULT_FROM_WIN32(GetLastError())};
+		    }
+		    return std::nullopt;
+	    });
+	Check(
+	    resolved == std::vector<std::wstring>{bakSid, L"S-1-5-21-1-2-3-3002", L"NotASid"},
+	    "The resolver is not called with each key name without .bak.");
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{bak-profile}", L"Bak profile owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		appIso.Add(L"{bak-no-profile}", L"Bak no profile owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(3));
+		// the owners are set after normalization so the report does not depend on account lookups
+		const auto setOwner = [&appIso](size_t index, PCWSTR sid, PCWSTR user)
+		{
+			appIso.fwRules[index].wszLocalUserOwner = appIso.Own(sid);
+			auto& rule = appIso.policy.normalizedRules[index];
+			rule.successfully_resolved_user_name = true;
+			rule.local_user_domain_name = L"CONTOSO";
+			rule.local_user_owner_name = user;
+		};
+		setOwner(0, bakSid, L"carol");
+		setOwner(1, L"S-1-5-21-1-2-3-3003", L"dave");
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(
+			    store,
+			    verbose,
+			    ApplicationFileCheck::Completed,
+			    noFilters,
+			    nullptr,
+			    {},
+			    &profiles);
+		}
+		Check(
+		    SUCCEEDED(g_firstOperationFailure),
+		    "A NotASid.bak local profile name failure recorded an operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-local-profile-bak-key-verbose" : L"analyze-rules-local-profile-bak-key-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A report of all stores does not have the ten stores in production order.");
+		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		const auto owners = appIsoJson.GetNamedObject(L"userOwnerAnalysis");
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
+		        appIsoJson.GetNamedString(L"status") == L"completed" &&
+		        owners.GetNamedString(L"status") == L"completed",
+		    "A NotASid.bak local profile name failure does not leave the report completed.");
+		Check(
+		    owners.GetNamedString(L"localProfileCheck") == L"completed" &&
+		        owners.GetNamedNumber(L"localUserOwnerRuleCount") == 2 &&
+		        owners.GetNamedNumber(L"missingLocalProfileRuleCount") == 1,
+		    "The rule owned by <SID> with a <SID>.bak key is counted as missing a local profile.");
+		Check(
+		    !verbose ||
+		        (owners.GetNamedArray(L"missingLocalProfileRules").Size() == 1 &&
+		         owners.GetNamedArray(L"missingLocalProfileRules").GetAt(0).GetObject().GetNamedString(L"ruleId") ==
+		             L"{bak-no-profile}"),
+		    "The verbose missing local profile list is not only the rule owned by a SID with no profile.");
+		std::vector<std::wstring> operations;
+		std::vector<std::wstring> sids;
+		if (owners.HasKey(L"diagnostics"))
+		{
+			for (const auto& diagnostic : owners.GetNamedArray(L"diagnostics"))
+			{
+				operations.emplace_back(diagnostic.GetObject().GetNamedString(L"operation"));
+				sids.emplace_back(diagnostic.GetObject().GetNamedObject(L"subject").GetNamedString(L"localProfileSid"));
+			}
+		}
+		Check(
+		    GetDiagnosticCodes(owners) == std::vector<std::wstring>{L"local_profile_name_not_resolved"} &&
+		        operations == std::vector<std::wstring>{L"ConvertStringSidToSid"} &&
+		        sids == std::vector<std::wstring>{L"NotASid"},
+		    "The SID-owner section does not have one local_profile_name_not_resolved diagnostic for NotASid.");
 	}
 }
 
@@ -6832,10 +7180,13 @@ try
 	TestShieldsUpChangeJsonStatus(outputPath);
 	TestShieldsUpChangeJsonWriterException(outputPath);
 	TestCaptureHook(outputPath);
+	TestUserOwnerNameFailureJson(outputPath);
 	TestAnalyzeRulesProductionOrderJson(outputPath);
 	TestCleanRulesProductionOrderJson(outputPath);
 	TestProfileDiagnosticsProductionOrderJson(outputPath);
 	TestAnalyzeRulesAllStoresProductionOrderJson(outputPath);
+	TestLocalProfileNameFailureProductionOrderJson(outputPath);
+	TestLocalProfileBakKeyProductionOrderJson(outputPath);
 	TestCleanRulesPromptsProductionOrderJson(outputPath);
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set

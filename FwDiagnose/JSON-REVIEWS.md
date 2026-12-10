@@ -374,3 +374,96 @@ An independent Debug and Release x64 rebuild of the committed source had 0 warni
 ### Review round
 
 Done. The full review (Vault with the code-structure review, bug-hunter, security-sdl) passed with one Low finding, the copied logic (D4). After the fix, the targeted re-review passed.
+
+## Review 14b: item 14.0, local profiles whose name does not resolve
+
+Status: implemented and reviewed 2026-12-09 on top of `071333b`; to be committed. This is item 14.0 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), designed in [ITEM14-DESIGN.md](ITEM14-DESIGN.md) section 8.
+
+The defect: `CheckUnresolvedUserAccountRules` (`FirewallRules.cpp`) left a `ProfileList` key out of the local profiles when its account name did not resolve. A live user's Application-Isolation and Interface-Isolation rules were then reported as having no local profile, and `-clean-rules` offered to delete them.
+
+- The new `BuildLocalProfiles` (`UserOwnerAnalysis.cpp`) builds the list from the key names. Every key counts as a local profile, even when its name does not resolve. The account name is used only for the debug trace.
+- A key named `<SID>.bak` (the suffix in any case) counts as a profile for `<SID>`. Only one `.bak` is removed, and only from a name longer than 4 characters. Names that are equal without regard to case, or `<SID>` and `<SID>.bak`, are one profile, resolved once, at the first key's position and in its spelling.
+- Each name that does not resolve is kept with the step and error (`LocalProfiles::nameFailures`, copied to `UserOwnerAnalysis::localProfileNameFailures` when the check completed). It is not an operation failure: `localProfileCheck` stays `completed`, and no status changes.
+- `CheckUnresolvedUserAccountRules` now only reads the key names and passes its existing resolver to `BuildLocalProfiles`. The resolver prints the same debug lines as before.
+- Schemas: `common.schema.json` adds the `local_profile_name_not_resolved` diagnostic code, its `diagnostic.allOf[22]` branch and `localProfileSubject`. In `analyze-rules.schema.json`, `userOwnerAnalysis.allOf[1]` (the `completed` branch) now allows `diagnostics`, but only with this code, and at least one entry. `clean_rules` uses the same definitions. `tests\schema-coverage.json` adds four predicates and raises the `conformance` capture floor from 93 to 97.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Which keys are local profiles (design section 8; plan approved by the user 2026-12-08 22:05) | Every `ProfileList` key, whether or not its name resolves. Owners are still matched by a case-insensitive string comparison. |
+| D2 | Name failures (design section 8) | One `info` diagnostic, `local_profile_name_not_resolved`, per failure, in `userOwnerAnalysis.diagnostics`, in summary and verbose. The section, store, result and run status do not change. |
+| D3 | `operation` (Q1, 2026-12-08 20:44-20:51) | The literal API that failed, as called: `ConvertStringSidToSid` or `LookupAccountSidW`. |
+| D4 | Order (2026-12-08, OQ-8 in the 21:45-21:57 decisions) | The diagnostics are in registry enumeration order. |
+| D5 | `.bak` keys (2026-12-09 07:11) | "Be conservative and allow both": a key named `<SID>` or `<SID>.bak` means `<SID>` has a local profile. `subject.localProfileSid` holds the name without `.bak`, which is the name owners are matched against. |
+
+### JSON
+
+The Application-Isolation store of the verbose `analyze-rules-local-profile-name-not-resolved-verbose` capture (`TestLocalProfileNameFailureProductionOrderJson`). Its `ProfileList` has three keys: one resolves, the lookup of `S-1-5-21-1-2-3-2002` fails, and `NotASid-2003` is not a SID string. The rule owned by `S-1-5-21-1-2-3-2002` is not missing a local profile; the rule owned by `S-1-5-21-1-2-3-2004`, which has no key, still is:
+
+```json
+"userOwnerAnalysis": {
+  "status": "completed",
+  "localUserOwnerRuleCount": 2,
+  "unresolvedSidRuleCount": 0,
+  "localProfileCheck": "completed",
+  "missingLocalProfileRulesRecreated": true,
+  "missingLocalProfileRuleCount": 1,
+  "unresolvedSidRules": [],
+  "missingLocalProfileRules": [ { "ruleId": "{n-no-profile}", ..., "localUserOwnerSid": "S-1-5-21-1-2-3-2004", "domain": "CONTOSO", "user": "bob" } ],
+  "diagnostics": [
+    {
+      "code": "local_profile_name_not_resolved",
+      "message": "The local profile's ProfileList key did not resolve to an account name; a rule owner whose account name resolved and that matches localProfileSid is not reported as missing a local profile.",
+      "subject": { "localProfileSid": "S-1-5-21-1-2-3-2002", "property": "localProfiles" },
+      "operation": "LookupAccountSidW",
+      "severity": "info",
+      "error": { "domain": "hresult", "code": 2147944122, "hex": "0x800706BA" }
+    },
+    {
+      "code": "local_profile_name_not_resolved",
+      "message": "...",
+      "subject": { "localProfileSid": "NotASid-2003", "property": "localProfiles" },
+      "operation": "ConvertStringSidToSid",
+      "severity": "info",
+      "error": { "domain": "hresult", "code": 2147943737, "hex": "0x80070539" }
+    }
+  ]
+}
+```
+
+- `diagnostics` is written only when there is at least one name failure, and only when `localProfileCheck` is `completed`.
+- `error` is never `null` in this diagnostic. `localProfileSid` is not empty, and need not be a valid SID string.
+- The message says only what is true for every owner: an owner whose own account name did not resolve is still in `unresolvedSidRules`, whatever the profile list holds.
+
+### Console
+
+- No new line in summary or verbose output. On a machine where every profile name resolves, the console and the JSON are unchanged.
+- The debug trace (`g_debugOutputEnabled`, which no switch enables) keeps its `Local profile SID:` lines in the same format. For a `<SID>.bak` key it shows `<SID>`.
+- On a machine where a profile name does not resolve, that profile's rules with a resolved owner are no longer reported under "no local profile", and `-clean-rules` no longer offers them for deletion. In summary mode, if they were the only owner findings, the owner block is no longer printed. The exact before and after is in [ITEM14-DESIGN.md](ITEM14-DESIGN.md) section 8.
+
+### On the development machine
+
+The independent build, on the final revision (2026-12-09):
+
+- Debug x64 rebuild: 0 warnings, 0 errors. `NormalizedStringTests` had 0 failures, `FirewallRulePrintTests` 1932 checks with 0 failures, `ProfileJsonReportTests` passed, and `WfpEventPrintTests` 8 checks with 0 failures.
+- The validator exited 0: 97 `conformance` and 32 `helper` captures, 1168 mutations, 202 of 228 coverage predicates met, and the 26 known gaps. The self-test passed 17 of 17.
+- A base binary of `071333b` and the new binary were run back to back, elevated: `-analyze-rules`, `-analyze-inbound-rules` and `-analyze-wfp`, each with and without `-verbose`. All 12 stdout and stderr pairs were byte-identical.
+- The 5 README `-json` commands gave reports that were identical after removing the run ID and times, and they validated. No profile name failed on this machine, so these runs do not show the fix.
+
+Fail-before: the new tests call new functions, so they do not compile at `071333b`. With only the `.bak` removal taken out of a scratch copy, 22 of the 23 new `FirewallRulePrintTests` checks fail, and 6 of the 13 check executions of `TestLocalProfileBakKeyProductionOrderJson` fail.
+
+### Review round
+
+Done.
+
+- The full review passed: Vault with the code-structure review, bug-hunter, security-sdl, a separate security review that found no vulnerabilities, and an independent build. Vault found a stale test comment (Low). bug-hunter found that a profile whose only key was `<SID>.bak` did not match its owner `<SID>` (Low); the user's `.bak` decision (D5) followed.
+- The targeted re-review of the `.bak` change: security-sdl and bug-hunter passed, and bug-hunter's finding was closed. Vault found three issues: the diagnostic message and schema description claimed that a matching owner is never reported as missing, which is false when the owner's own lookup failed (Medium); the `.bak` conformance capture paired a failed name lookup with a resolved owner for the same SID, which production would not write (Low); and a header comment and a fail-before count were wrong (Low). The wording was fixed, and the tester rewrote the capture to use the real `ConvertStringSidToSidW` and a lookup that resolves every SID.
+- The second targeted re-review passed, with every finding closed, and the independent build of that revision passed.
+- The advisory Agency review was not run; the session did not allow the `git worktree` or `git apply` it needs.
+
+### Limitations and follow-ups
+
+- Not tested: a real `LookupAccountSidW` failure on a live machine, and live `-clean-rules`, which needs a dedicated VM and the user's approval.
+- An owner whose own account lookup fails for an operational reason is still reported as unresolved and offered for deletion. That is C3, fixed in item 14.3.
+- Follow-up (Low, existing pattern): `wil::unique_sid` frees with `FreeSid`, but `ConvertStringSidToSid` memory must be freed with `LocalFree`. Item 18 in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) lists the places.

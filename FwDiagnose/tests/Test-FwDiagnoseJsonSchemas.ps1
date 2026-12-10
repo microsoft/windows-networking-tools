@@ -1513,9 +1513,46 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
                     Test-Mutation $capture "referenced_callout_not_found filterId $filterId" @(, @('append', $appendAt, $bad.ToJsonString()))
                 }
             }
+            if ($code -eq 'local_profile_name_not_resolved')
+            {
+                $nameFailureEdits = [ordered]@{
+                    'severity error'              = { param($d) $d['severity'] = [System.Text.Json.Nodes.JsonNode]::Parse('"error"') }
+                    'operation read_profile_list' = { param($d) $d['operation'] = [System.Text.Json.Nodes.JsonNode]::Parse('"read_profile_list"') }
+                    'null error'                  = { param($d) $d['error'] = $null }
+                    'no localProfileSid'          = { param($d) [void]$d['subject'].Remove('localProfileSid') }
+                    'empty localProfileSid'       = { param($d) $d['subject']['localProfileSid'] = [System.Text.Json.Nodes.JsonNode]::Parse('""') }
+                    'subject property rules'      = { param($d) $d['subject']['property'] = [System.Text.Json.Nodes.JsonNode]::Parse('"rules"') }
+                }
+                foreach ($label in $nameFailureEdits.Keys)
+                {
+                    $bad = (Read-JsonNode $sample).Node
+                    & $nameFailureEdits[$label] $bad
+                    Test-Mutation $capture "local_profile_name_not_resolved with $label" @(, @('append', $appendAt, $bad.ToJsonString()))
+                }
+            }
         }
     }
     foreach ($code in @($script:Docs[$CommonFile]['$defs']['diagnosticCode']['enum'])) { if (-not $diagnostics.Contains($code)) { Write-Note "no report has a '$code' diagnostic; its subject mutations did not run" } }
+
+    # local_profile_name_not_resolved is allowed only in a SID-owner section whose local profile check completed
+    $nameFailureSample = $diagnostics['local_profile_name_not_resolved']
+    $ownerSections = @(foreach ($capture in $conformance) { foreach ($found in (Find-JsonNodes $capture.Doc @('results', '*', 'data', 'stores', '*', 'userOwnerAnalysis'))) { @{ Capture = $capture; Found = $found } } })
+    $nameFailureOwner = $ownerSections | Where-Object { $codes = Find-JsonNodes $_.Capture.Doc ([string[]]($_.Found.Segs + 'diagnostics', '*', 'code')); @($codes | Where-Object { (Get-NodeScalar $_.Node) -ceq 'local_profile_name_not_resolved' }).Count -gt 0 } | Select-Object -First 1
+    if ($nameFailureOwner)
+    {
+        $segs = $nameFailureOwner.Found.Segs
+        Test-Mutation $nameFailureOwner.Capture 'local_profile_name_not_resolved with localProfileCheck not_applicable' @(
+            @('set', [string[]]($segs + 'localProfileCheck'), '"not_applicable"'),
+            @('set', [string[]]($segs + 'missingLocalProfileRulesRecreated'), 'false'),
+            @('remove', [string[]]($segs + 'missingLocalProfileRuleCount'), $null))
+    }
+    else { Write-Note 'no conformance capture has a local_profile_name_not_resolved diagnostic in a SID-owner section; its placement mutations did not run' }
+    $failed = $ownerSections | Where-Object { (Get-NodeScalar $_.Found.Node['localProfileCheck']) -ceq 'failed' } | Select-Object -First 1
+    if ($failed -and $nameFailureSample)
+    {
+        Test-Mutation $failed.Capture 'local_profile_name_not_resolved with localProfileCheck failed' @(, @('append', [string[]]($failed.Found.Segs + 'diagnostics'), $nameFailureSample))
+    }
+    elseif ($nameFailureSample) { Write-Note 'no conformance capture has a failed local profile check; its local_profile_name_not_resolved mutation did not run' }
 
     # structural mutations, per fully validated command: each object, status, count and typed field at its first occurrence
     foreach ($command in @($Manifest['fullyValidated']))

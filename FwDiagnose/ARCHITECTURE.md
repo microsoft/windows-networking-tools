@@ -113,6 +113,8 @@ A rule's package ID (an AppContainer SID) and package family name are each check
 
 A rule's local user owner (`wszLocalUserOwner`) is resolved to an account when the rule is normalized; a SID string that cannot be parsed and a SID with no account are both reported as unresolved, with the failing step and its error. Only Application-Isolation and Interface-Isolation rules are also checked against the local profiles in the registry (`ProfileList`), because those rules are recreated for each local profile. If the profile list could not be read, that check is skipped and recorded as a failure, and unresolved owners are still reported.
 
+`BuildLocalProfiles` (`UserOwnerAnalysis.cpp`) makes the local profile list from the `ProfileList` key names. Every key counts as a local profile, even when its account name does not resolve. A key named `<SID>.bak` (the suffix in any case) counts as a profile for `<SID>`; only one `.bak` is removed, and only from a name longer than 4 characters. Names that are equal without regard to case, or `<SID>` and `<SID>.bak`, are one profile, resolved once, at the first key's position. The account name is used only for the debug trace. A name that does not resolve is not a failure: the check stays completed, and the JSON adds one `info` diagnostic, `local_profile_name_not_resolved`, for each such profile, in registry order, with the API that failed (`ConvertStringSidToSid` or `LookupAccountSidW`) and its error.
+
 ### Rule normalization and comparison
 
 `NormalizedFirewallRule` resolves `@file,-id` resource strings in names and descriptions, then builds `normalized_rule_details`, a comma-separated string of the rule's semantic fields.

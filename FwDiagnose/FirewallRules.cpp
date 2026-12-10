@@ -362,8 +362,20 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\S-1-5-99-486568272-975562994-1883531608-2732234258-332540751
 		*/
 
-	const auto convert_sid_to_name = [](PCWSTR sid_string) -> std::optional<std::tuple<std::wstring, std::wstring>>
+	// resolves a local profile SID (its ProfileList key name without .bak) for the debug trace; the key counts as a
+	// local profile either way
+	const auto convert_sid_to_name = [](PCWSTR sid_string) -> std::optional<LocalProfileNameError>
 	{
+		const auto print_unresolved_profile = [](PCWSTR sid)
+		{
+			if (DebugOutputEnabled())
+			{
+				std::printf(
+				    "    Local profile SID: %ls  (Failed to resolve the SID)\n",
+				    GetEscapedConsoleText(sid).c_str());
+			}
+		};
+
 		std::wstring localUserOwnerName;
 		std::wstring localUserDomainName;
 
@@ -379,7 +391,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				    GetEscapedConsoleText(sid_string).c_str(),
 				    HRESULT_FROM_WIN32(gle));
 			}
-			return std::nullopt;
+			print_unresolved_profile(sid_string);
+			return LocalProfileNameError{UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(gle)};
 		}
 
 		DWORD localUserOwnerNameSize = 0;
@@ -416,7 +429,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 						    GetEscapedConsoleText(sid_string).c_str(),
 						    HRESULT_FROM_WIN32(gle));
 					}
-					return std::nullopt;
+					print_unresolved_profile(sid_string);
+					return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
 				}
 
 				// on success, the sizes exclude the null terminator that the first call included
@@ -452,7 +466,8 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 					    GetEscapedConsoleText(sid_string).c_str(),
 					    HRESULT_FROM_WIN32(gle));
 				}
-				return std::nullopt;
+				print_unresolved_profile(sid_string);
+				return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
 			}
 		}
 		else
@@ -461,7 +476,15 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			FAIL_FAST();
 		}
 
-		return std::make_tuple(localUserDomainName, localUserOwnerName);
+		if (DebugOutputEnabled())
+		{
+			std::printf(
+			    "    Local profile SID: %ls  (%ls\\%ls)\n",
+			    GetEscapedConsoleText(sid_string).c_str(),
+			    GetEscapedConsoleText(localUserDomainName).c_str(),
+			    GetEscapedConsoleText(localUserOwnerName).c_str());
+		}
+		return std::nullopt;
 	};
 
 	LocalProfiles local_profiles;
@@ -486,42 +509,20 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			const auto profile_key = wil::reg::open_unique_key(
 			    HKEY_LOCAL_MACHINE,
 			    LR"(Software\Microsoft\Windows NT\CurrentVersion\ProfileList)");
+			std::vector<std::wstring> profile_sids;
 			for (const auto& key_data :
 			     wil::make_range(wil::reg::key_iterator{profile_key.get()}, wil::reg::key_iterator{}))
 			{
-				auto profile_sid = key_data.name;
-				const auto optional_name_conversion = convert_sid_to_name(profile_sid.c_str());
-				if (optional_name_conversion.has_value())
-				{
-					const auto& [domain_name, user_name] = optional_name_conversion.value();
-					if (DebugOutputEnabled())
-					{
-						std::printf(
-						    "    Local profile SID: %ls  (%ls\\%ls)\n",
-						    GetEscapedConsoleText(profile_sid).c_str(),
-						    GetEscapedConsoleText(domain_name).c_str(),
-						    GetEscapedConsoleText(user_name).c_str());
-					}
-					local_profiles.sids.emplace_back(std::move(profile_sid));
-				}
-				else
-				{
-					if (DebugOutputEnabled())
-					{
-						std::printf(
-						    "    Local profile SID: %ls  (Failed to resolve the SID)\n",
-						    GetEscapedConsoleText(profile_sid).c_str());
-					}
-				}
+				profile_sids.push_back(key_data.name);
 			}
-			local_profiles.check = LocalProfileCheck::Completed;
+			local_profiles = BuildLocalProfiles(profile_sids, convert_sid_to_name);
 		}
 		catch (...)
 		{
 			// without the profile list, every owner would look like it has no local profile
+			local_profiles = LocalProfiles{};
 			local_profiles.check = LocalProfileCheck::Failed;
 			local_profiles.readResult = wil::ResultFromCaughtException();
-			local_profiles.sids.clear();
 			RecordOperationFailure(local_profiles.readResult);
 		}
 

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <format>
+#include <string_view>
 #include <wil/stl.h>
 #include <wil/resource.h>
 
@@ -20,12 +21,67 @@ Widen(PCSTR text)
 }
 } // namespace
 
+LocalProfiles
+BuildLocalProfiles(const std::vector<std::wstring>& keyNames, const ResolveLocalProfileNameFunction& resolveForDisplay)
+{
+	constexpr std::wstring_view backupSuffix{L".bak"};
+	LocalProfiles profiles;
+	profiles.check = LocalProfileCheck::Completed;
+	for (const auto& keyName : keyNames)
+	{
+		// Windows can rename a profile's key to <SID>.bak (a temporary profile); it still identifies <SID>
+		std::wstring sid = keyName;
+		if (sid.size() > backupSuffix.size() &&
+		    _wcsicmp(sid.c_str() + sid.size() - backupSuffix.size(), backupSuffix.data()) == 0)
+		{
+			sid.resize(sid.size() - backupSuffix.size());
+		}
+		if (std::ranges::any_of(
+		        profiles.sids,
+		        [&sid](const std::wstring& existing)
+		        {
+			        return _wcsicmp(existing.c_str(), sid.c_str()) == 0;
+		        }))
+		{
+			continue;
+		}
+
+		// a name that does not resolve still identifies a local profile
+		const auto failure = resolveForDisplay(sid.c_str());
+		if (failure.has_value())
+		{
+			profiles.nameFailures.push_back({sid, failure->step, failure->error});
+		}
+		profiles.sids.push_back(std::move(sid));
+	}
+	return profiles;
+}
+
+PCWSTR
+GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept
+{
+	switch (step)
+	{
+	case UserOwnerResolveFailure::InvalidSidString:
+		return L"ConvertStringSidToSid";
+	case UserOwnerResolveFailure::AccountLookupFailed:
+		return L"LookupAccountSidW";
+	case UserOwnerResolveFailure::None:
+		break;
+	}
+	return nullptr;
+}
+
 UserOwnerAnalysis
 AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalProfiles& localProfiles)
 {
 	UserOwnerAnalysis analysis;
 	analysis.localProfileCheck = localProfiles.check;
 	analysis.localProfilesReadResult = localProfiles.readResult;
+	if (localProfiles.check == LocalProfileCheck::Completed)
+	{
+		analysis.localProfileNameFailures = localProfiles.nameFailures;
+	}
 
 	for (auto& rule : rules)
 	{

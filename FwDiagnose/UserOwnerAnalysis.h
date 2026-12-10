@@ -4,12 +4,15 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <istream>
+#include <optional>
 #include <string>
 #include <vector>
 #include <Windows.h>
 
 #include "AnalysisOutput.h"
+#include "NormalizedFirewallRule.h"
 #include "RuleDeletion.h"
 #include "RulePackageIdentity.h"
 
@@ -23,13 +26,48 @@ enum class LocalProfileCheck : uint8_t
 	Failed
 };
 
+// a local profile whose name did not resolve to an account name; it still counts as a local profile
+struct LocalProfileNameFailure
+{
+	// the profile's entry in LocalProfiles::sids
+	std::wstring sid;
+	UserOwnerResolveFailure step{UserOwnerResolveFailure::None};
+	HRESULT error{S_OK};
+};
+
 struct LocalProfiles
 {
 	LocalProfileCheck check{LocalProfileCheck::NotApplicable};
 	HRESULT readResult{S_OK};
-	// profile SIDs that resolve to an account
+	// every ProfileList key name without a trailing ".bak", once each (compared case-insensitively), in enumeration
+	// order, whether or not it resolves to an account
 	std::vector<std::wstring> sids;
+	// the sids entries whose account name did not resolve, in enumeration order
+	std::vector<LocalProfileNameFailure> nameFailures;
 };
+
+// the failure of one local profile name resolution
+struct LocalProfileNameError
+{
+	UserOwnerResolveFailure step{UserOwnerResolveFailure::None};
+	HRESULT error{S_OK};
+};
+
+// resolves a local profile SID to an account name, for the debug trace; nullopt on success
+using ResolveLocalProfileNameFunction = std::function<std::optional<LocalProfileNameError>(PCWSTR sid)>;
+
+// builds the local profile list from the ProfileList key names
+//   [in] keyNames - the key names, in enumeration order; a key named <SID>.bak (suffix in any case) is <SID>
+//   [in] resolveForDisplay - called once per entry added to sids, with that entry, in order; must not throw. Its
+//                            result only adds to nameFailures
+// returns check Completed, every distinct key name (without .bak) in sids, and one nameFailures entry for each failed
+// resolution
+LocalProfiles
+BuildLocalProfiles(const std::vector<std::wstring>& keyNames, const ResolveLocalProfileNameFunction& resolveForDisplay);
+
+// the literal Win32 API that failed for a resolve step: ConvertStringSidToSid, LookupAccountSidW, or nullptr for None
+PCWSTR
+GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept;
 
 // the pointers refer to the analyzed rules, which must outlive the analysis
 struct UnresolvedSidFinding
@@ -70,6 +108,8 @@ struct UserOwnerAnalysis
 	std::vector<UnresolvedSidFinding> unresolvedSidRules;
 	// empty unless localProfileCheck is Completed
 	std::vector<MissingLocalProfileFinding> missingLocalProfileRules;
+	// the local profiles whose names did not resolve, in enumeration order; empty unless localProfileCheck is Completed
+	std::vector<LocalProfileNameFailure> localProfileNameFailures;
 };
 
 // sets unresolve_user_sid and successfully_resolved_user_name_with_local_profile on the analyzed rules;

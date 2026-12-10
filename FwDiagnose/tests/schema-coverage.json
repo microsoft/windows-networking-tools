@@ -11,7 +11,7 @@
     "shields_up_change"
   ],
   "captureFloors": {
-    "conformance": 93,
+    "conformance": 97,
     "helper": 30
   },
   "requiredConformance": [
@@ -356,6 +356,13 @@
       "command": "*",
       "instancePath": "/results/*/diagnostics/*/code",
       "equals": "firewall_admin_access_denied"
+    },
+    {
+      "id": "common:diagnosticCode=local_profile_name_not_resolved",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/code",
+      "equals": "local_profile_name_not_resolved"
     },
     {
       "id": "common:diagnostic.allOf.0.then",
@@ -947,6 +954,45 @@
         {
           "path": "code",
           "equals": "firewall_admin_access_denied"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.22.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/22/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "local_profile_name_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.22.then.operation=ConvertStringSidToSid",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/22/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/operation",
+      "equals": "ConvertStringSidToSid",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_profile_name_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.22.then.operation=LookupAccountSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/22/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/operation",
+      "equals": "LookupAccountSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_profile_name_not_resolved"
         }
       ]
     },
