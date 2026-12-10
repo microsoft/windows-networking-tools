@@ -3907,7 +3907,8 @@ TestApplicationAnalysisOperationalLookupError()
 // TestNormalizedRuleMissingApplicationIsMissing
 //
 // Item 14.3: through the public constructor and the real FindFirstFileExW, a file that is not in an existing
-// folder, and a path whose folder does not exist, are still missing (an expected absence), not unchecked.
+// folder, a path whose folder does not exist, and an existing folder written with a trailing '\' (Q10) are still
+// missing (an expected absence), not unchecked.
 //
 void
 TestNormalizedRuleMissingApplicationIsMissing()
@@ -3940,13 +3941,25 @@ TestNormalizedRuleMissingApplicationIsMissing()
 	         folder_rule.local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)),
 	    "a path whose folder does not exist is missing, with ERROR_PATH_NOT_FOUND or ERROR_FILE_NOT_FOUND");
 
+	// Q10: an existing folder written with a trailing '\' is not an application file; it stays missing
+	std::wstring existing_folder = directory + L"\\";
+	fw_rule.wszLocalApplication = existing_folder.data();
+	const NormalizedFirewallRule existing_folder_rule{&fw_rule, FW_BINARY_VERSION_33};
+	Check(
+	    existing_folder_rule.local_application_exists == false &&
+	        GetFileLookupFailureKind(existing_folder_rule.local_application_lookup_error) ==
+	            LookupFailureKind::ExpectedAbsence,
+	    "an existing folder with a trailing backslash is missing, with an expected-absence error");
+
 	std::vector<NormalizedFirewallRule> rules;
 	fw_rule.wszLocalApplication = missing_file.data();
 	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
+	fw_rule.wszLocalApplication = existing_folder.data();
+	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
 	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
 	Check(
-	    analysis.missingApplicationRules.size() == 1 && analysis.uncheckedApplicationRules.empty(),
-	    "the analysis reports the missing file as missing, not unchecked");
+	    analysis.missingApplicationRules.size() == 2 && analysis.uncheckedApplicationRules.empty(),
+	    "the analysis reports the missing file and the folder with a trailing backslash as missing, not unchecked");
 }
 
 wchar_t g_owner_rule_ids[5][16]{L"{OWN-LOOKUP}", L"{OWN-UNMAPPED}", L"{OWN-CONVERT}", L"{OWN-DELETED}", L"{OWN-NONE}"};

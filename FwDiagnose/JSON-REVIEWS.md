@@ -377,7 +377,7 @@ Done. The full review (Vault with the code-structure review, bug-hunter, securit
 
 ## Review 14b: item 14.0, local profiles whose name does not resolve
 
-Status: implemented and reviewed 2026-12-09 on top of `071333b`; to be committed. This is item 14.0 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), designed in [ITEM14-DESIGN.md](ITEM14-DESIGN.md) section 8.
+Status: implemented and reviewed 2026-12-09 on top of `071333b`, committed as `ede704e`. This is item 14.0 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), designed in [ITEM14-DESIGN.md](ITEM14-DESIGN.md) section 8.
 
 The defect: `CheckUnresolvedUserAccountRules` (`FirewallRules.cpp`) left a `ProfileList` key out of the local profiles when its account name did not resolve. A live user's Application-Isolation and Interface-Isolation rules were then reported as having no local profile, and `-clean-rules` offered to delete them.
 
@@ -465,5 +465,91 @@ Done.
 ### Limitations and follow-ups
 
 - Not tested: a real `LookupAccountSidW` failure on a live machine, and live `-clean-rules`, which needs a dedicated VM and the user's approval.
-- An owner whose own account lookup fails for an operational reason is still reported as unresolved and offered for deletion. That is C3, fixed in item 14.3.
+- An owner whose own account lookup fails for an operational reason is still reported as unresolved and offered for deletion. That is C3, fixed in item 14.3 (Review 14c).
 - Follow-up (Low, existing pattern): `wil::unique_sid` frees with `FreeSid`, but `ConvertStringSidToSid` memory must be freed with `LocalFree`. Item 18 in [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md) lists the places.
+
+## Review 14c: item 14.3, operational lookup errors are not checked, not deleted
+
+Status: implemented on top of `ede704e` and committed as `11be9db`; reviewed and validated 2026-12-10. One test case from the review, and these docs, are to be committed. This is item 14.3 of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md), designed in [ITEM14-DESIGN.md](ITEM14-DESIGN.md) sections 4.3 and 7 (Q1, Q10, Q12, OQ-2/3/4/7/8).
+
+The defect (C2, C3): a `FindFirstFileExW` or owner lookup that failed for an operational reason (a network error, an unreachable domain controller, low memory) was reported as a missing file or an unresolved owner, and `-clean-rules` offered to delete the rule.
+
+- Two `noexcept` classifiers in `NormalizedFirewallRule.*` decide whether a failure is an expected absence or an operational error. `GetFileLookupFailureKind`: only `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_INVALID_DRIVE` and `ERROR_INVALID_NAME` mean absent (Q10). UNC errors are not checked, and an existing folder written with a trailing `\` stays missing. `GetUserOwnerLookupFailureKind`: only `ERROR_INVALID_SID` or `ERROR_INVALID_PARAMETER` from `ConvertStringSidToSid`, and `ERROR_NONE_MAPPED` from `LookupAccountSidW`, mean unresolved.
+- `RecordFileLookupFailure` and `RecordUserOwnerLookupFailure` record the result on the rule. An operational error leaves `local_application_exists` or `successfully_resolved_user_name` unset, so the rule is not checked. Both deletion paths skip unset results, so it is never offered for deletion.
+- `AnalyzeApplicationRules` adds such a rule to `uncheckedApplicationRules` (reason `FileLookupFailed`). `AnalyzeUserOwnerRules` adds it to the new `UserOwnerAnalysis::uncheckedSidRules`.
+- Schemas (`analyze-rules.schema.json`, used by `clean_rules` too): `operation` on application entries, required with `file_lookup_failed` and forbidden otherwise; `uncheckedSidRuleCount` and `uncheckedSidRules` in `userOwnerAnalysis`, with the section `partial` exactly when the list is not empty. `tests\schema-coverage.json` adds eight predicates and raises the `conformance` capture floor from 97 to 103.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | API names (Q1, 2026-12-08) | Every operational failure writes `operation`, the literal API as called, and `error`, in summary and verbose. |
+| D2 | Absent list (Q10, 2026-12-08 21:06) | The four errors above; UNC errors are not checked; a folder with a trailing `\` stays missing. |
+| D3 | File reason (OQ-2) | One reason, `file_lookup_failed`, in both `missingApplicationRules` and `uncheckedApplicationRules`; every such entry has `operation: FindFirstFileExW` and `error`; other reasons have no `operation`. |
+| D4 | Owner list (OQ-3, OQ-4) | `uncheckedSidRules` / `uncheckedSidRuleCount`, always written, in summary and verbose. Entries have `operation` and `error`, and no `reason`. |
+| D5 | WOW64 (OQ-7, 2026-12-08 21:56) | `uncheckedApplicationRules` and its count are still written where the check is skipped (item 16 will fill them). |
+
+### JSON
+
+The Local store of the verbose `analyze-rules-unchecked-lookups-verbose` capture (`TestUncheckedLookupsProductionOrderJson`), rule text keys trimmed:
+
+```json
+"applicationAnalysis": {
+  "status": "partial",
+  "applicationRuleCount": 2,
+  "missingApplicationRuleCount": 1,
+  "uncheckedApplicationRuleCount": 1,
+  ...
+  "uncheckedApplicationRules": [
+    { "ruleId": "{l-app-net}", "name": "Network app rule", ..., "application": "\\\\fwdiagnose-test-server\\share\\app.exe",
+      "reason": "file_lookup_failed", "operation": "FindFirstFileExW",
+      "error": { "domain": "hresult", "code": 2147942453, "hex": "0x80070035" } }
+  ],
+  "missingApplicationRules": [
+    { "ruleId": "{l-app-absent}", "name": "Absent app rule", ..., "application": "C:\\FwDiagnoseTest-missing\\app.exe",
+      "reason": "file_lookup_failed", "operation": "FindFirstFileExW",
+      "error": { "domain": "hresult", "code": 2147942403, "hex": "0x80070003" } }
+  ]
+},
+"userOwnerAnalysis": {
+  "status": "partial",
+  "localUserOwnerRuleCount": 1,
+  "unresolvedSidRuleCount": 0,
+  "uncheckedSidRuleCount": 1,
+  "localProfileCheck": "not_applicable",
+  "missingLocalProfileRulesRecreated": false,
+  "uncheckedSidRules": [
+    { "ruleId": "{l-own-convert}", "name": "Convert owner rule", ..., "localUserOwnerSid": "S-1-5-21-1-2-3-3003",
+      "operation": "ConvertStringSidToSid",
+      "error": { "domain": "hresult", "code": 2147942408, "hex": "0x80070008" } }
+  ],
+  "unresolvedSidRules": [],
+  "missingLocalProfileRules": []
+}
+```
+
+### Console
+
+Only a lookup that fails operationally changes the console; on a healthy machine it is byte-identical.
+
+- Application analysis: the rule leaves `count of rules with an application exe referencing non-existing file` (and its verbose row) and is counted under `count of rules with an application exe that could not be checked`, in summary and verbose, with the row `Application-exe:  '<app>'  (FindFirstFileExW failed (0x...)) [Rule Name:  <name>]`.
+- SID owner analysis: the rule leaves `count of rules with LocalUserOwner SID referencing unresolved SID` (and its verbose `Unresolved SID` row). A new block, in summary and verbose, after the unresolved count and the local-profile count: `count of rules with LocalUserOwner SID that could not be checked: M`, with one `Unchecked SID:  '<sid>'  (LookupAccountSidW failed (0x...))  [Rule Name:  <name>]` row each (or `ConvertStringSidToSid failed`). In summary mode the owner block now prints when unchecked owners are its only finding.
+- `-clean-rules` prompts no deletion for these rules; a deletion header disappears when they were its only rules.
+- The debug and verbose trace lines and the WOW64 skip line are unchanged.
+
+### On the development machine
+
+Run 2026-12-10, on a new machine, with one combined review in place of the separate reviewers:
+
+- Debug x64 solution build of `11be9db`: warning-clean. `NormalizedStringTests` 0 failures, `FirewallRulePrintTests` 1987 checks (1988 with the review's added case) with 0 failures, `ProfileJsonReportTests` passed, `WfpEventPrintTests` 8 checks with 0 failures.
+- The validator (PowerShell 7) exited 0 with `-ReportPath`: 103 `conformance` captures, 1209 mutations, 210 of 236 coverage predicates met, and the 26 known gaps; the 4 real reports below validated. The self-test passed.
+- A base binary of `ede704e` and the new binary were run back to back, elevated: `-analyze-rules` and `-analyze-inbound-rules`, each with and without `-verbose`, with `-json`. All 4 console pairs were byte-identical. No lookup failed operationally on this machine, so these runs do not show the fix.
+
+### Review round
+
+Done. One combined review (correctness, contract and security) of `ede704e..11be9db` found no blocking or important issues. It confirmed the classifiers, that neither deletion path can reach an unchecked rule, the writer against D1-D5, the schemas and manifest against the writer, the 14.0 local-profile logic unchanged, and that the tests call production code. Its one Minor finding, that the Q10 decision for an existing folder with a trailing `\` was not tested, is fixed: `TestNormalizedRuleMissingApplicationIsMissing` now checks that folder through the real `FindFirstFileExW`, the classifier and `AnalyzeApplicationRules`.
+
+### Limitations and follow-ups
+
+- Not tested: a real operational `FindFirstFileExW` or `LookupAccountSidW` failure on a live machine, and live `-clean-rules`, which needs a dedicated VM and the user's approval.
+- `clang-format --dry-run` with the Visual Studio 18 LLVM reports existing violations in `tests\FirewallRulePrintTests.cpp` (from line 4145 on, in code from earlier commits, including 14.3's). They are not reformatted here; check whether this clang-format version differs from the one used before.

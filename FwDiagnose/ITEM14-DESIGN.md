@@ -1,4 +1,4 @@
-# Item 14 design proposal: Revision 3 (Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open; 14.0 implemented 2026-12-09, to be committed)
+# Item 14 design proposal: Revision 3 (Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open; 14.0 committed as `ede704e`, 14.3 as `11be9db`)
 
 - **Workflow:** `os:squad:forge`, ID item14-design.
 - **Repository:** `windows-networking-tools`, branch `khorton/FirewallRuleAnalysis`, HEAD `5622288` (code at `9865e15`). Paths are relative to `FwDiagnose\`.
@@ -491,7 +491,7 @@ Following the user's decision, a section whose output contains a failed derivati
 
 ## 8. Separate bug-fix proposal: item C, live user's rules proposed for deletion (14.0)
 
-**Status: implemented and reviewed 2026-12-09, to be committed** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)). As built, beyond the proposal below: a `<SID>.bak` key counts as a profile for `<SID>`, and duplicate keys are one profile (section 7, question 14). The diagnostic message says only that an owner whose name resolved and that matches `localProfileSid` is not reported as missing a local profile; an owner whose own lookup failed is still unresolved (C3). The debug lines are written by the resolver; no command-line switch turns them on.
+**Status: implemented and reviewed 2026-12-09, committed as `ede704e`** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)). As built, beyond the proposal below: a `<SID>.bak` key counts as a profile for `<SID>`, and duplicate keys are one profile (section 7, question 14). The diagnostic message says only that an owner whose name resolved and that matches `localProfileSid` is not reported as missing a local profile; an owner whose own lookup failed is still unresolved (C3). The debug lines are written by the resolver; no command-line switch turns them on.
 
 **Scope:** App-Isolation and Interface-Isolation stores only (`FirewallRules.cpp:344-345`), under `-analyze-rules` (reporting) and `-clean-rules` (deletion).
 
