@@ -11,7 +11,7 @@
     "shields_up_change"
   ],
   "captureFloors": {
-    "conformance": 97,
+    "conformance": 103,
     "helper": 30
   },
   "requiredConformance": [
@@ -1317,6 +1317,43 @@
       ]
     },
     {
+      "id": "analyze-rules:applicationRuleEntry.operation=FindFirstFileExW",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/missingApplicationRules/*/operation",
+      "equals": "FindFirstFileExW"
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.2.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/2/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/missingApplicationRules/*",
+      "present": true,
+      "where": [
+        {
+          "path": "reason",
+          "equals": "file_lookup_failed"
+        },
+        {
+          "path": "reason",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.3.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/3/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/missingApplicationRules/*",
+      "present": true,
+      "where": [
+        {
+          "path": "operation",
+          "present": true
+        }
+      ]
+    },
+    {
       "id": "analyze-rules:applicationAnalysis.then",
       "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/then",
       "command": "analyze_rules",
@@ -1476,6 +1513,66 @@
           "equals": "failed"
         }
       ]
+    },
+    {
+      "id": "analyze-rules:userOwnerAnalysis.allOf.3.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/userOwnerAnalysis/allOf/3/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "uncheckedSidRuleCount",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:userOwnerAnalysis.allOf.3.else",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/userOwnerAnalysis/allOf/3/else",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "uncheckedSidRuleCount",
+          "notEquals": 0
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:userOwnerAnalysis.allOf.4.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/userOwnerAnalysis/allOf/4/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "localProfileCheck",
+          "in": [
+            "completed",
+            "not_applicable"
+          ]
+        },
+        {
+          "path": "uncheckedSidRuleCount",
+          "equals": 0
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:uncheckedSidEntry.operation=ConvertStringSidToSid",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/uncheckedSidEntry/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/uncheckedSidRules/*/operation",
+      "equals": "ConvertStringSidToSid"
+    },
+    {
+      "id": "analyze-rules:uncheckedSidEntry.operation=LookupAccountSidW",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/uncheckedSidEntry/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/uncheckedSidRules/*/operation",
+      "equals": "LookupAccountSidW"
     },
     {
       "id": "analyze-rules:filterRankings.status=completed",

@@ -4879,6 +4879,530 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 }
 
 //
+// SetUncheckedApplication
+//
+// Gives a rule of the store an application after it was normalized, so no file is looked up, and records the
+// FindFirstFileExW error as CheckIfLocalApplicationExists records it.
+//
+static void
+SetApplicationLookupFailure(ProductionOrderStore& store, size_t index, PCWSTR application, HRESULT error)
+{
+	store.fwRules[index].wszLocalApplication = store.Own(application);
+	RecordFileLookupFailure(store.policy.normalizedRules[index], error);
+}
+
+//
+// SetOwnerLookupFailure
+//
+// Gives a rule of the store an owner after it was normalized, so no account is looked up, and records the failed
+// step and error as ProcessLocalUserSid records them.
+//
+static void
+SetOwnerLookupFailure(
+    ProductionOrderStore& store,
+    size_t index,
+    PCWSTR sid,
+    UserOwnerResolveFailure step,
+    HRESULT error)
+{
+	store.fwRules[index].wszLocalUserOwner = store.Own(sid);
+	RecordUserOwnerLookupFailure(store.policy.normalizedRules[index], step, error);
+}
+
+// a rule entry of a findings list: its rule ID, operation (empty when there is none) and error hex (empty when
+// there is none)
+using LookupEntry = std::tuple<std::wstring, std::wstring, std::wstring>;
+
+//
+// GetLookupEntries
+//
+// Returns:
+//   The rule ID, operation and error hex of each entry of the array, in order.
+//
+static std::vector<LookupEntry>
+GetLookupEntries(const winrt::Windows::Data::Json::JsonArray& entries)
+{
+	std::vector<LookupEntry> result;
+	for (const auto& value : entries)
+	{
+		const auto entry = value.GetObject();
+		result.emplace_back(
+		    entry.GetNamedString(L"ruleId"),
+		    entry.HasKey(L"operation") ? std::wstring(entry.GetNamedString(L"operation")) : std::wstring{},
+		    entry.HasKey(L"error") ? std::wstring(entry.GetNamedObject(L"error").GetNamedString(L"hex"))
+		                           : std::wstring{});
+	}
+	return result;
+}
+
+//
+// TestUncheckedLookupJson
+//
+// Item 14.3: a rule whose FindFirstFileExW failed operationally is an uncheckedApplicationRules entry naming
+// FindFirstFileExW, between its reason and error; an expansion failure names no operation. An owner whose
+// ConvertStringSidToSid or LookupAccountSidW failed operationally is an uncheckedSidRules entry with the operation
+// and error and no reason, in summary and verbose, and leaves the section, result and run partial. A SID-owner
+// section with nothing unchecked still has uncheckedSidRuleCount 0 and an empty uncheckedSidRules.
+//
+static void
+TestUncheckedLookupJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	for (const bool verbose : {false, true})
+	{
+		ProductionOrderStore store(FW_STORE_TYPE_LOCAL, "Local");
+		store.Add(L"{u-app-net}", L"Network app rule", FW_RULE_STATUS_OK);
+		store.Add(L"{u-app-absent}", L"Absent app rule", FW_RULE_STATUS_OK, L"C:\\FwDiagnoseTest-missing\\app.exe");
+		store.Add(L"{u-app-expand}", L"Expand app rule", FW_RULE_STATUS_OK, L"C:\\FwDiagnoseTest-unchecked\\app.exe");
+		store.Add(L"{u-own-lookup}", L"Lookup owner rule", FW_RULE_STATUS_OK);
+		store.Add(L"{u-own-convert}", L"Convert owner rule", FW_RULE_STATUS_OK);
+		store.Add(L"{u-own-unmapped}", L"Unmapped owner rule", FW_RULE_STATUS_OK);
+		SetApplicationLookupFailure(
+		    store,
+		    0,
+		    L"\\\\fwdiagnose-test-server\\share\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_BAD_NETPATH));
+		SetApplicationLookupFailure(
+		    store,
+		    1,
+		    L"C:\\FwDiagnoseTest-missing\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		auto& expand = store.policy.normalizedRules[2];
+		expand.local_application_exists.reset();
+		expand.local_application_lookup_error = S_OK;
+		expand.local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+		expand.local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+		SetOwnerLookupFailure(
+		    store,
+		    3,
+		    L"S-1-5-21-1-2-3-3001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+		SetOwnerLookupFailure(store, 4, L"S-1-5-21-1-2-3-3003", UserOwnerResolveFailure::InvalidSidString, E_OUTOFMEMORY);
+		SetOwnerLookupFailure(
+		    store,
+		    5,
+		    L"S-1-5-21-1-2-3-1001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+		auto& rules = store.policy.normalizedRules;
+
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		WriteFirewallRuleStatusJson(store.policy, 0, {}, command, RuleStatusAnalysis::Performed);
+		WriteApplicationAnalysisJson(store.policy, AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed), command);
+		WriteUserOwnerAnalysisJson(store.policy, AnalyzeUserOwnerRules(rules, {}), command);
+		const auto storeJson = FindJsonStoreObject(command, FW_STORE_TYPE_LOCAL);
+		const auto applications = storeJson.GetNamedObject(L"applicationAnalysis");
+		const auto owners = storeJson.GetNamedObject(L"userOwnerAnalysis");
+
+		const auto uncheckedApplications = applications.GetNamedArray(L"uncheckedApplicationRules");
+		Check(
+		    applications.GetNamedString(L"status") == L"partial" &&
+		        applications.GetNamedNumber(L"uncheckedApplicationRuleCount") == 2 &&
+		        applications.GetNamedNumber(L"missingApplicationRuleCount") == 1 &&
+		        GetLookupEntries(uncheckedApplications) ==
+		            std::vector<LookupEntry>{
+		                {L"{u-app-net}", L"FindFirstFileExW", L"0x80070035"},
+		                {L"{u-app-expand}", L"", L"0x80070008"}},
+		    "The unchecked application entries are not the failed lookup, naming FindFirstFileExW, and the expansion "
+		    "failure, naming no operation.");
+		const auto lookupText = PrettifyJson(uncheckedApplications.GetAt(0).GetObject());
+		Check(
+		    uncheckedApplications.GetAt(0).GetObject().GetNamedString(L"reason") == L"file_lookup_failed" &&
+		        lookupText.find(L"\"reason\"") < lookupText.find(L"\"operation\"") &&
+		        lookupText.find(L"\"operation\"") < lookupText.find(L"\"error\""),
+		    "The unchecked file_lookup_failed entry does not have its reason, operation and error in order.");
+		Check(
+		    uncheckedApplications.GetAt(1).GetObject().GetNamedString(L"reason") == L"environment_expansion_failed",
+		    "The expansion failure is not an environment_expansion_failed entry.");
+		Check(
+		    !verbose || GetLookupEntries(applications.GetNamedArray(L"missingApplicationRules")) ==
+		                    std::vector<LookupEntry>{{L"{u-app-absent}", L"FindFirstFileExW", L"0x80070003"}},
+		    "The verbose missing list is not only the absent file, naming FindFirstFileExW.");
+
+		const auto uncheckedOwners = owners.GetNamedArray(L"uncheckedSidRules");
+		Check(
+		    owners.GetNamedString(L"status") == L"partial" &&
+		        owners.GetNamedString(L"localProfileCheck") == L"not_applicable" &&
+		        owners.GetNamedNumber(L"localUserOwnerRuleCount") == 3 &&
+		        owners.GetNamedNumber(L"unresolvedSidRuleCount") == 1 &&
+		        owners.GetNamedNumber(L"uncheckedSidRuleCount") == 2 &&
+		        GetLookupEntries(uncheckedOwners) ==
+		            std::vector<LookupEntry>{
+		                {L"{u-own-lookup}", L"LookupAccountSidW", L"0x800706BA"},
+		                {L"{u-own-convert}", L"ConvertStringSidToSid", L"0x8007000E"}},
+		    "The SID-owner section is not partial with the two unchecked owners, each naming the failed API.");
+		for (const auto& value : uncheckedOwners)
+		{
+			const auto entry = value.GetObject();
+			Check(
+			    !entry.HasKey(L"reason") &&
+			        std::wstring_view(entry.GetNamedString(L"localUserOwnerSid")).starts_with(L"S-1-5-21-1-2-3-300"),
+			    "An unchecked owner entry has a reason, or not its owner SID.");
+		}
+		Check(
+		    !verbose || GetLookupEntries(owners.GetNamedArray(L"unresolvedSidRules")).size() == 1,
+		    "The verbose unresolved list is not only the owner with no account.");
+
+		// a store with nothing unchecked still writes the count and the empty list
+		ProductionOrderStore empty(FW_STORE_TYPE_GPO, "Group Policy");
+		WriteFirewallRuleStatusJson(empty.policy, 0, {}, command, RuleStatusAnalysis::Performed);
+		WriteUserOwnerAnalysisJson(empty.policy, AnalyzeUserOwnerRules(empty.policy.normalizedRules, {}), command);
+		const auto emptyOwners = FindJsonStoreObject(command, FW_STORE_TYPE_GPO).GetNamedObject(L"userOwnerAnalysis");
+		Check(
+		    emptyOwners.GetNamedString(L"status") == L"completed" &&
+		        emptyOwners.GetNamedNumber(L"uncheckedSidRuleCount") == 0 &&
+		        emptyOwners.GetNamedArray(L"uncheckedSidRules").Size() == 0,
+		    "A SID-owner section with nothing unchecked does not have uncheckedSidRuleCount 0 and an empty list.");
+
+		// helper: writes only the rule-status, application and SID-owner sections of two stores, with no profiles
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"unchecked-lookups-verbose" : L"unchecked-lookups-summary",
+		    CaptureClass::Helper);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto record = result.GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        result.GetNamedString(L"status") == L"partial" && record.GetNamedString(L"status") == L"completed",
+		    "Rules that could not be checked do not leave the result and run partial, with the store completed.");
+	}
+}
+
+//
+// TestUncheckedLookupsProductionOrderJson
+//
+// Item 14.3: -analyze-rules reports of all ten stores, written as ProcessFirewallRules writes them
+// (FirewallRules.cpp:1140-1365) with the analysis modules production calls. The RSOP store is not present. The
+// lookups are recorded by RecordFileLookupFailure and RecordUserOwnerLookupFailure, as the normalized rule records
+// them, after the rules are normalized so no file or account is looked up:
+//   (a) analyze-rules-unchecked-lookups, summary and verbose: Local has a FindFirstFileExW that failed with
+//       ERROR_BAD_NETPATH, an absent file, and a ConvertStringSidToSid that failed with ERROR_NOT_ENOUGH_MEMORY (the
+//       owner check is not_applicable there); Application-Isolation has a LookupAccountSidW that failed with
+//       RPC_S_SERVER_UNAVAILABLE (the owner check completed).
+//   (b) analyze-rules-unchecked-owner-profiles-failed, summary: the Application-Isolation owner of (a), and the
+//       ProfileList could not be read (E_ACCESSDENIED), which CheckUnresolvedUserAccountRules records as an
+//       operation failure.
+//   (c) analyze-rules-unchecked-owner-profiles-not-applicable, verbose: only Local has rules, an owner of each
+//       failed step.
+//
+static void
+TestUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_rules";
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	enum class Scenario : uint8_t
+	{
+		Lookups,
+		ProfilesFailed,
+		NotApplicable
+	};
+	const std::tuple<Scenario, bool, PCWSTR> scenarios[]{
+	    {Scenario::Lookups, false, L"analyze-rules-unchecked-lookups-summary"},
+	    {Scenario::Lookups, true, L"analyze-rules-unchecked-lookups-verbose"},
+	    {Scenario::ProfilesFailed, false, L"analyze-rules-unchecked-owner-profiles-failed"},
+	    {Scenario::NotApplicable, true, L"analyze-rules-unchecked-owner-profiles-not-applicable"}};
+	const LocalProfiles profilesNotRead{.check = LocalProfileCheck::Failed, .readResult = E_ACCESSDENIED};
+	for (const auto& [scenario, verbose, scenarioId] : scenarios)
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& local = stores[LocalStoreIndex];
+		auto& appIso = stores[AppIsoStoreIndex];
+		if (scenario == Scenario::Lookups)
+		{
+			local.Add(L"{l-app-net}", L"Network app rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+			local.Add(
+			    L"{l-app-absent}",
+			    L"Absent app rule",
+			    FW_RULE_STATUS_OK,
+			    L"C:\\FwDiagnoseTest-missing\\app.exe",
+			    WithProtocol(3));
+			local.Add(L"{l-own-convert}", L"Convert owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(4));
+			SetApplicationLookupFailure(
+			    local,
+			    0,
+			    L"\\\\fwdiagnose-test-server\\share\\app.exe",
+			    HRESULT_FROM_WIN32(ERROR_BAD_NETPATH));
+			SetApplicationLookupFailure(
+			    local,
+			    1,
+			    L"C:\\FwDiagnoseTest-missing\\app.exe",
+			    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+			SetOwnerLookupFailure(
+			    local,
+			    2,
+			    L"S-1-5-21-1-2-3-3003",
+			    UserOwnerResolveFailure::InvalidSidString,
+			    HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+		}
+		else if (scenario == Scenario::NotApplicable)
+		{
+			local.Add(L"{l-own-lookup}", L"Lookup owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+			local.Add(L"{l-own-convert}", L"Convert owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(4));
+			SetOwnerLookupFailure(
+			    local,
+			    0,
+			    L"S-1-5-21-1-2-3-3001",
+			    UserOwnerResolveFailure::AccountLookupFailed,
+			    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+			SetOwnerLookupFailure(
+			    local,
+			    1,
+			    L"S-1-5-21-1-2-3-3003",
+			    UserOwnerResolveFailure::InvalidSidString,
+			    HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+		}
+		if (scenario != Scenario::NotApplicable)
+		{
+			appIso.Add(L"{i-own-lookup}", L"Isolation owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+			SetOwnerLookupFailure(
+			    appIso,
+			    0,
+			    L"S-1-5-21-1-2-3-3001",
+			    UserOwnerResolveFailure::AccountLookupFailed,
+			    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+		}
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			const bool profilesFail = scenario == Scenario::ProfilesFailed && &store == &appIso;
+			if (profilesFail)
+			{
+				// CheckUnresolvedUserAccountRules records the failed ProfileList read (FirewallRules.cpp)
+				RecordOperationFailure(E_ACCESSDENIED);
+			}
+			WriteProductionOrderStoreJson(
+			    store,
+			    verbose,
+			    ApplicationFileCheck::Completed,
+			    noFilters,
+			    nullptr,
+			    {},
+			    profilesFail ? &profilesNotRead : nullptr);
+		}
+		Check(
+		    g_firstOperationFailure == (scenario == Scenario::ProfilesFailed ? E_ACCESSDENIED : S_OK),
+		    "Rules that could not be checked recorded an operation failure.");
+		FinishTestReport(g_firstOperationFailure, ReportRunOutcome::RanToEnd, scenarioId, CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A report of all stores does not have the ten stores in production order.");
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+		    "Rules that could not be checked do not leave the result and run partial.");
+
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		if (scenario == Scenario::Lookups)
+		{
+			const auto applications = localJson.GetNamedObject(L"applicationAnalysis");
+			Check(
+			    applications.GetNamedString(L"status") == L"partial" &&
+			        applications.GetNamedNumber(L"missingApplicationRuleCount") == 1 &&
+			        GetLookupEntries(applications.GetNamedArray(L"uncheckedApplicationRules")) ==
+			            std::vector<LookupEntry>{{L"{l-app-net}", L"FindFirstFileExW", L"0x80070035"}},
+			    "The Local unchecked application is not the failed lookup, naming FindFirstFileExW.");
+			Check(
+			    !verbose || GetLookupEntries(applications.GetNamedArray(L"missingApplicationRules")) ==
+			                    std::vector<LookupEntry>{{L"{l-app-absent}", L"FindFirstFileExW", L"0x80070003"}},
+			    "The verbose Local missing list is not the absent file, naming FindFirstFileExW.");
+		}
+		// Local has no rules, so no SID-owner section, when only Application-Isolation has an owner
+		const std::vector<LookupEntry> expectedLocalOwners =
+		    scenario == Scenario::Lookups
+		        ? std::vector<LookupEntry>{{L"{l-own-convert}", L"ConvertStringSidToSid", L"0x80070008"}}
+		    : scenario == Scenario::NotApplicable
+		        ? std::vector<LookupEntry>{
+		              {L"{l-own-convert}", L"ConvertStringSidToSid", L"0x80070008"},
+		              {L"{l-own-lookup}", L"LookupAccountSidW", L"0x800706BA"}}
+		        : std::vector<LookupEntry>{};
+		if (!expectedLocalOwners.empty())
+		{
+			const auto localOwners = localJson.GetNamedObject(L"userOwnerAnalysis");
+			Check(
+			    localOwners.GetNamedString(L"status") == L"partial" &&
+			        localOwners.GetNamedString(L"localProfileCheck") == L"not_applicable" &&
+			        localOwners.GetNamedNumber(L"unresolvedSidRuleCount") == 0 &&
+			        localOwners.GetNamedNumber(L"uncheckedSidRuleCount") == static_cast<double>(expectedLocalOwners.size()) &&
+			        GetLookupEntries(localOwners.GetNamedArray(L"uncheckedSidRules")) == expectedLocalOwners,
+			    "The Local SID-owner section is not partial with its unchecked owners, sorted by name.");
+		}
+		if (scenario != Scenario::NotApplicable)
+		{
+			const auto isolationOwners = appIsoJson.GetNamedObject(L"userOwnerAnalysis");
+			Check(
+			    isolationOwners.GetNamedString(L"status") == L"partial" &&
+			        isolationOwners.GetNamedString(L"localProfileCheck") ==
+			            (scenario == Scenario::ProfilesFailed ? L"failed" : L"completed") &&
+			        isolationOwners.GetNamedNumber(L"unresolvedSidRuleCount") == 0 &&
+			        GetLookupEntries(isolationOwners.GetNamedArray(L"uncheckedSidRules")) ==
+			            std::vector<LookupEntry>{{L"{i-own-lookup}", L"LookupAccountSidW", L"0x800706BA"}},
+			    "The Application-Isolation SID-owner section is not partial with the unchecked owner.");
+			Check(
+			    scenario != Scenario::ProfilesFailed ||
+			        GetDiagnosticCodes(isolationOwners) == std::vector<std::wstring>{L"local_profiles_not_read"},
+			    "The Application-Isolation SID-owner section does not have the local_profiles_not_read diagnostic.");
+		}
+	}
+}
+
+//
+// TestCleanRulesUncheckedLookupsProductionOrderJson
+//
+// Item 14.3: a -clean-rules report of all ten stores, in summary and verbose, written as ProcessFirewallRules
+// writes it (FirewallRules.cpp:1140-1365), answering 'a' to every prompt. Local has a FindFirstFileExW that failed
+// with ERROR_BAD_NETPATH, an absent file, a ConvertStringSidToSid that failed with ERROR_NOT_ENOUGH_MEMORY and an
+// owner with no account (ERROR_NONE_MAPPED); Application-Isolation has a LookupAccountSidW that failed with
+// RPC_S_SERVER_UNAVAILABLE. Only the absent file and the owner with no account are deleted; no cleanup action
+// names a rule that could not be checked, and those rules are still reported as unchecked.
+//
+static void
+TestCleanRulesUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"clean_rules";
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& local = stores[LocalStoreIndex];
+		local.Add(L"{k-app-net}", L"Network app rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		local.Add(
+		    L"{k-app-absent}",
+		    L"Absent app rule",
+		    FW_RULE_STATUS_OK,
+		    L"C:\\FwDiagnoseTest-missing\\app.exe",
+		    WithProtocol(3));
+		local.Add(L"{k-own-convert}", L"Convert owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(4));
+		local.Add(L"{k-own-unmapped}", L"Unmapped owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(5));
+		SetApplicationLookupFailure(
+		    local,
+		    0,
+		    L"\\\\fwdiagnose-test-server\\share\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_BAD_NETPATH));
+		SetApplicationLookupFailure(
+		    local,
+		    1,
+		    L"C:\\FwDiagnoseTest-missing\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		SetOwnerLookupFailure(
+		    local,
+		    2,
+		    L"S-1-5-21-1-2-3-3003",
+		    UserOwnerResolveFailure::InvalidSidString,
+		    HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY));
+		SetOwnerLookupFailure(
+		    local,
+		    3,
+		    L"S-1-5-21-1-2-3-1001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{k-iso-own-lookup}", L"Isolation owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		SetOwnerLookupFailure(
+		    appIso,
+		    0,
+		    L"S-1-5-21-1-2-3-3001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+
+		// Local: 'a' for the missing applications, 'a' for the unresolved owners; Application-Isolation asks nothing
+		std::wistringstream input(L"a\na\n");
+		std::vector<std::wstring> deleted;
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [&deleted](PCWSTR ruleId) -> DWORD
+		    {
+			    deleted.emplace_back(ruleId);
+			    return ERROR_SUCCESS;
+		    }};
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+		}
+		Check(
+		    deleted == std::vector<std::wstring>{L"{k-app-absent}", L"{k-own-unmapped}"},
+		    "The cleanup did not delete only the absent file and the owner with no account.");
+		Check(SUCCEEDED(g_firstOperationFailure), "A cleanup of unchecked rules recorded an operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-unchecked-lookups-verbose" : L"clean-rules-unchecked-lookups-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		Check(
+		    GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "A -clean-rules report of all stores does not have the ten stores in production order.");
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
+		    "Rules that could not be checked do not leave the -clean-rules result and run partial.");
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		const auto localCleanup = localJson.GetNamedObject(L"cleanup");
+		const auto cleanupText = std::wstring(localCleanup.Stringify()) +
+		                         std::wstring(appIsoJson.GetNamedObject(L"cleanup").Stringify());
+		Check(
+		    localCleanup.GetNamedArray(L"actions").Size() == 2 &&
+		        appIsoJson.GetNamedObject(L"cleanup").GetNamedArray(L"actions").Size() == 0,
+		    "The cleanup actions are not the absent file and the owner with no account.");
+		for (const auto* ruleId : {L"{k-app-net}", L"{k-own-convert}", L"{k-iso-own-lookup}"})
+		{
+			Check(
+			    cleanupText.find(ruleId) == std::wstring::npos,
+			    "A cleanup action names a rule that could not be checked.");
+		}
+		Check(
+		    GetLookupEntries(localJson.GetNamedObject(L"applicationAnalysis").GetNamedArray(L"uncheckedApplicationRules")) ==
+		            std::vector<LookupEntry>{{L"{k-app-net}", L"FindFirstFileExW", L"0x80070035"}} &&
+		        GetLookupEntries(localJson.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"uncheckedSidRules")) ==
+		            std::vector<LookupEntry>{{L"{k-own-convert}", L"ConvertStringSidToSid", L"0x80070008"}} &&
+		        GetLookupEntries(appIsoJson.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"uncheckedSidRules")) ==
+		            std::vector<LookupEntry>{{L"{k-iso-own-lookup}", L"LookupAccountSidW", L"0x800706BA"}},
+		    "The rules that could not be checked are not reported as unchecked in the -clean-rules report.");
+	}
+}
+
+//
 // TestCaptureHook
 //
 // Behavior 21: FinishTestReport through an isolated sink over its own temp folder, never the collection sink.
@@ -5367,6 +5891,8 @@ try
 		Check(
 		    serviceRule.GetNamedString(L"application") == L"%APPDATA%\\app.exe" && !serviceRule.HasKey(L"reason"),
 		    "Service-profile rule entry incorrect.");
+		// item 14.3: only a file lookup names the API that failed
+		Check(!serviceRule.HasKey(L"operation"), "A service-profile rule entry names an operation.");
 		Check(section.HasKey(L"missingApplicationRules") == verbose, "Missing rules not limited to verbose output.");
 
 		size_t nextStoreKey = 0;
@@ -5408,6 +5934,7 @@ try
 			Check(
 			    perUser.GetNamedString(L"reason") == L"per_user_environment_variable" && !perUser.HasKey(L"error"),
 			    "Per-user missing rule entry incorrect.");
+			Check(!perUser.HasKey(L"operation"), "A per-user missing rule entry names an operation.");
 			const auto lookup = missing.GetAt(1).GetObject();
 			Check(lookup.GetNamedValue(L"name").ValueType() == JsonValueType::Null, "Absent rule name not null.");
 			Check(lookup.GetNamedString(L"reason") == L"file_lookup_failed", "Lookup failure reason incorrect.");
@@ -5421,6 +5948,12 @@ try
 			        lookupText.find(L"\"application\"") < lookupText.find(L"\"reason\"") &&
 			        lookupText.find(L"\"reason\"") < lookupText.find(L"\"error\""),
 			    "Application rule entry fields are not in the required order.");
+			// item 14.3: a missing file_lookup_failed entry names the API, between the reason and the error
+			Check(
+			    lookup.HasKey(L"operation") && lookup.GetNamedString(L"operation") == L"FindFirstFileExW" &&
+			        lookupText.find(L"\"reason\"") < lookupText.find(L"\"operation\"") &&
+			        lookupText.find(L"\"operation\"") < lookupText.find(L"\"error\""),
+			    "A missing file_lookup_failed entry does not name FindFirstFileExW between the reason and the error.");
 			Check(
 			    lookupText.find(L"\"domain\"") < lookupText.find(L"\"code\"") &&
 			        lookupText.find(L"\"code\"") < lookupText.find(L"\"hex\""),
@@ -7188,6 +7721,9 @@ try
 	TestLocalProfileNameFailureProductionOrderJson(outputPath);
 	TestLocalProfileBakKeyProductionOrderJson(outputPath);
 	TestCleanRulesPromptsProductionOrderJson(outputPath);
+	TestUncheckedLookupJson(outputPath);
+	TestUncheckedLookupsProductionOrderJson(outputPath);
+	TestCleanRulesUncheckedLookupsProductionOrderJson(outputPath);
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set
 	if (g_captureSink.folder.empty())

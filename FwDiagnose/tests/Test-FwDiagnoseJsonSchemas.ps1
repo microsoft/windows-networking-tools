@@ -1554,6 +1554,53 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
     }
     elseif ($nameFailureSample) { Write-Note 'no conformance capture has a failed local profile check; its local_profile_name_not_resolved mutation did not run' }
 
+    # item 14.3: owner lookups that failed operationally (uncheckedSidRules) and the FindFirstFileExW operation on application entries
+    $checkedOwner = $ownerSections | Where-Object { (Get-NodeScalar $_.Found.Node['uncheckedSidRuleCount']) -eq 0 -and (Get-NodeScalar $_.Found.Node['localProfileCheck']) -cin 'completed', 'not_applicable' } | Select-Object -First 1
+    if ($checkedOwner)
+    {
+        $segs = $checkedOwner.Found.Segs
+        Test-Mutation $checkedOwner.Capture 'userOwnerAnalysis status completed with uncheckedSidRuleCount 1' @(, @('set', [string[]]($segs + 'uncheckedSidRuleCount'), '1'))
+        Test-Mutation $checkedOwner.Capture 'userOwnerAnalysis status partial with uncheckedSidRuleCount 0 and a completed check' @(, @('set', [string[]]($segs + 'status'), '"partial"'))
+        Test-Mutation $checkedOwner.Capture 'userOwnerAnalysis without uncheckedSidRules' @(, @('remove', [string[]]($segs + 'uncheckedSidRules'), $null))
+        $uncheckedSample = '{"ruleId":"{mutation}","name":null,"localUserOwnerSid":"S-1-5-21-1-2-3-1001","operation":"LookupAccountSidW","error":{"domain":"hresult","code":2147944122,"hex":"0x800706BA"}}'
+        Test-Mutation $checkedOwner.Capture 'uncheckedSidRuleCount 0 with a non-empty uncheckedSidRules' @(, @('append', [string[]]($segs + 'uncheckedSidRules'), $uncheckedSample))
+    }
+    else { Write-Note 'no conformance capture has a SID-owner section with uncheckedSidRuleCount 0 and a completed or not_applicable check; its unchecked-count mutations did not run' }
+    $uncheckedOwner = @(foreach ($section in $ownerSections) { foreach ($found in (Find-JsonNodes $section.Capture.Doc ([string[]]($section.Found.Segs + 'uncheckedSidRules', '*')))) { @{ Capture = $section.Capture; Found = $found } } }) | Select-Object -First 1
+    if ($uncheckedOwner)
+    {
+        $segs = $uncheckedOwner.Found.Segs
+        Test-Mutation $uncheckedOwner.Capture 'uncheckedSidEntry without error' @(, @('remove', [string[]]($segs + 'error'), $null))
+        Test-Mutation $uncheckedOwner.Capture 'uncheckedSidEntry without operation' @(, @('remove', [string[]]($segs + 'operation'), $null))
+        Test-Mutation $uncheckedOwner.Capture 'uncheckedSidEntry operation FindFirstFileExW' @(, @('set', [string[]]($segs + 'operation'), '"FindFirstFileExW"'))
+        Test-Mutation $uncheckedOwner.Capture 'uncheckedSidEntry with a reason' @(, @('set', [string[]]($segs + 'reason'), '"account_lookup_failed"'))
+    }
+    else { Write-Note 'no conformance capture has an uncheckedSidRules entry; its entry mutations did not run' }
+
+    $applicationEntries = @(foreach ($capture in $conformance) { foreach ($list in 'missingApplicationRules', 'uncheckedApplicationRules') { foreach ($found in (Find-JsonNodes $capture.Doc @('results', '*', 'data', 'stores', '*', 'applicationAnalysis', $list, '*'))) { @{ Capture = $capture; Found = $found; List = $list; Reason = (Get-NodeScalar $found.Node['reason']) } } } })
+    foreach ($list in 'missingApplicationRules', 'uncheckedApplicationRules')
+    {
+        $lookupEntry = $applicationEntries | Where-Object { $_.List -ceq $list -and $_.Reason -ceq 'file_lookup_failed' } | Select-Object -First 1
+        if ($lookupEntry)
+        {
+            Test-Mutation $lookupEntry.Capture "$list file_lookup_failed entry without operation" @(, @('remove', [string[]]($lookupEntry.Found.Segs + 'operation'), $null))
+            Test-Mutation $lookupEntry.Capture "$list file_lookup_failed entry with operation ConvertStringSidToSid" @(, @('set', [string[]]($lookupEntry.Found.Segs + 'operation'), '"ConvertStringSidToSid"'))
+            Test-Mutation $lookupEntry.Capture "$list entry with operation and no reason or error" @(
+                @('remove', [string[]]($lookupEntry.Found.Segs + 'reason'), $null),
+                @('remove', [string[]]($lookupEntry.Found.Segs + 'error'), $null))
+        }
+        else { Write-Note "no conformance capture has a $list entry with reason file_lookup_failed; its operation mutations did not run" }
+    }
+    foreach ($reason in 'per_user_environment_variable', 'environment_expansion_failed')
+    {
+        $otherEntry = $applicationEntries | Where-Object { $_.Reason -ceq $reason } | Select-Object -First 1
+        if ($otherEntry)
+        {
+            Test-Mutation $otherEntry.Capture "$reason entry with operation FindFirstFileExW" @(, @('set', [string[]]($otherEntry.Found.Segs + 'operation'), '"FindFirstFileExW"'))
+        }
+        else { Write-Note "no conformance capture has a $reason application entry; its operation mutation did not run" }
+    }
+
     # structural mutations, per fully validated command: each object, status, count and typed field at its first occurrence
     foreach ($command in @($Manifest['fullyValidated']))
     {

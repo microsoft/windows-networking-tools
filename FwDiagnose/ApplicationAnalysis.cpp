@@ -59,6 +59,11 @@ AnalyzeApplicationRules(const std::vector<NormalizedFirewallRule>& rules, Applic
 			    MakeFinding(rule, ApplicationFindingReason::EnvironmentExpansionFailed));
 		}
 
+		if (!rule.local_application_exists.has_value() && FAILED(rule.local_application_lookup_error))
+		{
+			analysis.uncheckedApplicationRules.push_back(MakeFinding(rule, ApplicationFindingReason::FileLookupFailed));
+		}
+
 		if (rule.local_application_exists.has_value() && !rule.local_application_exists.value())
 		{
 			if (rule.local_application_uses_per_user_variable)

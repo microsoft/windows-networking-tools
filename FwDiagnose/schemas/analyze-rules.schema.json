@@ -337,6 +337,11 @@
         },
         "error": {
           "$ref": "common.schema.json#/$defs/error"
+        },
+        "operation": {
+          "enum": [
+            "FindFirstFileExW"
+          ]
         }
       },
       "required": [
@@ -385,6 +390,40 @@
                 "error"
               ]
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "file_lookup_failed"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "operation"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": "file_lookup_failed"
+              }
+            },
+            "required": [
+              "reason"
+            ]
           }
         }
       ],
@@ -511,6 +550,9 @@
         "unresolvedSidRuleCount": {
           "$ref": "common.schema.json#/$defs/count"
         },
+        "uncheckedSidRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
         "localProfileCheck": {
           "enum": [
             "not_applicable",
@@ -530,6 +572,12 @@
             "$ref": "common.schema.json#/$defs/diagnostic"
           }
         },
+        "uncheckedSidRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uncheckedSidEntry"
+          }
+        },
         "unresolvedSidRules": {
           "type": "array",
           "items": {
@@ -547,8 +595,10 @@
         "status",
         "localUserOwnerRuleCount",
         "unresolvedSidRuleCount",
+        "uncheckedSidRuleCount",
         "localProfileCheck",
-        "missingLocalProfileRulesRecreated"
+        "missingLocalProfileRulesRecreated",
+        "uncheckedSidRules"
       ],
       "additionalProperties": false,
       "allOf": [
@@ -562,9 +612,6 @@
           },
           "then": {
             "properties": {
-              "status": {
-                "const": "completed"
-              },
               "missingLocalProfileRulesRecreated": {
                 "const": false
               }
@@ -595,9 +642,6 @@
           },
           "then": {
             "properties": {
-              "status": {
-                "const": "completed"
-              },
               "missingLocalProfileRulesRecreated": {
                 "const": true
               },
@@ -653,8 +697,79 @@
               ]
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "uncheckedSidRuleCount": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uncheckedSidRules": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              },
+              "uncheckedSidRules": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "localProfileCheck": {
+                "enum": [
+                  "completed",
+                  "not_applicable"
+                ]
+              },
+              "uncheckedSidRuleCount": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          }
         }
       ]
+    },
+    "uncheckedSidEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "localUserOwnerSid": {
+          "$ref": "common.schema.json#/$defs/ownerSidText"
+        },
+        "operation": {
+          "enum": [
+            "ConvertStringSidToSid",
+            "LookupAccountSidW"
+          ]
+        },
+        "error": {
+          "$ref": "common.schema.json#/$defs/error"
+        }
+      },
+      "required": [
+        "localUserOwnerSid",
+        "operation",
+        "error"
+      ],
+      "unevaluatedProperties": false
     },
     "unresolvedSidEntry": {
       "$ref": "common.schema.json#/$defs/ruleReferenceBase",

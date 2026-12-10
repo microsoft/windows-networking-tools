@@ -3751,6 +3751,418 @@ TestApplicationAnalysisWithUncheckedApplication()
 	    "verbose output prints the unchecked rules");
 }
 
+//
+// TestFileLookupFailureKind
+//
+// Item 14.3: only the errors that say the file or its path is not there are an expected absence; every other
+// FindFirstFileExW error, including an unreachable network path, means the file was not checked.
+//
+void
+TestFileLookupFailureKind()
+{
+	for (const DWORD absent : {ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_DRIVE, ERROR_INVALID_NAME})
+	{
+		Check(
+		    GetFileLookupFailureKind(HRESULT_FROM_WIN32(absent)) == LookupFailureKind::ExpectedAbsence,
+		    std::format("Win32 error {} from FindFirstFileExW is an expected absence", absent).c_str());
+	}
+	for (const HRESULT operational :
+	     {HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+	      HRESULT_FROM_WIN32(ERROR_BAD_NETPATH),
+	      HRESULT_FROM_WIN32(ERROR_NETNAME_DELETED),
+	      HRESULT_FROM_WIN32(ERROR_BAD_NET_NAME),
+	      HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION),
+	      E_OUTOFMEMORY,
+	      S_OK})
+	{
+		Check(
+		    GetFileLookupFailureKind(operational) == LookupFailureKind::OperationalError,
+		    std::format("0x{:08X} from FindFirstFileExW is an operational error", static_cast<uint32_t>(operational))
+		        .c_str());
+	}
+}
+
+//
+// TestUserOwnerLookupFailureKind
+//
+// Item 14.3: an owner is unresolved only when ConvertStringSidToSid rejects the string (ERROR_INVALID_SID or
+// ERROR_INVALID_PARAMETER) or LookupAccountSidW finds no account (ERROR_NONE_MAPPED); any other error, or an
+// expected error from the other step, means the owner was not checked.
+//
+void
+TestUserOwnerLookupFailureKind()
+{
+	using enum UserOwnerResolveFailure;
+	const std::tuple<UserOwnerResolveFailure, DWORD, LookupFailureKind> cases[]{
+	    {InvalidSidString, ERROR_INVALID_SID, LookupFailureKind::ExpectedAbsence},
+	    {InvalidSidString, ERROR_INVALID_PARAMETER, LookupFailureKind::ExpectedAbsence},
+	    {InvalidSidString, RPC_S_CALL_FAILED, LookupFailureKind::OperationalError},
+	    {AccountLookupFailed, ERROR_NONE_MAPPED, LookupFailureKind::ExpectedAbsence},
+	    {AccountLookupFailed, ERROR_INVALID_PARAMETER, LookupFailureKind::OperationalError},
+	    {AccountLookupFailed, RPC_S_SERVER_UNAVAILABLE, LookupFailureKind::OperationalError},
+	    {AccountLookupFailed, RPC_S_CALL_FAILED, LookupFailureKind::OperationalError},
+	    {AccountLookupFailed, ERROR_NOT_ENOUGH_MEMORY, LookupFailureKind::OperationalError},
+	    {None, ERROR_NONE_MAPPED, LookupFailureKind::OperationalError}};
+	for (const auto& [step, error, expected] : cases)
+	{
+		Check(
+		    GetUserOwnerLookupFailureKind(step, HRESULT_FROM_WIN32(error)) == expected,
+		    std::format(
+		        "step {} with Win32 error {} is {}",
+		        static_cast<int>(step),
+		        error,
+		        expected == LookupFailureKind::ExpectedAbsence ? "an expected absence" : "an operational error")
+		        .c_str());
+	}
+	Check(
+	    GetUserOwnerLookupFailureKind(InvalidSidString, E_OUTOFMEMORY) == LookupFailureKind::OperationalError,
+	    "E_OUTOFMEMORY from ConvertStringSidToSid is an operational error");
+}
+
+wchar_t g_operational_app_rule_id[] = L"{APP-OPERATIONAL}";
+wchar_t g_absent_app_rule_id[] = L"{APP-ABSENT}";
+wchar_t g_expand_app_rule_id[] = L"{APP-EXPAND}";
+wchar_t g_unc_application[] = L"\\\\fwdiagnose-test-server\\share\\app.exe";
+wchar_t g_operational_app_rule_name[] = L"Unchecked app rule";
+
+//
+// TestApplicationAnalysisOperationalLookupError
+//
+// Item 14.3: a rule whose FindFirstFileExW failed with an operational error is unchecked (FileLookupFailed, with
+// that error), not missing; a rule whose file is absent stays missing; and a rule whose path could not be expanded
+// stays unchecked with the expansion error. The summary prints the unchecked rules with the failed API.
+//
+void
+TestApplicationAnalysisOperationalLookupError()
+{
+	std::vector<FW_RULE> fw_rules(3, MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP));
+	fw_rules[0].wszRuleId = g_operational_app_rule_id;
+	fw_rules[0].wszName = g_operational_app_rule_name;
+	fw_rules[1].wszRuleId = g_absent_app_rule_id;
+	fw_rules[1].wszLocalApplication = g_missing_application;
+	fw_rules[2].wszRuleId = g_expand_app_rule_id;
+	fw_rules[2].wszLocalApplication = g_unchecked_application;
+	auto rules = NormalizeRules(fw_rules);
+	// the UNC path is set after normalization, so the test does not reach for a network share
+	fw_rules[0].wszLocalApplication = g_unc_application;
+	RecordFileLookupFailure(rules[0], HRESULT_FROM_WIN32(ERROR_BAD_NETPATH));
+	RecordFileLookupFailure(rules[1], HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	rules[2].local_application_exists.reset();
+	rules[2].local_application_lookup_error = S_OK;
+	rules[2].local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+	rules[2].local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+
+	Check(
+	    !rules[0].local_application_exists.has_value() &&
+	        rules[0].local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_BAD_NETPATH) &&
+	        rules[0].local_application_failure_string == "FindFirstFileExW failed (0x80070035)",
+	    "an operational lookup error leaves the file unchecked, with the error and the failed API");
+	Check(
+	    rules[1].local_application_exists == false &&
+	        rules[1].local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+	        rules[1].local_application_failure_string == "Failed to find the file (0x80070002)",
+	    "an absent file is recorded as missing, with the error");
+
+	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	Check(analysis.applicationRuleCount == 3, "every rule with an application is counted");
+	const bool unchecked_match =
+	    analysis.uncheckedApplicationRules.size() == 2 &&
+	    std::wstring_view{analysis.uncheckedApplicationRules[0].ruleId} == g_operational_app_rule_id &&
+	    analysis.uncheckedApplicationRules[0].reason == ApplicationFindingReason::FileLookupFailed &&
+	    analysis.uncheckedApplicationRules[0].error == HRESULT_FROM_WIN32(ERROR_BAD_NETPATH) &&
+	    std::wstring_view{analysis.uncheckedApplicationRules[1].ruleId} == g_expand_app_rule_id &&
+	    analysis.uncheckedApplicationRules[1].reason == ApplicationFindingReason::EnvironmentExpansionFailed &&
+	    analysis.uncheckedApplicationRules[1].error == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+	Check(unchecked_match, "the operational lookup and the expansion failure are the unchecked rules, in order");
+	Check(
+	    analysis.missingApplicationRules.size() == 1 &&
+	        std::wstring_view{analysis.missingApplicationRules[0].ruleId} == g_absent_app_rule_id &&
+	        analysis.missingApplicationRules[0].reason == ApplicationFindingReason::FileLookupFailed &&
+	        analysis.missingApplicationRules[0].error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+	    "only the absent file is missing");
+
+	const std::wstring counts = std::wstring{ApplicationSummaryHeader} +
+	                            L"   - count of rules with an application exe: 3\n" +
+	                            L"   - count of rules with an application exe referencing non-existing file: 1\n";
+	const std::wstring unchecked =
+	    L"   - count of rules with an application exe that could not be checked: 2\n"
+	    L"     Application-exe:  '\\\\fwdiagnose-test-server\\share\\app.exe'  (FindFirstFileExW failed "
+	    L"(0x80070035)) [Rule Name:  unchecked app rule]\n"
+	    L"     Application-exe:  'C:\\FwDiagnoseTest-unchecked\\app.exe'  (Failed to expand environment variables "
+	    L"(0x80070008)) [(no Rule Name) RuleId:  {APP-EXPAND}]\n";
+	const std::wstring missing =
+	    L"   - rules with an application exe referencing non-existing file:\n"
+	    L"     Application-exe:  'C:\\FwDiagnoseTest-missing\\app.exe'  (Failed to find the file (0x80070002)) "
+	    L"[(no Rule Name) RuleId:  {APP-ABSENT}]\n";
+	Check(
+	    PrintApplicationAnalysis(analysis, AnalysisOutput::Summary) == counts + unchecked,
+	    "the summary prints the unchecked rules with the failed API, and does not list the missing rule");
+	Check(
+	    PrintApplicationAnalysis(analysis, AnalysisOutput::Verbose) ==
+	        counts + PerUserCountLine + L"0\n" + unchecked + missing,
+	    "verbose output prints the unchecked rules, then the missing rule");
+}
+
+//
+// TestNormalizedRuleMissingApplicationIsMissing
+//
+// Item 14.3: through the public constructor and the real FindFirstFileExW, a file that is not in an existing
+// folder, and a path whose folder does not exist, are still missing (an expected absence), not unchecked.
+//
+void
+TestNormalizedRuleMissingApplicationIsMissing()
+{
+	if (RunningUnderWow64())
+	{
+		// the constructor does not look up files under WOW64 (NormalizedFirewallRule.cpp CheckIfLocalApplicationExists)
+		return;
+	}
+	wchar_t system_directory[MAX_PATH + 1]{};
+	const auto length = GetSystemDirectoryW(system_directory, ARRAYSIZE(system_directory));
+	Check(length != 0 && length < ARRAYSIZE(system_directory), "the system directory is found");
+	const std::wstring directory{system_directory};
+	std::wstring missing_file = directory + L"\\fwdiagnose-does-not-exist-6b1f0a3e.exe";
+	std::wstring missing_folder = directory + L"\\fwdiagnose-no-such-dir-6b1f0a3e\\";
+
+	auto fw_rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	fw_rule.wszLocalApplication = missing_file.data();
+	const NormalizedFirewallRule file_rule{&fw_rule, FW_BINARY_VERSION_33};
+	Check(
+	    file_rule.local_application_exists == false &&
+	        file_rule.local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND),
+	    "a file that is not in an existing folder is missing, with ERROR_FILE_NOT_FOUND");
+
+	fw_rule.wszLocalApplication = missing_folder.data();
+	const NormalizedFirewallRule folder_rule{&fw_rule, FW_BINARY_VERSION_33};
+	Check(
+	    folder_rule.local_application_exists == false &&
+	        (folder_rule.local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
+	         folder_rule.local_application_lookup_error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)),
+	    "a path whose folder does not exist is missing, with ERROR_PATH_NOT_FOUND or ERROR_FILE_NOT_FOUND");
+
+	std::vector<NormalizedFirewallRule> rules;
+	fw_rule.wszLocalApplication = missing_file.data();
+	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
+	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	Check(
+	    analysis.missingApplicationRules.size() == 1 && analysis.uncheckedApplicationRules.empty(),
+	    "the analysis reports the missing file as missing, not unchecked");
+}
+
+wchar_t g_owner_rule_ids[5][16]{L"{OWN-LOOKUP}", L"{OWN-UNMAPPED}", L"{OWN-CONVERT}", L"{OWN-DELETED}", L"{OWN-NONE}"};
+wchar_t g_unreachable_sid[] = L"S-1-5-21-1-2-3-3001";
+wchar_t g_convert_failed_sid[] = L"S-1-5-21-1-2-3-3003";
+wchar_t g_deleted_owner_sid[] = L"S-1-5-21-1-2-3-3004";
+wchar_t g_not_looked_up_sid[] = L"S-1-5-21-1-2-3-3005";
+wchar_t g_unchecked_owner_rule_name[] = L"Unchecked owner rule";
+
+//
+// SetOperationalOwnerResults
+//
+// Sets the owners of five rules, after normalization so no account is looked up, and records their lookups as
+// production does: {OWN-LOOKUP} LookupAccountSidW failed with RPC_S_SERVER_UNAVAILABLE; {OWN-UNMAPPED} has no
+// account (ERROR_NONE_MAPPED); {OWN-CONVERT} ConvertStringSidToSid failed with E_OUTOFMEMORY; {OWN-DELETED} is
+// {OWN-LOOKUP}'s state on a rule already deleted; {OWN-NONE} has an owner that was not looked up.
+//
+// Parameters:
+//   fw_rules [in, out] - the rules; they must outlive rules
+//   rules    [in, out] - fw_rules normalized
+//   first    [in] - the index of the first of the five owner rules
+//
+void
+SetOperationalOwnerResults(std::vector<FW_RULE>& fw_rules, std::vector<NormalizedFirewallRule>& rules, size_t first = 0)
+{
+	fw_rules[first].wszLocalUserOwner = g_unreachable_sid;
+	fw_rules[first + 1].wszLocalUserOwner = g_unmapped_sid;
+	fw_rules[first + 2].wszLocalUserOwner = g_convert_failed_sid;
+	fw_rules[first + 3].wszLocalUserOwner = g_deleted_owner_sid;
+	fw_rules[first + 4].wszLocalUserOwner = g_not_looked_up_sid;
+	RecordUserOwnerLookupFailure(
+	    rules[first],
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+	RecordUserOwnerLookupFailure(
+	    rules[first + 1],
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+	RecordUserOwnerLookupFailure(rules[first + 2], UserOwnerResolveFailure::InvalidSidString, E_OUTOFMEMORY);
+	RecordUserOwnerLookupFailure(
+	    rules[first + 3],
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+	rules[first + 3].is_rule_deleted = true;
+	rules[first + 4].successfully_resolved_user_name.reset();
+	rules[first + 4].resolve_name_failure = UserOwnerResolveFailure::None;
+}
+
+//
+// TestUserOwnerAnalysisOperationalLookupError
+//
+// Item 14.3: an owner whose LookupAccountSidW or ConvertStringSidToSid failed operationally is unchecked, counted,
+// and not flagged unresolved; an owner with no account stays unresolved; a deleted rule and an owner that was not
+// looked up are not counted. The summary prints the unchecked owners with the failed API.
+//
+void
+TestUserOwnerAnalysisOperationalLookupError()
+{
+	std::vector<FW_RULE> fw_rules(5, MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP));
+	for (size_t index = 0; index < fw_rules.size(); ++index)
+	{
+		fw_rules[index].wszRuleId = g_owner_rule_ids[index];
+	}
+	// named before normalization, which resolves the name
+	fw_rules[0].wszName = g_unchecked_owner_rule_name;
+	auto rules = NormalizeRules(fw_rules);
+	SetOperationalOwnerResults(fw_rules, rules);
+	Check(
+	    !rules[0].successfully_resolved_user_name.has_value() &&
+	        rules[0].resolve_name_failure_string == "LookupAccountSidW failed (0x800706BA)" &&
+	        !rules[2].successfully_resolved_user_name.has_value() &&
+	        rules[2].resolve_name_failure_string == "ConvertStringSidToSid failed (0x8007000E)",
+	    "an operational owner lookup error leaves the owner unchecked, naming the failed API");
+	Check(
+	    rules[1].successfully_resolved_user_name == false &&
+	        rules[1].resolve_name_failure_string == "Failed to lookup account SID (0x80070534)",
+	    "an owner with no account is recorded as unresolved");
+
+	const auto analysis = AnalyzeUserOwnerRules(rules, {});
+	Check(analysis.localUserOwnerRuleCount == 3, "the unchecked and unresolved owners are counted, no others");
+	Check(
+	    analysis.uncheckedSidRules.size() == 2 &&
+	        std::wstring_view{analysis.uncheckedSidRules[0].ruleId} == g_owner_rule_ids[0] &&
+	        analysis.uncheckedSidRules[0].reason == UserOwnerResolveFailure::AccountLookupFailed &&
+	        analysis.uncheckedSidRules[0].error == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) &&
+	        std::wstring_view{analysis.uncheckedSidRules[1].ruleId} == g_owner_rule_ids[2] &&
+	        analysis.uncheckedSidRules[1].reason == UserOwnerResolveFailure::InvalidSidString &&
+	        analysis.uncheckedSidRules[1].error == E_OUTOFMEMORY,
+	    "the two operational failures are the unchecked owners, with the failed step and error");
+	Check(
+	    analysis.unresolvedSidRules.size() == 1 &&
+	        std::wstring_view{analysis.unresolvedSidRules[0].ruleId} == g_owner_rule_ids[1],
+	    "only the owner with no account is unresolved");
+	Check(
+	    !rules[0].unresolve_user_sid && rules[1].unresolve_user_sid && !rules[2].unresolve_user_sid &&
+	        !rules[3].unresolve_user_sid && !rules[4].unresolve_user_sid,
+	    "only the unresolved owner is flagged on its rule");
+
+	const std::wstring unchecked =
+	    L"   - count of rules with LocalUserOwner SID that could not be checked: 2\n"
+	    L"     Unchecked SID:  'S-1-5-21-1-2-3-3001'  (LookupAccountSidW failed (0x800706BA))  "
+	    L"[Rule Name:  unchecked owner rule]\n"
+	    L"     Unchecked SID:  'S-1-5-21-1-2-3-3003'  (ConvertStringSidToSid failed (0x8007000E))  "
+	    L"[(no Rule Name) RuleId:  {OWN-CONVERT}]\n";
+	Check(
+	    PrintUserOwnerAnalysis(analysis, AnalysisOutput::Summary) == UserOwnerCounts(3, 1) + unchecked,
+	    "the summary prints the unchecked owners with the failed API, and does not list the unresolved owner");
+	Check(
+	    PrintUserOwnerAnalysis(analysis, AnalysisOutput::Verbose) ==
+	        UserOwnerCounts(3, 1) + unchecked + L"   - rules with unresolved SIDs:\n" +
+	            L"     Unresolved SID:  'S-1-5-21-1-2-3-1001'  (Failed to lookup account SID (0x80070534))  "
+	            L"[(no Rule Name) RuleId:  {OWN-UNMAPPED}]\n",
+	    "verbose output prints the unchecked owners, then the unresolved owner");
+
+	// only the unchecked owners: the summary still prints them
+	std::vector<FW_RULE> unchecked_only{fw_rules[0]};
+	unchecked_only[0].wszLocalUserOwner = nullptr;
+	auto unchecked_rules = NormalizeRules(unchecked_only);
+	unchecked_only[0].wszLocalUserOwner = g_unreachable_sid;
+	RecordUserOwnerLookupFailure(
+	    unchecked_rules[0],
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+	const auto only_unchecked = AnalyzeUserOwnerRules(unchecked_rules, {.check = LocalProfileCheck::Completed});
+	Check(
+	    PrintUserOwnerAnalysis(only_unchecked, AnalysisOutput::Summary) ==
+	        UserOwnerCounts(1, 0) + MissingProfileCount(0) +
+	            L"   - count of rules with LocalUserOwner SID that could not be checked: 1\n"
+	            L"     Unchecked SID:  'S-1-5-21-1-2-3-3001'  (LookupAccountSidW failed (0x800706BA))  "
+	            L"[Rule Name:  unchecked owner rule]\n",
+	    "the summary prints an unchecked owner when nothing else is reported");
+}
+
+//
+// TestCleanupSkipsOperationalLookupFailures
+//
+// Item 14.3, the chain from classification to cleanup: rules recorded by RecordFileLookupFailure and
+// RecordUserOwnerLookupFailure, analyzed, then answered 'a' by DeleteMissingAppRules and
+// DeleteUnresolvedUserAccountRules. Only the absent file and the owner with no account are deleted; the rules
+// whose lookup failed operationally are never prompted, printed or recorded as cleanup actions.
+//
+void
+TestCleanupSkipsOperationalLookupFailures()
+{
+	// {APP-OPERATIONAL}, {APP-ABSENT}, then the five owner rules
+	std::vector<FW_RULE> fw_rules(7, MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP));
+	fw_rules[0].wszRuleId = g_operational_app_rule_id;
+	fw_rules[0].wszName = g_operational_app_rule_name;
+	fw_rules[1].wszRuleId = g_absent_app_rule_id;
+	fw_rules[1].wszLocalApplication = g_missing_application;
+	for (size_t index = 0; index < 5; ++index)
+	{
+		fw_rules[index + 2].wszRuleId = g_owner_rule_ids[index];
+	}
+	fw_rules[2].wszName = g_unchecked_owner_rule_name;
+	auto rules = NormalizeRules(fw_rules);
+	fw_rules[0].wszLocalApplication = g_unc_application;
+	RecordFileLookupFailure(rules[0], HRESULT_FROM_WIN32(ERROR_BAD_NETPATH));
+	RecordFileLookupFailure(rules[1], HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	SetOperationalOwnerResults(fw_rules, rules, 2);
+
+	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto owners = AnalyzeUserOwnerRules(rules, {});
+	Check(
+	    applications.uncheckedApplicationRules.size() == 1 && applications.missingApplicationRules.size() == 1 &&
+	        owners.uncheckedSidRules.size() == 2 && owners.unresolvedSidRules.size() == 1,
+	    "the analyses find one unchecked and one missing application, two unchecked and one unresolved owner");
+
+	std::wistringstream input(L"a\na\n");
+	std::wstring attempted;
+	StoreCleanup cleanup;
+	const DeleteFirewallRuleFunction deleteRule = [&attempted](PCWSTR rule_id) -> DWORD
+	{
+		attempted += rule_id;
+		attempted += L';';
+		return ERROR_SUCCESS;
+	};
+	CaptureStdout capture;
+	DeleteMissingAppRules(rules, input, deleteRule, cleanup);
+	DeleteUnresolvedUserAccountRules(rules, input, deleteRule, cleanup);
+	const auto printed = capture.Finish();
+
+	Check(attempted == L"{APP-ABSENT};{OWN-UNMAPPED};", "only the absent file and the owner with no account are deleted");
+	Check(
+	    !rules[0].is_rule_deleted && !rules[2].is_rule_deleted && !rules[4].is_rule_deleted,
+	    "the rules whose lookup failed operationally are not marked deleted");
+	bool names_unchecked = false;
+	for (const auto& action : cleanup.actions)
+	{
+		for (const auto& record : action.rules)
+		{
+			names_unchecked = names_unchecked || record.ruleId == g_operational_app_rule_id ||
+			                  record.ruleId == g_owner_rule_ids[0] || record.ruleId == g_owner_rule_ids[2];
+		}
+	}
+	Check(cleanup.actions.size() == 2 && !names_unchecked, "no cleanup action names a rule that was not checked");
+	for (const auto* text :
+	     {"unchecked app rule",
+	      "fwdiagnose-test-server",
+	      "FindFirstFileExW",
+	      "unchecked owner rule",
+	      "S-1-5-21-1-2-3-3001",
+	      "S-1-5-21-1-2-3-3003",
+	      "{OWN-CONVERT}",
+	      "LookupAccountSidW",
+	      "ConvertStringSidToSid"})
+	{
+		Check(
+		    printed.find(text) == std::string::npos,
+		    std::format("the cleanup prompts do not mention '{}'", text).c_str());
+	}
+	Check(
+	    printed.find("FwDiagnoseTest-missing") != std::string::npos && printed.find("S-1-5-21-1-2-3-1001") != std::string::npos,
+	    "the cleanup prompts name the absent file and the owner with no account");
+}
+
 void
 TestPackageAnalysisWithSidFailures()
 {
@@ -6032,6 +6444,7 @@ TestRuleTextSurvivesReorder()
 	for (auto& rule : rules)
 	{
 		rule.local_application_exists.reset();
+		rule.local_application_lookup_error = S_OK;
 		rule.local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
 		rule.successfully_resolved_user_name = false;
 	}
@@ -8228,6 +8641,12 @@ wmain()
 	TestRulePackageIdentity();
 	TestFindingsKeepPackageIdentity();
 	TestApplicationAnalysisWithUncheckedApplication();
+	TestFileLookupFailureKind();
+	TestUserOwnerLookupFailureKind();
+	TestApplicationAnalysisOperationalLookupError();
+	TestNormalizedRuleMissingApplicationIsMissing();
+	TestUserOwnerAnalysisOperationalLookupError();
+	TestCleanupSkipsOperationalLookupFailures();
 	TestPackageAnalysisWithSidFailures();
 	TestInboundClassification();
 	TestInboundEquivalence();

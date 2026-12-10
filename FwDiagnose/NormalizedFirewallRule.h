@@ -42,6 +42,28 @@ enum class UserOwnerResolveFailure : uint8_t
 	AccountLookupFailed
 };
 
+// whether a failed lookup means the object is absent (a finding) or the lookup itself failed (an operational error)
+enum class LookupFailureKind : uint8_t
+{
+	ExpectedAbsence,
+	OperationalError
+};
+
+// classifies a failed FindFirstFileExW of a rule's application path
+//   [in] error - HRESULT_FROM_WIN32 of GetLastError() after FindFirstFileExW failed
+// returns ExpectedAbsence for ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_INVALID_DRIVE and ERROR_INVALID_NAME;
+// otherwise OperationalError
+LookupFailureKind
+GetFileLookupFailureKind(HRESULT error) noexcept;
+
+// classifies a failed resolution of a local user owner SID to an account
+//   [in] step - the call that failed
+//   [in] error - HRESULT_FROM_WIN32 of its last error
+// returns ExpectedAbsence for ERROR_INVALID_SID or ERROR_INVALID_PARAMETER from ConvertStringSidToSid and
+// ERROR_NONE_MAPPED from LookupAccountSidW; otherwise OperationalError
+LookupFailureKind
+GetUserOwnerLookupFailureKind(UserOwnerResolveFailure step, HRESULT error) noexcept;
+
 // the rule field whose text is resolved from a string resource
 enum class RuleTextField : uint8_t
 {
@@ -351,6 +373,23 @@ struct NormalizedFirewallRule
 		normalized_rule_details.value.append(std::to_wstring(convertedValue) + L',');
 	}
 };
+
+// records a failed FindFirstFileExW: missing for an expected absence, otherwise left unchecked (nullopt) with the API
+// name in the text
+//   [in,out] rule - sets local_application_lookup_error, local_application_failure_string and, for an absence,
+//                   local_application_exists = false
+//   [in] error - HRESULT_FROM_WIN32 of the last error
+void
+RecordFileLookupFailure(NormalizedFirewallRule& rule, HRESULT error);
+
+// records a failed owner SID resolution: unresolved for an expected outcome, otherwise left unchecked (nullopt) with
+// the API name in the text
+//   [in,out] rule - sets resolve_name_failure, resolve_name_error, resolve_name_failure_string and, for an expected
+//                   outcome, successfully_resolved_user_name = false
+//   [in] step - InvalidSidString or AccountLookupFailed
+//   [in] error - HRESULT_FROM_WIN32 of the last error
+void
+RecordUserOwnerLookupFailure(NormalizedFirewallRule& rule, UserOwnerResolveFailure step, HRESULT error);
 
 // one line of the verbose inbound-rule summary: the JSON key, the console label, and the value both print
 struct RuleContentField

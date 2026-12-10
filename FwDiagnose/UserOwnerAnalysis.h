@@ -105,6 +105,8 @@ struct UserOwnerAnalysis
 	LocalProfileCheck localProfileCheck{LocalProfileCheck::NotApplicable};
 	HRESULT localProfilesReadResult{S_OK};
 	size_t localUserOwnerRuleCount{};
+	// owner lookups that failed operationally, so the owner was not checked; never deleted
+	std::vector<UnresolvedSidFinding> uncheckedSidRules;
 	std::vector<UnresolvedSidFinding> unresolvedSidRules;
 	// empty unless localProfileCheck is Completed
 	std::vector<MissingLocalProfileFinding> missingLocalProfileRules;

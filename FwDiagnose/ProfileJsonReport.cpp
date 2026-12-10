@@ -755,9 +755,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		constexpr std::wstring_view userOwnerAnalysisOrder[]{L"status",
 		                                                     L"localUserOwnerRuleCount",
 		                                                     L"unresolvedSidRuleCount",
+		                                                     L"uncheckedSidRuleCount",
 		                                                     L"localProfileCheck",
 		                                                     L"missingLocalProfileRulesRecreated",
 		                                                     L"missingLocalProfileRuleCount",
+		                                                     L"uncheckedSidRules",
 		                                                     L"unresolvedSidRules",
 		                                                     L"missingLocalProfileRules",
 		                                                     L"diagnostics"};
@@ -794,6 +796,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                             L"domain",
 		                                             L"user",
 		                                             L"reason",
+		                                             L"operation",
 		                                             L"status",
 		                                             L"statusHex",
 		                                             L"outcome",
@@ -1737,6 +1740,7 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 			case ApplicationFindingReason::FileLookupFailed:
 			{
 				entry.SetNamedValue(L"reason", String(L"file_lookup_failed"));
+				entry.SetNamedValue(L"operation", String(L"FindFirstFileExW"));
 				entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
 				break;
 			}
@@ -2062,12 +2066,16 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 	};
 
 	JsonObject section;
-	// a failed local-profile check leaves part of the analysis undone
+	// a failed local-profile check or an owner lookup that failed operationally leaves part of the analysis undone
 	section.SetNamedValue(
 	    L"status",
-	    String(analysis.localProfileCheck == LocalProfileCheck::Failed ? L"partial" : L"completed"));
+	    String(
+	        analysis.localProfileCheck == LocalProfileCheck::Failed || !analysis.uncheckedSidRules.empty()
+	            ? L"partial"
+	            : L"completed"));
 	section.SetNamedValue(L"localUserOwnerRuleCount", count(analysis.localUserOwnerRuleCount));
 	section.SetNamedValue(L"unresolvedSidRuleCount", count(analysis.unresolvedSidRules.size()));
+	section.SetNamedValue(L"uncheckedSidRuleCount", count(analysis.uncheckedSidRules.size()));
 	switch (analysis.localProfileCheck)
 	{
 	case LocalProfileCheck::NotApplicable:
@@ -2120,6 +2128,22 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 		break;
 	}
 	}
+
+	// written in summary output too: these rules were not checked and are never deleted
+	JsonArray unchecked;
+	for (const auto& finding : analysis.uncheckedSidRules)
+	{
+		JsonObject entry;
+		entry.SetNamedValue(L"ruleId", nullableString(finding.ruleId));
+		entry.SetNamedValue(L"name", nullableString(finding.name));
+		entry.SetNamedValue(L"localUserOwnerSid", nullableString(finding.localUserOwnerSid));
+		entry.SetNamedValue(L"operation", nullableString(GetUserOwnerLookupApiName(finding.reason)));
+		entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
+		SetJsonPackageIdentity(entry, finding.packageIdentity);
+		SetJsonRuleText(entry, finding.ruleText);
+		unchecked.Append(entry);
+	}
+	section.SetNamedValue(L"uncheckedSidRules", unchecked);
 
 	if (g_jsonReport.GetNamedObject(L"run").GetNamedBoolean(L"verbose"))
 	{

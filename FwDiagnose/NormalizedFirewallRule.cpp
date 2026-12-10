@@ -1428,6 +1428,83 @@ NormalizedFirewallRule::ReportListWithNoEntries(PCSTR list_description) const
 	    GetEscapedConsoleText(rule_id).c_str());
 }
 
+LookupFailureKind
+GetFileLookupFailureKind(HRESULT error) noexcept
+{
+	if (error == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) || error == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) ||
+	    error == HRESULT_FROM_WIN32(ERROR_INVALID_DRIVE) || error == HRESULT_FROM_WIN32(ERROR_INVALID_NAME))
+	{
+		return LookupFailureKind::ExpectedAbsence;
+	}
+	return LookupFailureKind::OperationalError;
+}
+
+LookupFailureKind
+GetUserOwnerLookupFailureKind(UserOwnerResolveFailure step, HRESULT error) noexcept
+{
+	switch (step)
+	{
+	case UserOwnerResolveFailure::InvalidSidString:
+		if (error == HRESULT_FROM_WIN32(ERROR_INVALID_SID) || error == HRESULT_FROM_WIN32(ERROR_INVALID_PARAMETER))
+		{
+			return LookupFailureKind::ExpectedAbsence;
+		}
+		break;
+	case UserOwnerResolveFailure::AccountLookupFailed:
+		if (error == HRESULT_FROM_WIN32(ERROR_NONE_MAPPED))
+		{
+			return LookupFailureKind::ExpectedAbsence;
+		}
+		break;
+	case UserOwnerResolveFailure::None:
+		break;
+	}
+	return LookupFailureKind::OperationalError;
+}
+
+void
+RecordFileLookupFailure(NormalizedFirewallRule& rule, HRESULT error)
+{
+	rule.local_application_lookup_error = error;
+	if (GetFileLookupFailureKind(error) == LookupFailureKind::ExpectedAbsence)
+	{
+		rule.local_application_exists = false;
+		rule.local_application_failure_string =
+		    std::format("Failed to find the file (0x{:08X})", static_cast<uint32_t>(error));
+	}
+	else
+	{
+		// the lookup itself failed, so the file was not checked; such a rule is never offered for deletion
+		rule.local_application_exists.reset();
+		rule.local_application_failure_string =
+		    std::format("FindFirstFileExW failed (0x{:08X})", static_cast<uint32_t>(error));
+	}
+}
+
+void
+RecordUserOwnerLookupFailure(NormalizedFirewallRule& rule, UserOwnerResolveFailure step, HRESULT error)
+{
+	rule.resolve_name_failure = step;
+	rule.resolve_name_error = error;
+	if (GetUserOwnerLookupFailureKind(step, error) == LookupFailureKind::ExpectedAbsence)
+	{
+		rule.successfully_resolved_user_name = false;
+		rule.resolve_name_failure_string =
+		    step == UserOwnerResolveFailure::InvalidSidString
+		        ? std::format("Failed to convert string SID to SID (0x{:08X})", static_cast<uint32_t>(error))
+		        : std::format("Failed to lookup account SID (0x{:08X})", static_cast<uint32_t>(error));
+	}
+	else
+	{
+		// the lookup itself failed, so the owner was not checked; such a rule is never offered for deletion
+		rule.successfully_resolved_user_name.reset();
+		rule.resolve_name_failure_string = std::format(
+		    "{} failed (0x{:08X})",
+		    step == UserOwnerResolveFailure::InvalidSidString ? "ConvertStringSidToSid" : "LookupAccountSidW",
+		    static_cast<uint32_t>(error));
+	}
+}
+
 void
 NormalizedFirewallRule::CheckIfLocalApplicationExists()
 {
@@ -1497,10 +1574,7 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 			    HRESULT_FROM_WIN32(gle));
 		}
 
-		local_application_exists = false;
-		local_application_lookup_error = HRESULT_FROM_WIN32(gle);
-		local_application_failure_string =
-		    std::format("Failed to find the file (0x{:08X})", static_cast<uint32_t>(local_application_lookup_error));
+		RecordFileLookupFailure(*this, HRESULT_FROM_WIN32(gle));
 	}
 
 	else
@@ -1530,11 +1604,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 			    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
 			    HRESULT_FROM_WIN32(gle));
 		}
-		successfully_resolved_user_name = false;
-		resolve_name_failure = UserOwnerResolveFailure::InvalidSidString;
-		resolve_name_error = HRESULT_FROM_WIN32(gle);
-		resolve_name_failure_string =
-		    std::format("Failed to convert string SID to SID (0x{:08X})", static_cast<uint32_t>(resolve_name_error));
+		RecordUserOwnerLookupFailure(*this, UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(gle));
 		return;
 	}
 
@@ -1573,11 +1643,10 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 					    HRESULT_FROM_WIN32(gle));
 				}
 
-				successfully_resolved_user_name = false;
-				resolve_name_failure = UserOwnerResolveFailure::AccountLookupFailed;
-				resolve_name_error = HRESULT_FROM_WIN32(gle);
-				resolve_name_failure_string =
-				    std::format("Failed to lookup account SID (0x{:08X})", static_cast<uint32_t>(resolve_name_error));
+				RecordUserOwnerLookupFailure(
+				    *this,
+				    UserOwnerResolveFailure::AccountLookupFailed,
+				    HRESULT_FROM_WIN32(gle));
 				return;
 			}
 
@@ -1616,11 +1685,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 				    HRESULT_FROM_WIN32(gle));
 			}
 
-			successfully_resolved_user_name = false;
-			resolve_name_failure = UserOwnerResolveFailure::AccountLookupFailed;
-			resolve_name_error = HRESULT_FROM_WIN32(gle);
-			resolve_name_failure_string =
-			    std::format("Failed to lookup account SID (0x{:08X})", static_cast<uint32_t>(resolve_name_error));
+			RecordUserOwnerLookupFailure(*this, UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle));
 		}
 	}
 	else

@@ -86,8 +86,26 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 	for (auto& rule : rules)
 	{
 		// -clean-rules deletes missing-application rules before this analysis
-		if (rule.is_rule_deleted || !rule.successfully_resolved_user_name.has_value())
+		if (rule.is_rule_deleted)
 		{
+			continue;
+		}
+		if (!rule.successfully_resolved_user_name.has_value())
+		{
+			if (rule.resolve_name_failure != UserOwnerResolveFailure::None)
+			{
+				++analysis.localUserOwnerRuleCount;
+				analysis.uncheckedSidRules.push_back(
+				    {rule.fw_rule->wszRuleId,
+				     rule.fw_rule->wszName,
+				     rule.fw_rule->wszLocalUserOwner,
+				     rule.resolve_name_failure,
+				     rule.resolve_name_error,
+				     rule.GetRuleNameForConsole(),
+				     rule.resolve_name_failure_string.c_str(),
+				     rule.package_identity,
+				     rule.rule_text});
+			}
 			continue;
 		}
 
@@ -146,7 +164,8 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 		    static_cast<uint32_t>(analysis.localProfilesReadResult));
 	}
 
-	if (!verbose && analysis.unresolvedSidRules.empty() && analysis.missingLocalProfileRules.empty())
+	if (!verbose && analysis.unresolvedSidRules.empty() && analysis.missingLocalProfileRules.empty() &&
+	    analysis.uncheckedSidRules.empty())
 	{
 		return text;
 	}
@@ -161,6 +180,21 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 		text += std::format(
 		    L"   - count of rules with LocalUserOwner SID referencing non-existing local profile: {}\n",
 		    analysis.missingLocalProfileRules.size());
+	}
+	if (!analysis.uncheckedSidRules.empty())
+	{
+		// printed in summary output too: these rules were not checked and are never deleted
+		text += std::format(
+		    L"   - count of rules with LocalUserOwner SID that could not be checked: {}\n",
+		    analysis.uncheckedSidRules.size());
+		for (const auto& finding : analysis.uncheckedSidRules)
+		{
+			text += std::format(
+			    L"     Unchecked SID:  '{}'  ({})  {}\n",
+			    GetEscapedConsoleText(FirewallRuleTextToString(finding.localUserOwnerSid)),
+			    Widen(finding.failureText),
+			    RuleConsoleLabel(finding.displayName.c_str(), finding.ruleId));
+		}
 	}
 
 	if (verbose)
