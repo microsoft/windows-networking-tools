@@ -1,0 +1,1586 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/analyze-rules.schema.json",
+  "title": "FwDiagnose JSON report: analyze_rules data",
+  "description": "The data of an analyze_rules result. clean-rules.schema.json reuses ruleStoreBase and the section definitions.",
+  "$defs": {
+    "data": {
+      "type": "object",
+      "properties": {
+        "firewallProfiles": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/firewallProfile"
+          }
+        },
+        "stores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ruleStore"
+          }
+        }
+      },
+      "required": [
+        "firewallProfiles",
+        "stores"
+      ],
+      "additionalProperties": false
+    },
+    "storeStatus": {
+      "enum": [
+        "completed",
+        "not_present",
+        "not_collected",
+        "failed",
+        "skipped",
+        "partial"
+      ]
+    },
+    "ruleStoreBase": {
+      "description": "A store record. A store whose rules were not collected has only the load diagnostic; an analysis interrupted by an error keeps the sections written before it, with status partial (or failed when no record had been written) and a store_analysis_interrupted diagnostic.",
+      "type": "object",
+      "properties": {
+        "store": {
+          "$ref": "common.schema.json#/$defs/storeName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/storeStatus"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        },
+        "reason": {
+          "const": "store_cannot_be_modified_locally"
+        },
+        "ruleCount": {
+          "description": "Written as 0 when the store has no rules, or its rules were not analyzed.",
+          "const": 0
+        },
+        "ruleDetails": {
+          "$ref": "#/$defs/ruleDetails"
+        },
+        "applicationAnalysis": {
+          "$ref": "#/$defs/applicationAnalysis"
+        },
+        "packageAnalysis": {
+          "$ref": "#/$defs/packageAnalysis"
+        },
+        "userOwnerAnalysis": {
+          "$ref": "#/$defs/userOwnerAnalysis"
+        },
+        "filterRankings": {
+          "$ref": "#/$defs/filterRankings"
+        },
+        "duplicateAnalysis": {
+          "$ref": "#/$defs/duplicateAnalysis"
+        },
+        "ruleTextResolutionFailures": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ruleTextResolutionFailure"
+          }
+        },
+        "propertyFailures": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/propertyFailure"
+          }
+        }
+      },
+      "required": [
+        "store",
+        "displayName",
+        "status"
+      ],
+      "allOf": [
+        {
+          "description": "diagnostics is written where it can be filled: a store whose rules were not loaded, an interrupted store, and an analyzed store. A group_policy_rsop store that is not present, a skipped store and a store with ruleCount omit it.",
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "not_collected",
+                  "failed",
+                  "partial",
+                  "completed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "diagnostics"
+                ]
+              },
+              {
+                "required": [
+                  "ruleCount"
+                ],
+                "properties": {
+                  "status": {
+                    "const": "completed"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "skipped"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ],
+            "not": {
+              "required": [
+                "diagnostics"
+              ]
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "ruleCount"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "completed",
+                  "partial"
+                ]
+              }
+            },
+            "not": {
+              "required": [
+                "diagnostics"
+              ]
+            }
+          }
+        },
+        {
+          "description": "A completed store has no partial or failed section and no failure.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "applicationAnalysis": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "partial",
+                        "failed"
+                      ]
+                    }
+                  }
+                }
+              },
+              "packageAnalysis": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "partial",
+                        "failed"
+                      ]
+                    }
+                  }
+                }
+              },
+              "userOwnerAnalysis": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "partial",
+                        "failed"
+                      ]
+                    }
+                  }
+                }
+              },
+              "filterRankings": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "partial",
+                        "failed"
+                      ]
+                    }
+                  }
+                }
+              },
+              "duplicateAnalysis": {
+                "properties": {
+                  "status": {
+                    "not": {
+                      "enum": [
+                        "partial",
+                        "failed"
+                      ]
+                    }
+                  }
+                }
+              },
+              "ruleTextResolutionFailures": {
+                "maxItems": 0
+              },
+              "propertyFailures": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ruleStore": {
+      "$ref": "#/$defs/ruleStoreBase",
+      "unevaluatedProperties": false
+    },
+    "ruleStatusCategory": {
+      "enum": [
+        "partially_ignored",
+        "ignored",
+        "parsing_error",
+        "semantic_error",
+        "runtime_error",
+        "unknown"
+      ]
+    },
+    "ruleDetails": {
+      "description": "Only the categories with rules are written.",
+      "type": "object",
+      "properties": {
+        "totalRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "errorRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ruleCategory"
+          }
+        }
+      },
+      "required": [
+        "totalRuleCount",
+        "errorRuleCount",
+        "categories"
+      ],
+      "additionalProperties": false
+    },
+    "ruleCategory": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/ruleStatusCategory"
+        },
+        "count": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ruleStatusEntry"
+          }
+        }
+      },
+      "required": [
+        "category",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "ruleStatusEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "status": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "common.schema.json#/$defs/int32"
+            },
+            "state": {
+              "$ref": "#/$defs/ruleStatusCategory"
+            }
+          },
+          "required": [
+            "code",
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        "statusHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        }
+      },
+      "required": [
+        "status",
+        "statusHex"
+      ],
+      "unevaluatedProperties": false
+    },
+    "applicationAnalysis": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "skipped"
+          ]
+        },
+        "reason": {
+          "const": "wow64_redirection"
+        },
+        "applicationRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "missingApplicationRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "uncheckedApplicationRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "perUserVariableRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "serviceProfileVariableRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "serviceProfileVariableRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/applicationRuleEntry"
+          }
+        },
+        "uncheckedApplicationRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/applicationRuleEntry"
+          }
+        },
+        "missingApplicationRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/applicationRuleEntry"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "applicationRuleCount",
+        "missingApplicationRuleCount",
+        "uncheckedApplicationRuleCount",
+        "perUserVariableRuleCount",
+        "serviceProfileVariableRuleCount",
+        "serviceProfileVariableRules",
+        "uncheckedApplicationRules"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "skipped"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reason"
+              ]
+            }
+          }
+        },
+        {
+          "description": "An entry with a failed derivation makes an analysis that was not skipped partial: a completed analysis has none.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "serviceProfileVariableRules"
+                  ],
+                  "properties": {
+                    "serviceProfileVariableRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "uncheckedApplicationRules"
+                  ],
+                  "properties": {
+                    "uncheckedApplicationRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "missingApplicationRules"
+                  ],
+                  "properties": {
+                    "missingApplicationRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "applicationRuleEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "application": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "reason": {
+          "enum": [
+            "per_user_environment_variable",
+            "file_lookup_failed",
+            "environment_expansion_failed"
+          ]
+        },
+        "error": {
+          "$ref": "common.schema.json#/$defs/error"
+        },
+        "operation": {
+          "enum": [
+            "FindFirstFileExW",
+            "ExpandEnvironmentStringsW"
+          ]
+        }
+      },
+      "required": [
+        "application"
+      ],
+      "dependentRequired": {
+        "error": [
+          "reason"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "file_lookup_failed",
+                  "environment_expansion_failed"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "per_user_environment_variable"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "file_lookup_failed",
+                  "environment_expansion_failed"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "required": [
+              "operation"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "operation"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "file_lookup_failed",
+                  "environment_expansion_failed"
+                ]
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "environment_expansion_failed"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "const": "ExpandEnvironmentStringsW"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "file_lookup_failed"
+              }
+            },
+            "required": [
+              "reason"
+            ]
+          },
+          "then": {
+            "properties": {
+              "operation": {
+                "const": "FindFirstFileExW"
+              }
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "packageAnalysis": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed"
+          ]
+        },
+        "packageIdRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "missingPackageIdRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "packageFamilyNameRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "missingPackageFamilyNameRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "missingPackageIdRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/missingPackageIdEntry"
+          }
+        },
+        "missingPackageFamilyNameRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/missingPackageFamilyNameEntry"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "description": "Installed packages could not be loaded: only the status and the diagnostic.",
+            "required": [
+              "diagnostics"
+            ],
+            "maxProperties": 2,
+            "properties": {
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "code": {
+                      "const": "app_packages_not_loaded"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "required": [
+              "packageIdRuleCount",
+              "missingPackageIdRuleCount",
+              "packageFamilyNameRuleCount",
+              "missingPackageFamilyNameRuleCount"
+            ],
+            "properties": {
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "code": {
+                      "const": "app_container_sid_not_derived"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "An entry with a failed derivation makes an analysis that did not fail partial: a completed analysis has none.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "missingPackageIdRules"
+                  ],
+                  "properties": {
+                    "missingPackageIdRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "missingPackageFamilyNameRules"
+                  ],
+                  "properties": {
+                    "missingPackageFamilyNameRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "missingPackageIdEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "required": [
+        "packageId"
+      ],
+      "unevaluatedProperties": false
+    },
+    "missingPackageFamilyNameEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "required": [
+        "packageFamilyName"
+      ],
+      "unevaluatedProperties": false
+    },
+    "userOwnerAnalysis": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial"
+          ]
+        },
+        "localUserOwnerRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "unresolvedSidRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "uncheckedSidRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "localProfileCheck": {
+          "enum": [
+            "not_applicable",
+            "completed",
+            "failed"
+          ]
+        },
+        "missingLocalProfileRulesRecreated": {
+          "type": "boolean"
+        },
+        "missingLocalProfileRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        },
+        "uncheckedSidRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uncheckedSidEntry"
+          }
+        },
+        "unresolvedSidRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unresolvedSidEntry"
+          }
+        },
+        "missingLocalProfileRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/missingLocalProfileEntry"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "localUserOwnerRuleCount",
+        "unresolvedSidRuleCount",
+        "uncheckedSidRuleCount",
+        "localProfileCheck",
+        "missingLocalProfileRulesRecreated",
+        "uncheckedSidRules"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "localProfileCheck": {
+                "const": "not_applicable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missingLocalProfileRulesRecreated": {
+                "const": false
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "missingLocalProfileRuleCount"
+                  ]
+                },
+                {
+                  "required": [
+                    "diagnostics"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "localProfileCheck": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "missingLocalProfileRulesRecreated": {
+                "const": true
+              },
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "code": {
+                      "const": "local_profile_name_not_resolved"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "missingLocalProfileRuleCount"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "localProfileCheck": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              },
+              "missingLocalProfileRulesRecreated": {
+                "const": true
+              },
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "code": {
+                      "const": "local_profiles_not_read"
+                    }
+                  }
+                }
+              }
+            },
+            "required": [
+              "diagnostics"
+            ],
+            "not": {
+              "required": [
+                "missingLocalProfileRuleCount"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "uncheckedSidRuleCount": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "uncheckedSidRules": {
+                "maxItems": 0
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "status": {
+                "const": "partial"
+              },
+              "uncheckedSidRules": {
+                "minItems": 1
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "localProfileCheck": {
+                "enum": [
+                  "completed",
+                  "not_applicable"
+                ]
+              },
+              "uncheckedSidRuleCount": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "description": "Nothing else failed, so the analysis is completed unless an entry has a failed derivation. Summary output omits the entry lists, so its evidence is in the store's failure lists.",
+            "anyOf": [
+              {
+                "properties": {
+                  "status": {
+                    "const": "completed"
+                  }
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "unresolvedSidRules"
+                  ]
+                }
+              },
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "unresolvedSidRules"
+                    ],
+                    "properties": {
+                      "unresolvedSidRules": {
+                        "contains": {
+                          "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "missingLocalProfileRules"
+                    ],
+                    "properties": {
+                      "missingLocalProfileRules": {
+                        "contains": {
+                          "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "description": "An entry with a failed derivation makes the analysis partial: a completed analysis has none.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "uncheckedSidRules"
+                  ],
+                  "properties": {
+                    "uncheckedSidRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "unresolvedSidRules"
+                  ],
+                  "properties": {
+                    "unresolvedSidRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "missingLocalProfileRules"
+                  ],
+                  "properties": {
+                    "missingLocalProfileRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "uncheckedSidEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "localUserOwnerSid": {
+          "$ref": "common.schema.json#/$defs/ownerSidText"
+        },
+        "operation": {
+          "enum": [
+            "ConvertStringSidToSid",
+            "LookupAccountSidW"
+          ]
+        },
+        "error": {
+          "$ref": "common.schema.json#/$defs/error"
+        }
+      },
+      "required": [
+        "localUserOwnerSid",
+        "operation",
+        "error"
+      ],
+      "unevaluatedProperties": false
+    },
+    "unresolvedSidEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "localUserOwnerSid": {
+          "$ref": "common.schema.json#/$defs/ownerSidText"
+        },
+        "reason": {
+          "enum": [
+            "invalid_sid_string",
+            "account_lookup_failed"
+          ]
+        },
+        "error": {
+          "$ref": "common.schema.json#/$defs/error"
+        }
+      },
+      "required": [
+        "localUserOwnerSid",
+        "reason",
+        "error"
+      ],
+      "unevaluatedProperties": false
+    },
+    "missingLocalProfileEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "localUserOwnerSid": {
+          "$ref": "common.schema.json#/$defs/ownerSidText"
+        },
+        "domain": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "user": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "localUserOwnerSid",
+        "domain",
+        "user"
+      ],
+      "unevaluatedProperties": false
+    },
+    "filterRankings": {
+      "description": "Rules are matched to WFP filters by display name only, across the filters of every store.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "failed"
+          ]
+        },
+        "correlationMethod": {
+          "const": "rule_name"
+        },
+        "filterScope": {
+          "const": "all_wfp_filters"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        },
+        "limit": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "byFilterCount": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rankingEntry"
+          }
+        },
+        "byFilterConditionCount": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rankingEntry"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "correlationMethod",
+        "filterScope"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "diagnostics"
+        ],
+        "maxProperties": 4,
+        "properties": {
+          "diagnostics": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "code": {
+                  "const": "wfp_filters_not_loaded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "limit",
+          "byFilterCount",
+          "byFilterConditionCount"
+        ],
+        "not": {
+          "required": [
+            "diagnostics"
+          ]
+        }
+      }
+    },
+    "rankingEntry": {
+      "type": "object",
+      "properties": {
+        "ruleName": {
+          "type": "string"
+        },
+        "ruleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "filterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "filterConditionCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "ruleIds": {
+          "description": "null for a rule with no ID.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        }
+      },
+      "required": [
+        "ruleName",
+        "ruleCount",
+        "filterCount",
+        "filterConditionCount"
+      ],
+      "additionalProperties": false
+    },
+    "duplicateAnalysis": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial"
+          ]
+        },
+        "ignoredFields": {
+          "const": [
+            "ruleId",
+            "name",
+            "description",
+            "schemaVersion"
+          ]
+        },
+        "duplicateSetCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "duplicateRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "duplicateSets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/duplicateSet"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "ignoredFields",
+        "duplicateSetCount",
+        "duplicateRuleCount"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "duplicateSets"
+        ]
+      },
+      "then": {
+        "description": "With the sets written, the analysis is partial exactly when an entry has a failed derivation.",
+        "if": {
+          "properties": {
+            "status": {
+              "const": "partial"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "duplicateSets": {
+              "contains": {
+                "required": [
+                  "rules"
+                ],
+                "properties": {
+                  "rules": {
+                    "contains": {
+                      "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "duplicateSets": {
+              "not": {
+                "contains": {
+                  "required": [
+                    "rules"
+                  ],
+                  "properties": {
+                    "rules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "duplicateSet": {
+      "type": "object",
+      "properties": {
+        "ruleCount": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 2
+        },
+        "application": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ruleEntry"
+          }
+        }
+      },
+      "required": [
+        "ruleCount",
+        "application",
+        "rules"
+      ],
+      "additionalProperties": false
+    },
+    "verbose": {
+      "description": "Verbose-only keys, required in a -verbose report. Each is guarded by the presence of its section, and the package lists by a status other than failed.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "ruleDetails": {
+                    "properties": {
+                      "categories": {
+                        "items": {
+                          "required": [
+                            "rules"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "applicationAnalysis": {
+                    "required": [
+                      "missingApplicationRules"
+                    ]
+                  },
+                  "packageAnalysis": {
+                    "if": {
+                      "properties": {
+                        "status": {
+                          "enum": [
+                            "completed",
+                            "partial"
+                          ]
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "missingPackageIdRules",
+                        "missingPackageFamilyNameRules"
+                      ]
+                    }
+                  },
+                  "userOwnerAnalysis": {
+                    "required": [
+                      "unresolvedSidRules",
+                      "missingLocalProfileRules"
+                    ]
+                  },
+                  "filterRankings": {
+                    "properties": {
+                      "byFilterCount": {
+                        "items": {
+                          "required": [
+                            "ruleIds"
+                          ]
+                        }
+                      },
+                      "byFilterConditionCount": {
+                        "items": {
+                          "required": [
+                            "ruleIds"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "duplicateAnalysis": {
+                    "required": [
+                      "duplicateSets"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "description": "Verbose-only keys, forbidden in a report without -verbose.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "ruleDetails": {
+                    "properties": {
+                      "categories": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "rules"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "applicationAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "missingApplicationRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "packageAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "missingPackageIdRules"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "missingPackageFamilyNameRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "userOwnerAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "unresolvedSidRules"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "missingLocalProfileRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "filterRankings": {
+                    "properties": {
+                      "byFilterCount": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "ruleIds"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "byFilterConditionCount": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "ruleIds"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "duplicateAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "duplicateSets"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

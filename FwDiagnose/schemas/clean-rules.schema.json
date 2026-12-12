@@ -1,0 +1,603 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/clean-rules.schema.json",
+  "title": "FwDiagnose JSON report: clean_rules data",
+  "description": "The data of a clean_rules result: the analyze_rules store record plus the cleanup each store had, and the totals over all stores.",
+  "$defs": {
+    "data": {
+      "type": "object",
+      "properties": {
+        "firewallProfiles": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/firewallProfile"
+          }
+        },
+        "stores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cleanRuleStore"
+          }
+        },
+        "cleanupSummary": {
+          "$ref": "#/$defs/cleanupSummary"
+        }
+      },
+      "required": [
+        "firewallProfiles",
+        "stores"
+      ],
+      "additionalProperties": false
+    },
+    "cleanRuleStore": {
+      "allOf": [
+        {
+          "$ref": "analyze-rules.schema.json#/$defs/ruleStoreBase"
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cleanup": {
+                "properties": {
+                  "status": {
+                    "const": "completed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "cleanup": {
+          "$ref": "#/$defs/cleanup"
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "cleanupCounts": {
+      "type": "object",
+      "properties": {
+        "candidateRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "attemptedCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "succeededCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "failedCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "declinedCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "skippedCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "candidateRuleCount",
+        "attemptedCount",
+        "succeededCount",
+        "failedCount",
+        "declinedCount",
+        "skippedCount"
+      ],
+      "additionalProperties": false
+    },
+    "cleanup": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/cleanupCounts"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cleanupAction"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "counts",
+        "actions"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "partial"
+          }
+        }
+      },
+      "then": {
+        "description": "Partial for an interruption (a cleanup_interrupted diagnostic), a failed deletion, or an entry with a failed derivation.",
+        "properties": {
+          "diagnostics": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "code": {
+                  "const": "cleanup_interrupted"
+                }
+              }
+            }
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "diagnostics"
+            ]
+          },
+          {
+            "properties": {
+              "counts": {
+                "properties": {
+                  "failedCount": {
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "actions": {
+                "contains": {
+                  "$ref": "#/$defs/cleanupActionWithFailedDerivation"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "diagnostics"
+          ]
+        },
+        "properties": {
+          "counts": {
+            "properties": {
+              "failedCount": {
+                "const": 0
+              }
+            }
+          },
+          "actions": {
+            "not": {
+              "contains": {
+                "$ref": "#/$defs/cleanupActionWithFailedDerivation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "cleanupActionWithFailedDerivation": {
+      "description": "A cleanup action with an entry whose derivation failed; a delete_duplicates action's kept rule is also in its rules.",
+      "$ref": "#/$defs/cleanupAction",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+            },
+            {
+              "required": [
+                "rules"
+              ],
+              "properties": {
+                "rules": {
+                  "contains": {
+                    "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "cleanupDecision": {
+      "enum": [
+        "yes",
+        "no",
+        "skip_remaining",
+        "delete_all",
+        "end_of_input",
+        "not_prompted"
+      ]
+    },
+    "approvalSource": {
+      "description": "null when the deletion was not approved.",
+      "enum": [
+        "prompt",
+        "delete_all",
+        null
+      ]
+    },
+    "deletionOutcome": {
+      "enum": [
+        "kept",
+        "succeeded",
+        "failed",
+        "not_attempted"
+      ]
+    },
+    "cleanupAction": {
+      "description": "A delete_rule action deletes one rule; a delete_duplicates action deletes all but one rule of a duplicate set.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "delete_rule",
+            "delete_duplicates"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "unevaluatedProperties": false,
+      "if": {
+        "properties": {
+          "action": {
+            "const": "delete_rule"
+          }
+        }
+      },
+      "then": {
+        "$ref": "#/$defs/deleteRuleActionBase"
+      },
+      "else": {
+        "$ref": "#/$defs/deleteDuplicatesActionBase"
+      }
+    },
+    "deleteRuleActionBase": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "action": {
+          "const": "delete_rule"
+        },
+        "reason": {
+          "enum": [
+            "missing_application",
+            "unresolved_user_owner",
+            "missing_local_profile"
+          ]
+        },
+        "decision": {
+          "$ref": "#/$defs/cleanupDecision"
+        },
+        "approvalSource": {
+          "$ref": "#/$defs/approvalSource"
+        },
+        "application": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "localUserOwnerSid": {
+          "$ref": "common.schema.json#/$defs/ownerSidText"
+        },
+        "outcome": {
+          "$ref": "#/$defs/deletionOutcome"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "reason",
+        "decision",
+        "approvalSource",
+        "outcome",
+        "error"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "missing_application"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "application"
+            ],
+            "not": {
+              "required": [
+                "localUserOwnerSid"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "localUserOwnerSid"
+            ],
+            "not": {
+              "required": [
+                "application"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "$ref": "common.schema.json#/$defs/error"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "deleteDuplicatesActionBase": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "const": "delete_duplicates"
+        },
+        "reason": {
+          "const": "duplicate"
+        },
+        "decision": {
+          "$ref": "#/$defs/cleanupDecision"
+        },
+        "approvalSource": {
+          "$ref": "#/$defs/approvalSource"
+        },
+        "ruleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "application": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "keepChoice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/keepChoice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keptRule": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/ruleEntry"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            "not_attempted",
+            "succeeded",
+            "failed",
+            "partial"
+          ]
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/duplicateDeletionRule"
+          }
+        }
+      },
+      "required": [
+        "action",
+        "reason",
+        "decision",
+        "approvalSource",
+        "ruleCount",
+        "application",
+        "keepChoice",
+        "keptRule",
+        "outcome",
+        "rules"
+      ]
+    },
+    "keepChoice": {
+      "description": "The prompt that chose which rule of a duplicate set to keep. answer is the chosen index into choices.",
+      "type": "object",
+      "properties": {
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "choiceRuleIds": {
+          "description": "Parallel to choices; null where the rule ID is null or was not recorded.",
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        },
+        "result": {
+          "enum": [
+            "chosen",
+            "end_of_input"
+          ]
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "choices",
+        "choiceRuleIds",
+        "result",
+        "answer"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "result": {
+            "const": "chosen"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "answer": {
+            "$ref": "common.schema.json#/$defs/count"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "answer": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "duplicateDeletionRule": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/deletionOutcome"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "outcome",
+        "error"
+      ],
+      "unevaluatedProperties": false,
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "error": {
+            "$ref": "common.schema.json#/$defs/error"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "error": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    "cleanupSummary": {
+      "description": "Totals over the stores that were cleaned, and the stores skipped because they cannot be modified locally.",
+      "type": "object",
+      "properties": {
+        "cleanedStoreCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "counts": {
+          "$ref": "#/$defs/cleanupCounts"
+        },
+        "skippedStores": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "store": {
+                "$ref": "common.schema.json#/$defs/storeName"
+              },
+              "reason": {
+                "const": "store_cannot_be_modified_locally"
+              }
+            },
+            "required": [
+              "store",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "cleanedStoreCount",
+        "counts",
+        "skippedStores"
+      ],
+      "additionalProperties": false
+    },
+    "verbose": {
+      "$ref": "analyze-rules.schema.json#/$defs/verbose"
+    },
+    "summary": {
+      "$ref": "analyze-rules.schema.json#/$defs/summary"
+    }
+  }
+}

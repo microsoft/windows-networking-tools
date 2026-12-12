@@ -1,0 +1,1631 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/common.schema.json",
+  "title": "FwDiagnose JSON report: shared definitions",
+  "description": "Definitions shared by the FwDiagnose report envelope and the command schemas. Only definitions reachable by $ref from the root or a fully validated command file are kept here.",
+  "$defs": {
+    "count": {
+      "description": "A count. The writer stores every count as a double, so the largest exact value is 2^53 - 1.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "int32": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "uint32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "uint64String": {
+      "description": "An unsigned 64-bit integer written as a decimal string: 0 through 18446744073709551615, with no leading zeros.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$"
+    },
+    "guid": {
+      "description": "A GUID in registry format: braces and uppercase hex digits.",
+      "type": "string",
+      "pattern": "^\\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\\}$"
+    },
+    "timestamp": {
+      "description": "A UTC time with milliseconds. The pattern is enforced; format is an annotation only.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "hex32": {
+      "type": "string",
+      "pattern": "^0x[0-9A-F]{8}$"
+    },
+    "nullableString": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ownerSidText": {
+      "description": "A rule's local user owner SID exactly as the rule stores it. It is untrusted rule data and need not be a valid SID.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "const": "hresult"
+        },
+        "code": {
+          "$ref": "#/$defs/uint32"
+        },
+        "hex": {
+          "$ref": "#/$defs/hex32"
+        }
+      },
+      "required": [
+        "domain",
+        "code",
+        "hex"
+      ],
+      "additionalProperties": false
+    },
+    "severity": {
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ]
+    },
+    "diagnosticCode": {
+      "description": "firewall_profile_collection_failed is also used for errors that stop the run outside profile collection; the name is kept as written.",
+      "enum": [
+        "policy_property_read_failed",
+        "unknown_policy_value",
+        "firewall_profile_collection_failed",
+        "firewall_store_collection_unavailable",
+        "store_analysis_interrupted",
+        "cleanup_interrupted",
+        "app_packages_not_loaded",
+        "app_container_sid_not_derived",
+        "app_package_enumeration_failed",
+        "local_profiles_not_read",
+        "wfp_filters_not_loaded",
+        "string_resource_invalid_reference",
+        "string_resource_path_expansion_failed",
+        "string_resource_dll_load_failed",
+        "string_resource_not_found",
+        "wfp_access_denied",
+        "wfp_callout_driver_names_unavailable",
+        "wfp_object_enumeration_failed",
+        "wfp_callout_driver_name_unavailable",
+        "referenced_callout_not_found",
+        "referenced_callout_not_collected",
+        "firewall_admin_access_denied",
+        "local_profile_name_not_resolved",
+        "package_id_not_derived",
+        "local_user_owner_not_resolved"
+      ]
+    },
+    "diagnostic": {
+      "description": "A diagnostic. Each code fixes its subject, its severity where the writer fixes it, its operation where the writer fixes it, and whether error is present.",
+      "type": "object",
+      "properties": {
+        "severity": {
+          "$ref": "#/$defs/severity"
+        },
+        "code": {
+          "$ref": "#/$defs/diagnosticCode"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subject": {
+          "type": "object"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "message",
+        "operation",
+        "subject"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "policy_property_read_failed"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the WMI read that failed.",
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "subject": {
+                "$ref": "#/$defs/policyPropertySubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "unknown_policy_value"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "subject": {
+                "$ref": "#/$defs/unknownPolicyValueSubject"
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "firewall_profile_collection_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "collect_firewall_profiles"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "firewallProfiles"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "firewall_store_collection_unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "load_firewall_rules"
+              },
+              "subject": {
+                "$ref": "#/$defs/storeSubject",
+                "properties": {
+                  "property": {
+                    "const": "rules"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "store_analysis_interrupted"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the analysis step that was running.",
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "subject": {
+                "$ref": "#/$defs/storeSubject",
+                "properties": {
+                  "property": {
+                    "const": "store"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "cleanup_interrupted"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "clean_rules"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "cleanup"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "app_packages_not_loaded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "load_app_packages"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "installedPackages"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "app_container_sid_not_derived"
+              }
+            }
+          },
+          "then": {
+            "description": "A family-name failure is an error and a full-name failure is info. The package-inventory writer omits the name when it is empty. operation is ConvertSidToStringSidW when the SID was derived but could not be converted to a string.",
+            "properties": {
+              "operation": {
+                "enum": [
+                  "derive_app_container_sid",
+                  "ConvertSidToStringSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/appContainerSidSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "subject": {
+                      "required": [
+                        "packageFamilyName"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "severity": {
+                      "const": "error"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "subject": {
+                      "required": [
+                        "packageFullName"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "severity": {
+                      "const": "info"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "app_package_enumeration_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "load_app_packages"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "installedPackages"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "local_profiles_not_read"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "read_profile_list"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "localProfiles"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_filters_not_loaded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "enumerate_wfp_filters"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "wfpFilters"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "string_resource_invalid_reference"
+              }
+            }
+          },
+          "then": {
+            "description": "error is present only when the resolution recorded one.",
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "parse_string_resource_reference"
+              },
+              "subject": {
+                "$ref": "#/$defs/ruleTextSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "string_resource_path_expansion_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "expand_string_resource_path"
+              },
+              "subject": {
+                "$ref": "#/$defs/ruleTextSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "string_resource_dll_load_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "load_string_resource_module"
+              },
+              "subject": {
+                "$ref": "#/$defs/ruleTextSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "string_resource_not_found"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "load_string_resource"
+              },
+              "subject": {
+                "$ref": "#/$defs/ruleTextSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_access_denied"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "open_wfp_engine",
+                  "create_wfp_enum_handle"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpLoadSubject",
+                "properties": {
+                  "inventory": {
+                    "const": "unavailable"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_callout_driver_names_unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "read_callout_driver_names"
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpLoadSubject",
+                "properties": {
+                  "inventory": {
+                    "const": "incomplete"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_object_enumeration_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "open_wfp_engine",
+                  "create_wfp_enum_handle",
+                  "enumerate_wfp_objects"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpLoadSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_callout_driver_name_unavailable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "const": "read_callout_driver_names"
+              },
+              "subject": {
+                "$ref": "#/$defs/calloutSubject"
+              },
+              "error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "referenced_callout_not_found"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "resolve_callout"
+              },
+              "subject": {
+                "$ref": "#/$defs/calloutReferenceSubject"
+              },
+              "error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "referenced_callout_not_collected"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "resolve_callout"
+              },
+              "subject": {
+                "$ref": "#/$defs/calloutReferenceSubject"
+              },
+              "error": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "firewall_admin_access_denied"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "const": "check_firewall_admin_access"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "firewallPolicy"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "local_profile_name_not_resolved"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed; a rule owner whose account name resolved and that matches localProfileSid is not reported as missing a local profile.",
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "enum": [
+                  "ConvertStringSidToSid",
+                  "LookupAccountSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/localProfileSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "operation",
+              "subject",
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "package_id_not_derived"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed.",
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "DeriveAppContainerSidFromAppContainerName",
+                  "ConvertSidToStringSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/packageIdSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "local_user_owner_not_resolved"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed; written only for an operational failure, which left the rule owner unchecked.",
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "ConvertStringSidToSid",
+                  "LookupAccountSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/localUserOwnerSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        }
+      ]
+    },
+    "propertySubject": {
+      "description": "The subject of a diagnostic about one property; each code fixes the property name.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property"
+      ],
+      "additionalProperties": false
+    },
+    "localProfileSubject": {
+      "description": "The subject of a diagnostic about one local profile in the registry's ProfileList.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "localProfiles"
+        },
+        "localProfileSid": {
+          "description": "The ProfileList key name, without a trailing .bak (any case), that rule owners are matched against; it need not be a valid SID string.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property",
+        "localProfileSid"
+      ],
+      "additionalProperties": false
+    },
+    "packageIdSubject": {
+      "description": "The subject of a diagnostic about a rule's package ID that could not be derived from its package family name.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "packageId"
+        },
+        "packageFamilyName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "property",
+        "packageFamilyName"
+      ],
+      "additionalProperties": false
+    },
+    "localUserOwnerSubject": {
+      "description": "The subject of a diagnostic about a rule owner SID whose local account could not be resolved.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "localUserOwner"
+        },
+        "localUserOwnerSid": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property",
+        "localUserOwnerSid"
+      ],
+      "additionalProperties": false
+    },
+    "profileName": {
+      "enum": [
+        "public",
+        "private",
+        "domain",
+        null
+      ]
+    },
+    "policyPropertySubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile": {
+          "$ref": "#/$defs/profileName"
+        },
+        "sourceProperty": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property",
+        "profile"
+      ],
+      "additionalProperties": false
+    },
+    "unknownPolicyValueSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profile": {
+          "$ref": "#/$defs/profileName"
+        },
+        "sourceProperty": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "$ref": "#/$defs/int32"
+        }
+      },
+      "required": [
+        "property",
+        "profile",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "storeSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        },
+        "store": {
+          "$ref": "#/$defs/storeName"
+        }
+      },
+      "required": [
+        "property",
+        "store"
+      ],
+      "additionalProperties": false
+    },
+    "appContainerSidSubject": {
+      "description": "At most one package name: packageFamilyName for a family-name failure, packageFullName for a full-name failure.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "installedPackages"
+        },
+        "packageFamilyName": {
+          "type": "string"
+        },
+        "packageFullName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "property"
+      ],
+      "maxProperties": 2,
+      "additionalProperties": false
+    },
+    "ruleTextSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "enum": [
+            "name",
+            "description"
+          ]
+        }
+      },
+      "required": [
+        "property"
+      ],
+      "additionalProperties": false
+    },
+    "wfpLoadSubject": {
+      "type": "object",
+      "properties": {
+        "objectType": {
+          "enum": [
+            "callouts",
+            "sublayers",
+            "providers",
+            "filters"
+          ]
+        },
+        "inventory": {
+          "enum": [
+            "unavailable",
+            "incomplete"
+          ]
+        }
+      },
+      "required": [
+        "objectType",
+        "inventory"
+      ],
+      "additionalProperties": false
+    },
+    "calloutSubject": {
+      "type": "object",
+      "properties": {
+        "calloutKey": {
+          "$ref": "#/$defs/guid"
+        },
+        "calloutId": {
+          "$ref": "#/$defs/uint32"
+        }
+      },
+      "required": [
+        "calloutKey",
+        "calloutId"
+      ],
+      "additionalProperties": false
+    },
+    "calloutReferenceSubject": {
+      "type": "object",
+      "properties": {
+        "filterId": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "filterKey": {
+          "$ref": "#/$defs/guid"
+        },
+        "filterName": {
+          "type": "string"
+        },
+        "calloutKey": {
+          "$ref": "#/$defs/guid"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filterId",
+        "filterKey",
+        "filterName",
+        "calloutKey",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "codedBoolean": {
+      "description": "A boolean policy value: the raw code and its meaning. code is null exactly when the value could not be read.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/int32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "false",
+            "true",
+            "not_configured",
+            "unknown",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "state"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "code": {
+            "const": null
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "const": "unavailable"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "state": {
+            "not": {
+              "const": "unavailable"
+            }
+          }
+        }
+      }
+    },
+    "codedAction": {
+      "description": "An action policy value: the raw code and its meaning. code is null exactly when the value could not be read.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/int32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "not_configured",
+            "allow",
+            "block",
+            "unknown",
+            "unavailable"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "state"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "code": {
+            "const": null
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "const": "unavailable"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "state": {
+            "not": {
+              "const": "unavailable"
+            }
+          }
+        }
+      }
+    },
+    "firewallProfile": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/profileName"
+        },
+        "displayName": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "policyStore": {
+          "const": "ActiveStore"
+        },
+        "enabled": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "defaultInboundAction": {
+          "$ref": "#/$defs/codedAction"
+        },
+        "defaultOutboundAction": {
+          "$ref": "#/$defs/codedAction"
+        },
+        "allowInboundRules": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "allowLocalFirewallRules": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "allowUserApps": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "allowUserPorts": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "allowUnicastResponseToMulticast": {
+          "$ref": "#/$defs/codedBoolean"
+        },
+        "disabledInterfaceAliases": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "blockAllInboundTraffic": {
+          "type": "object",
+          "properties": {
+            "friendlyName": {
+              "const": "Shields-Up"
+            },
+            "value": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "friendlyName",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "partial"
+          ]
+        }
+      },
+      "required": [
+        "profile",
+        "displayName",
+        "policyStore",
+        "enabled",
+        "defaultInboundAction",
+        "defaultOutboundAction",
+        "allowInboundRules",
+        "allowLocalFirewallRules",
+        "allowUserApps",
+        "allowUserPorts",
+        "allowUnicastResponseToMulticast",
+        "disabledInterfaceAliases",
+        "blockAllInboundTraffic",
+        "diagnostics",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "storeName": {
+      "enum": [
+        "local",
+        "group_policy",
+        "group_policy_rsop",
+        "service_hardening_static",
+        "service_hardening_configurable",
+        "interface_isolation",
+        "interface_isolation_dynamic",
+        "application_isolation",
+        "mdm",
+        "tenant_restrictions"
+      ]
+    },
+    "ruleTextResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "failed"
+        },
+        "diagnostic": {
+          "$ref": "#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false
+    },
+    "ruleReferenceBase": {
+      "description": "The keys every firewall-rule entry shares: the rule's ID and name, its resolved text, and its optional package identity. Concrete entries add their own keys and close with unevaluatedProperties.",
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "name": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "description": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "resolvedName": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "resolvedDescription": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "nameResolution": {
+          "$ref": "#/$defs/ruleTextResolution"
+        },
+        "descriptionResolution": {
+          "$ref": "#/$defs/ruleTextResolution"
+        },
+        "packageId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "packageIdSource": {
+          "enum": [
+            "rule",
+            "derived_from_family_name"
+          ]
+        },
+        "packageIdFailures": {
+          "description": "Written only when the package ID could not be derived from the package family name; packageId is then null.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/ruleTextResolution"
+            },
+            {
+              "properties": {
+                "diagnostic": {
+                  "properties": {
+                    "code": {
+                      "const": "package_id_not_derived"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "packageFamilyName": {
+          "$ref": "#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "ruleId",
+        "name",
+        "description",
+        "resolvedName",
+        "resolvedDescription"
+      ],
+      "dependentRequired": {
+        "packageIdSource": [
+          "packageId",
+          "packageFamilyName"
+        ],
+        "packageIdFailures": [
+          "packageIdSource"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "packageIdFailures"
+            ]
+          },
+          "then": {
+            "properties": {
+              "packageId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "ruleEntry": {
+      "description": "A firewall-rule entry with no keys beyond the shared ones.",
+      "$ref": "#/$defs/ruleReferenceBase",
+      "unevaluatedProperties": false
+    },
+    "ruleTextResolutionFailure": {
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "field": {
+          "enum": [
+            "name",
+            "description"
+          ]
+        },
+        "raw": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "diagnostic": {
+          "$ref": "#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "ruleId",
+        "field",
+        "raw",
+        "diagnostic"
+      ],
+      "additionalProperties": false
+    },
+    "propertyFailure": {
+      "description": "A rule property whose derivation failed.",
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "property": {
+          "enum": [
+            "packageId",
+            "localUserOwner"
+          ]
+        },
+        "raw": {
+          "type": "string"
+        },
+        "diagnostic": {
+          "$ref": "#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "ruleId",
+        "property",
+        "raw",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "property": {
+            "const": "packageId"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "diagnostic": {
+            "properties": {
+              "code": {
+                "const": "package_id_not_derived"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "diagnostic": {
+            "properties": {
+              "code": {
+                "const": "local_user_owner_not_resolved"
+              }
+            }
+          }
+        }
+      }
+    },
+    "entryWithFailedDerivation": {
+      "description": "A firewall-rule entry with a failed derivation: its name or description did not resolve, or its package ID could not be derived. Each of these keys is written only for a failure.",
+      "$ref": "#/$defs/ruleReferenceBase",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "nameResolution"
+              ]
+            },
+            {
+              "required": [
+                "descriptionResolution"
+              ]
+            },
+            {
+              "required": [
+                "packageIdFailures"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
