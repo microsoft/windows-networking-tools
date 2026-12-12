@@ -1,560 +1,750 @@
-# Item 14 design proposal: Revision 3 (Q1, Q10 and Q12 decided 2026-12-08; Q2-Q9 and Q11 open; 14.0 committed as `ede704e`, 14.3 as `11be9db`)
+# Item 14 design: Revision 4 (Batch A: 14.1 status rollup, 14.2 derivation failures, item 18, item 17 for the rule commands)
 
-- **Workflow:** `os:squad:forge`, ID item14-design.
-- **Repository:** `windows-networking-tools`, branch `khorton/FirewallRuleAnalysis`, HEAD `5622288` (code at `9865e15`). Paths are relative to `FwDiagnose\`.
-- **Scope:** a proposal only. No repo file was edited, and nothing was built or run.
-- **Revision 1:** kept in the session worker folder only (`design-rev1.md`); this file is revision 3.
-- **Legend:** **[F]** = a fact read in the source for this revision. **[I]** = an inference.
+- **Repository:** `windows-networking-tools`, branch `khorton/FirewallRuleAnalysis`, HEAD `a2fdee0` (code identical to `11be9db`, plus one test case). Paths are relative to `FwDiagnose\`.
+- **Status:** implemented (Batch A, Review 14d), uncommitted. Approved by the user on 2026-12-10 (worked examples approved with the changes in the last row of the table below); nothing is open (section 11). The implementation's deviations from this design are listed in Review 14d in [JSON-REVIEWS.md](JSON-REVIEWS.md).
+- **Scope:** the design. Its line numbers are at `a2fdee0`, before the implementation.
+- **Legend:** **[F]** = a fact read in the source at `a2fdee0`, with file:line. **[I]** = an inference. **[R]** = a recommendation; every one was decided on 2026-12-10 (section 9).
+- **Hard constraint:** Batch A does not change the console. Only the JSON report, the schemas, the tests and the item 18 memory fix change (section 6.13).
 
-## Revision 3 changes (plan-gate re-review)
+## Revision 4 changes
 
-| Point | Change |
+| Area | Change from Revision 3 |
 |---|---|
-| 1 (B1, blocking) | A section that contains a failed derivation is now `partial`. `packageAnalysis` is lowered by rule package-ID failures in the rules it analyzed. Inbound `inboundRuleAnalysis` is lowered by any rule-text or property-derivation failure in a rule it examined. Changed: section 4.2 status table, section 4.4 (rewritten), section 2.7 and section 5 schema (`inboundRuleAnalysis.status` becomes `enum [completed, partial]`, plus store-level `if`/`then` links), and tests. Q5 dropped; the exemption is listed only as an alternative the user could choose, recommended against (section 4.4). |
-| 2 (blocking) | The run-level rule is mandatory in 14.1 (section 2.6): `StoppedEarly` with collected data gives `partial`, and `failed` only when nothing was collected. Q4 removed; questions renumbered. |
-| 3 | section 8 console before/after corrected. In summary mode, removing the last owner findings suppresses the whole owner summary block (`UserOwnerAnalysis.cpp:93-96`). Under `-debug`, each corrected rule gains a "Rule with a SID matching a local profile" line (`FirewallRules.cpp:537-550`, driven by `UserOwnerAnalysis.cpp:63`). |
+| Line numbers | Every [F] re-read at `a2fdee0`. Revision 3 cited `9865e15`, before 14.0 (`ede704e`) and 14.3 (`11be9db`). |
+| Layering | "Superseded" notes removed; every section states the decided design. The Revision 2/3 change tables are replaced by this table and the history below. |
+| 14.3 reconciled | Audit rows 2b and 3 are compliant at HEAD (section 3.1). `propertyFailures` keeps only the facts 14.3 does not already record (section 3.2). |
+| Operation names | Every new `operation` is the literal API name (Q1). Existing step names stay until item 15 (section 3.7). |
+| `packageIdError` | Removed everywhere; `packageIdFailures` replaces it (Q9). |
+| Empty rule result | New finding: a rule result with no profiles and no collected stores finalizes as `completed` today (section 1.1). 14.1 makes it `failed`. |
+| Run rule scope | Applied to runs that contain only rule-command results; other commands wait for Batch C (section 2.6). |
+| Scope added | Item 18 (section 4), item 17 for the three rule commands (section 5), and the deferred capture fixes (section 2.8). |
+| Examples | Twelve worked before/after examples (section 6). |
+| Split | Code and test task lists with disjoint file ownership (section 8). |
+| Review fixes (2026-12-10) | The section rule was stated precisely (later replaced by the approval row below). Audit row 2a gets `operation ExpandEnvironmentStringsW` (sections 3.1, 6.11). Owner failures are deduplicated by actual coverage, so a `-clean-rules` rule deleted before the owner analysis keeps its operational owner failure (sections 3.2, 6.12). The G2 capture repair fixes the backing rules (section 2.8). Item 17 also omits the failure lists on `not_present` inbound stores (sections 5, 6.10). |
+| Approval (2026-12-10) | The per-entry key is `packageIdFailures` (was `packageIdDerivation`); the store list is `propertyFailures` (was `propertyDerivationFailures`), with `PropertyFailure`, `PropertyFailureScope`, `GetPropertyFailures`, `WritePropertyFailuresJson`, `propertyFailureOrder` and the common-schema def `propertyFailure`; `PackageAnalysis::packageIdFailed`. Every section that writes an entry with a failed derivation is `partial` (section 3.8), with the `EntryHasDerivationFailure` helper and schema links (section 3.8.2). Recommendations 1-6 are decided (sections 9, 11). |
 
-## Revision 2 changes (plan-gate feedback)
-
-| Point | Change |
-|---|---|
-| B1 | Q1 reversed. A failed derivation that keeps the raw value means "something failed, data collected" = `partial`, and that rolls up to section, store and result. **[F]** Inbound writes its section as `completed` (`ProfileJsonReport.cpp:2381`) and sets the store status after attaching it (`2485-2490`). One shared rollup, `RollUpJsonStoreStatus(store)`, takes an existing store object. It is called after the store's initial status is set, from every path that attaches a section, including inbound (section 2). |
-| B2 | Failed deletions now make `cleanup` `partial` (section 2.4). **[F]** Today the status depends only on interruption (`2685`). The per-action `outcome` is computed at `2649-2658`. |
-| B3 | A rule-command result is `failed` only when nothing was collected (section 2.5). **[F]** `RecordProfileJsonFailure` forces `failed` (`1585`). Finalization keeps it (`1411-1418`). The stores are still processed afterward (`FwDiagnose.cpp:724-728`; the catch at `FirewallRules.cpp:1130-1135`). G1(c) and `status-analyze-profile-failure` change. |
-| B4 | Installed-package SID derivation added to the audit (row 10). The failed step is carried through `AppContainers.h:63-68,85-126`, `AppPackageReferenceAnalysis.h:52-54`, `AppContainers.cpp:87-93,229-240` and `PackageAnalysis.h:50-55`, so JSON can write `convert_sid_to_string` as well as `derive_app_container_sid`. |
-| B5 | Audit rows 2 and 3 corrected. Two changes: a store-level `propertyDerivationFailures` array, written in summary and verbose (section 4.2), so failure evidence does not depend on the verbose lists; and an expected-outcome / operational-error split for file lookup and owner lookup (section 4.3). |
-| Non-blocking | `ruleDetails` (`1699`) and `inboundRuleAnalysis` (`2381`) are covered by the shared rollup. Existing captures, including G1(a) and G1(c), are regenerated as part of 14.1. Clean stores get the `cleanup` constraint (`clean-rules.schema.json:32-40`). 14.2 now depends on 14.1. |
-| Item C | Rewritten as a separate bug-fix proposal (section 8), which may go ahead of 14.1. It states the exact console change. Siblings C2 (file lookup) and C3 (owner lookup) are deletion-path risks of the same kind, each needing its own decision. |
+**History.** Revision 1 (session folder only) proposed the status rule and the derived-property audit. Revision 2 added the audit rows A, B and 10 and the store-level failure list. Revision 3 answered the plan-gate review (B1-B5: a section is `partial` when a failed derivation affects the analysis it performs; the run-level rule is mandatory) and asked Q1-Q12. The user decided every question on 2026-12-08 and 2026-12-10 (section 9). 14.0 (`ede704e`, section 10) and 14.3 (`11be9db`) are committed. Revision 4 is the Batch A design: 14.1, 14.2, item 18, and item 17 for `analyze_rules`, `clean_rules` and `analyze_inbound_rules`. On 2026-12-10 the user approved the worked examples with two renames and the wider section rule (every section that writes an entry with a failed derivation is `partial`), which replaces the Revision 3 rule.
 
 ---
 
-## 1. Facts: how status is written today
+## 1. Facts at HEAD
 
 ### 1.1 Result and run
 
-- **[F]** Results start as `partial` (`ProfileJsonReport.cpp:313`).
-- **[F]** `FinishProfileJsonReport` (`1411-1431`):
-  - a result marked `failed` stays `failed` (comment at `1411`, check at `1416`);
-  - any other result is `completed` when `IsJsonResultComplete`, otherwise `partial` (`1418`);
-  - the run is `failed` when `StoppedEarly`, `completed` when the exit code is 0 and every result is completed, otherwise `partial` (`1426-1431`).
-- **[F]** `IsJsonResultComplete` (`437-520`) is false when any store has a status outside `completed`/`not_present`/`skipped` (`484-490`), any member object with status `partial`/`failed` (`492-505`), or any `error` store diagnostic (`507-...`). It does not look at arrays, such as `ruleTextResolutionFailures`.
-- **[F]** `RecordProfileJsonFailure` (`1570-1592`) with a command sets the result to `failed` and appends `firewall_profile_collection_failed`. Its only production caller with a command is `FirewallRules.cpp:1133`, inside `ProcessFirewallPolicy` (`998-1137`). `FwDiagnose.cpp:724-728` then still calls `ProcessFirewallRules()`, so stores are written into a result that is already `failed`.
+- **[F]** `GetJsonResultObject` creates a result with status `partial`, "FinishProfileJsonReport sets the final status" (`ProfileJsonReport.cpp:299-333`, status at `313`). Rule commands get `data.firewallProfiles` (except `analyze_inbound_rules`) and `data.stores` (`317-328`).
+- **[F]** `RecordProfileJsonFailure` sets the result to `failed` (`ProfileJsonReport.cpp:1573-1595`, at `1588`). `ProcessFirewallPolicy` calls it when profile collection fails (`FirewallRules.cpp:1134`), and `wmain` calls it with no command on an unexpected exception (`FwDiagnose.cpp:758-772`).
+- **[F]** `FinishProfileJsonReport` (`ProfileJsonReport.cpp:1400-1450`):
+  - a result marked `failed` stays `failed` (`1415`, `1420-1423`); every other result becomes `completed` if `IsJsonResultComplete`, else `partial` (`1422`);
+  - `allCompleted` starts from "no top-level diagnostics" (`1416`);
+  - run status (`1427-1434`): `StoppedEarly` gives `failed`; exit code 0 with every result `completed` gives `completed`; otherwise `partial`.
+- **[F]** `IsJsonResultComplete` (`ProfileJsonReport.cpp:425-520`) returns false for a result diagnostic (`439-442`), a profile or inventory not `completed` (`444-462`), a store not `completed`/`not_present`/`skipped` (`484-490`), a member section `partial`/`failed` (`492-505`), or a store `error` diagnostic (`507-516`). It ignores arrays, so `ruleTextResolutionFailures` never lowers anything.
+- **[F]** A result with no `stores` key is complete (`478-481`). **[I]** A rule result whose profiles failed and whose stores were all `not_collected` is `failed` only because `RecordProfileJsonFailure` marked it; a rule result where no profile was written and every store is `not_collected` or `not_present`, without that call, finalizes `completed`. This contradicts "failed = nothing collected".
 
 ### 1.2 Stores and sections
 
-| Object | Writer | Status today | Attach / assign |
-|---|---|---|---|
-| Store record | `WriteFirewallRuleStatusJson` `1598-1700` | `not_present` `1618`; load failure via `SetJsonStoreLoadFailure` `395-421`; `skipped` `1627`; otherwise `completed` `1632` | `ruleDetails` (no status) set at `1699`; store appended `1702` |
-| `applicationAnalysis` | `WriteApplicationAnalysisJson` `1703-1789` | `skipped` (WOW64) `1765`; `partial` when there are `uncheckedApplicationRules` `1770-1773`; otherwise `completed` | `1788` |
-| `packageAnalysis` | `WritePackageAnalysisJson` `1792-1893` | `failed` (`app_packages_not_loaded`) `1799-1812`; `partial` when a family-name SID failed `1844-1851` | `1812`, `1892` |
-| `userOwnerAnalysis` | `WriteUserOwnerAnalysisJson` `2052-2142` | `partial` only when `localProfileCheck == Failed` `2065-2068` | `2142` |
-| `filterRankings` | `WriteFilterRankingsJson` `2160-2219` | `failed`/`completed` from `filtersLoadResult` `2168` | `2183`, `2218` |
-| `duplicateAnalysis` | `WriteDuplicateAnalysisJson` `2237-2292` | always `completed` `2252` | `2291` |
-| `ruleTextResolutionFailures` | `WriteRuleTextResolutionFailuresJson` `2497-2531` | array, no status; written in summary and verbose | `2530` |
-| `cleanup` | `WriteCleanupJson` `2534-2701` | `partial` only when interrupted `2685` | `2700` |
-| Inbound store | `WriteInboundProfileAnalysisJson` `2335-2495` | section `completed` `2381`; store `not_present`/`completed` `2487-2489`, set **after** the section is attached `2485` | appended `2491` |
-| Interrupted store | `WriteStoreInterruptedJson` `2756-2805` | new record `failed` `2791`, or `completed` -> `partial` `2794-2798` | |
+| Object | Written at | Status today |
+|---|---|---|
+| Rule store (analyze, clean) | `WriteFirewallRuleStatusJson` `ProfileJsonReport.cpp:1598-1706` | `not_present` (RSOP, `FILE_NOT_FOUND`, no `diagnostics`, `1620-1624`); load failure via `SetJsonStoreLoadFailure` (`1625-1628`, `404-421`); `skipped` + `reason store_cannot_be_modified_locally` (`1629-1633`); else `completed` (`1636`), with `ruleCount 0` when not analyzed (`1637-1640`). Appended at `1705`. Never lowered by its sections. |
+| Interrupted store | `WriteStoreInterruptedJson` `2811-2849` | New record `failed` (`2834`); existing `completed` -> `partial` (`2838-2841`); adds `store_analysis_interrupted`. |
+| `applicationAnalysis` | `1709-1793` | `skipped` under WOW64 (`1769-1770`); `partial` when `uncheckedApplicationRules` is non-empty (`1775-1777`). |
+| `packageAnalysis` | `1796-1907` | `failed` when packages were not loaded (`1804-1817`); `partial` on a family-name SID failure (`1847-1855`). Rule package-ID failures do not lower it. |
+| `userOwnerAnalysis` | `2052-2189` | `partial` when `uncheckedSidRules` is non-empty or the local-profile check failed (`2070-2075`). |
+| `filterRankings` | `2203-2264` | its own status, attached at `2227`/`2263`. |
+| `duplicateAnalysis` | `2278-2335` | always `completed` (`2295`). |
+| `cleanup` | `WriteCleanupJson` `2593-2760` | `partial` only when interrupted (`2728`); a failed deletion leaves it `completed`. |
+| `ruleTextResolutionFailures` | `2551-2577` | an array; attached through `GetJsonStoreObject` (`2576`). |
+| Inbound store | `WriteInboundProfileAnalysisJson` `2379-2535` | `not_present` or `completed` (`2530-2532`), `diagnostics []` (`2533`), appended at `2534`. |
+| `inboundRuleAnalysis` | same, `2424` | always `completed`; schema `const completed` (`schemas\analyze-inbound-rules.schema.json:84-86`). |
 
-### 1.3 Console
+- **[F]** Sections are attached with `GetJsonStoreObject(command, storeType).SetNamedValue(key, section)` at `ProfileJsonReport.cpp:1792`, `1816`, `1906`, `2188`, `2227`, `2263`, `2334`, `2576` and `2744`. `GetJsonStoreObject` throws `E_UNEXPECTED` when the store record is missing (`384-389`).
+- **[F]** In `-analyze-rules`/`-clean-rules`, the store record is written in `CheckForRulesWithErrorStatus` (`FirewallRules.cpp:1254`), then rule text (`1257-1259`), then the sections.
+- **[F]** In `-analyze-inbound-rules`, the store record is appended by `WriteInboundProfileAnalysisJson` (`FirewallRules.cpp:1433`) **before** `ReportRuleTextResolutionFailures` (`1434`); the catches are at `1436-1448`.
 
-- **[F]** No JSON writer prints.
-- **[F]** The console prints come from `FirewallRules.cpp`:
+### 1.3 Derivation evidence
 
-  | Output | Lines |
-  |---|---|
-  | Rankings | `273-274` |
-  | Duplicates | `294-297` |
-  | Applications | `308-311` |
-  | Packages | `334-337` |
-  | Owners | `554-557` |
-  | Rule text (`ReportRuleTextResolutionFailures`) | `573-578` |
-  | Status | `595` |
-  | Inbound | `1422-1432` |
-  | Deletion prompts | `DeleteUnresolvedUserAccountRules`, `UserOwnerAnalysis.cpp:~180-300` |
+- **[F]** `SetJsonPackageIdentity` (`ProfileJsonReport.cpp:66-97`) writes `packageId`, `packageIdSource`, `packageIdError` (only when `FAILED`, `89-92`) and `packageFamilyName`. It is called for every rule entry in all three commands.
+- **[F]** `ProcessPackageIdentity` (`NormalizedFirewallRule.cpp:873-914`) derives the package ID when the rule has only a family name: `DeriveAppContainerSidFromAppContainerName` (`898-899`), then `ConvertSidToStringSidW` (`903`); the convert failure is `E_UNEXPECTED` or `HRESULT_FROM_WIN32(gle)` (`910`). Both go into `RulePackageIdentity::packageIdError` (`RulePackageIdentity.h:30`), so the failing API is lost.
+- **[F]** Owner resolution: `ProcessLocalUserSid` (`NormalizedFirewallRule.cpp:1588-1690`) records failures with `RecordUserOwnerLookupFailure` (`1485-1506`; calls at `1607`, `1646`, `1688`), which sets `resolve_name_failure`, `resolve_name_error` and, for an expected outcome only, `successfully_resolved_user_name = false` (`NormalizedFirewallRule.h:239-242`, `387-392`). `GetUserOwnerLookupFailureKind` classifies (`NormalizedFirewallRule.cpp:1443`); `GetUserOwnerLookupApiName` maps the step to `ConvertStringSidToSid` or `LookupAccountSidW` (`UserOwnerAnalysis.cpp:60-73`).
+- **[F]** Inbound rule entries are written only with `-verbose` (`ProfileJsonReport.cpp:2429`, `2463`), with `contents` from `GetRuleContentFields` (`NormalizedFirewallRule.cpp:2273`); an unresolved owner is `"<SID> (not resolved)"` (`2316`). Inbound entries have no owner SID key and no owner error.
+- **[F]** Installed-package SIDs: `ResolveAppContainerNameToSid` (`AppContainers.h:98-160`) calls `RecordSidError(type, hr)` after a failed derive (`110`) or convert (`125`); `RecordSidError` keeps only the HRESULT (`85-96`). Every writer uses the operation `derive_app_container_sid` (`ProfileJsonReport.cpp:1877`, `AppPackageReferenceAnalysis.cpp:113`).
 
-- 14.1 and 14.2 change JSON only. section 8 (item C, and C2/C3 if approved) changes the console, and the change is stated exactly there.
+### 1.4 Console
+
+- **[F]** The JSON writers only build `JsonObject`s; none prints. The console text for these sections comes from `Print*` functions (for example `PrintRuleTextResolutionFailures`, `FirewallRules.cpp:576`; `PrintInboundProfileAnalysis`, `1425-1430`; `PackageAnalysis.cpp:69` and later) that read the analysis structs, not the JSON.
 
 ---
 
-## 2. Status rollup design (14.1)
+## 2. 14.1 design: status rollup
 
-### 2.1 Rule being implemented
+### 2.1 The rule
 
-- **At every level:**
-  - `completed` = nothing failed;
-  - `partial` = something failed, but some data was collected;
-  - `failed` = nothing was collected.
-- **Store whose rules were read:** it becomes `partial` when either
-  - one of its sections is `partial` or `failed`, or
-  - it records a property derivation failure (`ruleTextResolutionFailures`, or 14.2's `propertyDerivationFailures`, is non-empty).
-- **Stores that were not read:** `not_present`, `not_collected`, `failed` and `skipped` stores are never lowered.
+At every level: **`completed`** = nothing failed; **`partial`** = something failed, but some data was collected; **`failed`** = nothing was collected. Expected outcomes (a missing file, `ERROR_NONE_MAPPED`, a malformed SID) are findings, not failures (Q1). `not_present` is not collected data (Q3). Every rule-text failure is a failure (Q2).
 
-**Interpretation needing confirmation (Q1):** an expected outcome of a lookup is a finding, not a failure. Examples: the file does not exist, the account does not exist, the SID string is malformed. A failure is an operational error that kept the property from being derived (section 4.3).
+### 2.2 Store rollup
 
-### 2.2 Shared rollup
-
-The helper is file-local in `ProfileJsonReport.cpp`, after `GetJsonStoreObject` (`384-390`):
+New file-local helpers in `ProfileJsonReport.cpp`, after `GetJsonStoreObject` (`384-389`):
 
 ```cpp
-// Lowers a completed store to partial when one of its sections is partial or failed, or when it records a
-// property that could not be derived. The sections keep their own status. Reads only the store's own members.
-void
-RollUpJsonStoreStatus(const JsonObject& store)
-{
-    if (store.GetNamedString(L"status") != L"completed")
-    {
-        return;
-    }
-    for (const auto& member : store)
-    {
-        const auto value = member.Value();
-        const std::wstring_view key = member.Key();
-        const bool lowers =
-            value.ValueType() == JsonValueType::Object
-                ? [&] {
-                      const auto section = value.GetObject();
-                      if (!section.HasKey(L"status")) return false;
-                      const std::wstring_view status = section.GetNamedString(L"status");
-                      return status == L"partial" || status == L"failed";
-                  }()
-                : value.ValueType() == JsonValueType::Array &&
-                      (key == L"ruleTextResolutionFailures" || key == L"propertyDerivationFailures") &&
-                      value.GetArray().Size() > 0;
-        if (lowers)
-        {
-            store.SetNamedValue(L"status", String(L"partial"));
-            return;
-        }
-    }
-}
+// lowers a completed store to partial when a member section failed or a derivation failed
+static void
+RollUpJsonStoreStatus(const JsonObject& store);
 
-void
-SetJsonStoreSection(PCWSTR command, FW_STORE_TYPE storeType, PCWSTR key, const IJsonValue& section)
-{
-    const auto store = GetJsonStoreObject(command, storeType);
-    store.SetNamedValue(key, section);
-    RollUpJsonStoreStatus(store);
-}
+// attaches a section, or a failure list, to the store record, then rolls up its status
+static void
+SetJsonStoreSection(PCWSTR command, FW_STORE_TYPE storeType, PCWSTR key, const IJsonValue& value);
 ```
 
-**Call sites.** In every case the rollup runs after the store's initial status has been set:
+- `RollUpJsonStoreStatus` changes only a `completed` store, to `partial`, when:
+  - a member object has `status` `partial` or `failed`; or
+  - `ruleTextResolutionFailures` or `propertyFailures` (section 3.2) is non-empty.
+- It never raises a status, and never changes `failed`, `not_collected`, `not_present`, `skipped` or `partial`.
+- `SetJsonStoreSection` replaces `GetJsonStoreObject(...).SetNamedValue(...)` at `ProfileJsonReport.cpp:1792`, `1816`, `1906`, `2188`, `2227`, `2263`, `2334`, `2576` and `2744`, and at the new `propertyFailures` writer.
+- `WriteInboundProfileAnalysisJson` calls `RollUpJsonStoreStatus(store)` after setting the status (`2530-2532`), before the append (`2534`), so a `partial` `inboundRuleAnalysis` lowers the store.
+- **[I]** Inbound order matters: the rule-text list is attached after the inbound store is appended (`FirewallRules.cpp:1433-1434`), so it must go through `SetJsonStoreSection`, not a one-time rollup.
+- `IsJsonResultComplete` (`492-505`) keeps its section check; with the rollup, a `partial` store already lowers the result through `484-490`.
 
-| Writer | Change |
+### 2.3 Cleanup
+
+- `WriteCleanupJson` status (`ProfileJsonReport.cpp:2728`): `FAILED(interruption) || counts.failed > 0 || <an action record with a failed derivation> ? partial : completed` (the third term is section 3.8).
+- No new diagnostic: the evidence is each action's `outcome: failed` plus `error`, and `counts.failedCount` (one fact, one place).
+- `cleanupSummary` is unchanged.
+
+### 2.4 Inbound section status
+
+- `inboundRuleAnalysis.status` (`ProfileJsonReport.cpp:2424`) is `partial` when any rule the analysis examined (every `entry.rule` in `analysis.groups`) has a failed derivation; otherwise `completed`.
+- A failed derivation is: a rule-text failure (14.1), a package-ID derivation failure, or an operational owner-lookup failure (14.2). An expected owner outcome is not one.
+- New pure helpers, testable without JSON, in `NormalizedFirewallRule.h`/`.cpp` next to `GetRuleTextResolutionFailures` (`NormalizedFirewallRule.h:447`):
+
+```cpp
+// true when an entry's name or description failed to resolve, or its package ID could not be derived:
+// exactly the entries SetJsonRuleText/SetJsonPackageIdentity write nameResolution, descriptionResolution or
+// packageIdFailures for
+bool
+EntryHasDerivationFailure(const std::optional<RulePackageIdentity>& packageIdentity, const RuleText& ruleText) noexcept;
+
+// EntryHasDerivationFailure for the rule, or an operational (not expected) owner-lookup failure
+bool
+RuleHasDerivationFailure(const NormalizedFirewallRule& rule) noexcept;
+```
+
+- A failed rule text is `RuleTextStatus::Failed` on `ruleText.name` or `ruleText.description` (`NormalizedFirewallRule.h:75-87`, `102-119`); a failed package ID is `packageIdentity.has_value() && FAILED(packageIdentity->packageIdFailure)` (section 3.5).
+
+- Deleted rules (`excludedDeletedRuleCount`, `InboundProfileAnalysis.cpp:345`) are not examined and do not lower the section; their failures still appear in the store lists, which lower the store.
+- Schema: `inboundRuleAnalysis.status` becomes `enum [completed, partial]` (links in section 3.8.2).
+- [F] Public rules named in `matchedPublicRules` are themselves examined: every `IncludesPublic` rule is added to a group (`InboundProfileAnalysis.cpp:351-354`), so the section rule of 3.8 adds nothing for inbound.
+
+### 2.5 Result finalization (rule commands)
+
+In `FinishProfileJsonReport`, for a result whose `command` is `analyze_rules`, `clean_rules` or `analyze_inbound_rules`:
+
+```cpp
+// nothing collected: no profile written, and no store completed or partial (not_present is not data, Q3)
+if (!JsonRuleResultCollectedData(result))          -> failed
+else if (marked failed || !IsJsonResultComplete)   -> partial
+else                                               -> completed
+```
+
+- `JsonRuleResultCollectedData(const JsonObject& result)` (file-local): `data.firewallProfiles` is non-empty, or any store has status `completed` or `partial`. A `skipped` clean store is not collected data; a `completed` store with `ruleCount 0` is (its rules were read).
+- A result `RecordProfileJsonFailure` marked `failed` becomes `partial` when stores were collected; its result diagnostic is unchanged.
+- Other commands keep today's code (Batch C, Q8).
+
+### 2.6 Run finalization
+
+[R] Apply the new rule only when every result is a rule-command result (option B). Runs with any other command keep today's logic until Batch C, because those commands' result statuses do not follow the rule yet (they start `partial`, `GetJsonResultObject:313`, and are finalized by special cases, `IsJsonResultComplete:464-476`).
+
+| Condition (rule-only run) | Run status |
 |---|---|
-| The 9 attach calls in section 1.2 (`1788, 1812, 1892, 2142, 2183, 2218, 2291, 2530, 2700`) | Become `SetJsonStoreSection(...)` |
-| `WriteFirewallRuleStatusJson` | `RollUpJsonStoreStatus(store)` just before the append at `1702`. It is a no-op today (`ruleDetails` has no status), but it covers that path for the future |
-| `WriteInboundProfileAnalysisJson` | `RollUpJsonStoreStatus(store)` after the status assignment at `2487-2489` and before the append at `2491` |
-| 14.2's `WritePropertyDerivationFailuresJson` | Goes through `SetJsonStoreSection` |
+| not `StoppedEarly`, exit code 0, every result `completed`, no top-level diagnostic | `completed` |
+| otherwise, and any result collected data (`completed` or `partial`) | `partial` |
+| otherwise | `failed` |
 
-- **One result, no re-query.** The rollup reads only JSON objects the writers have just built from their single analysis result, already in memory. Nothing is derived again, and the firewall, registry, WFP and package inventory are not queried again. It is idempotent.
-- **`WriteStoreInterruptedJson`:** unchanged. It only lowers `completed` (`2794-2798`), so a store the rollup already made `partial` keeps `partial` and still gets `store_analysis_interrupted`.
-- **`IsJsonResultComplete`:** unchanged. Its section walk (`492-505`) becomes redundant for these commands but still guards other commands.
-
-### 2.3 Rule text failures now lower the store (B1)
-
-- **[F]** `ruleTextResolutionFailures` is written in summary and verbose (`2510-2531`, called from `ReportRuleTextResolutionFailures`, `FirewallRules.cpp:573-578`, and inbound `1433`). Through the rollup, a non-empty array makes the store `partial`, and through `IsJsonResultComplete` (`484-490`) the result `partial`.
-- **[I] Real-world effect:** any machine with a rule whose string resource cannot be loaded (for example, an app that was uninstalled) now reports a `partial` store, result and run where today it reports `completed`. This follows the decision, but it is a visible change; see Q2.
-
-### 2.4 Cleanup (B2)
-
-- **`WriteCleanupJson` `2683-2685`:**
-  `status = FAILED(interruption) || counts.failed > 0 ? partial : completed`.
-  - The counts are computed from `CountCleanup`, which already reads `DeletionOutcome::Failed` (`RuleDeletion.h:~114-130`), so no new data is needed.
-- **No new diagnostic.** The evidence is already written in summary and verbose:
-  - each failed action has `outcome: failed` plus `error` (`2649-2658`, `2676-2679`);
-  - the section has `counts.failedCount` (`534`).
-- **Not failures** (user choices, not errors): declined, skipped and `end_of_input`.
-- The store becomes `partial` through `SetJsonStoreSection` (`2700`).
-- **[I]** The run is already `partial` today: a failed deletion calls `RecordOperationFailure`, so the exit code is nonzero (`UserOwnerAnalysis.cpp:289-294`).
-
-### 2.5 Result `failed` only when nothing was collected (B3)
-
-- **Change in `FinishProfileJsonReport` (`1411-1419`):** for results whose command is `analyze_rules`, `clean_rules` or `analyze_inbound_rules`:
-  - when the result is `failed` but `JsonRuleResultCollectedData(result)` is true, the "failed stays failed" rule no longer applies;
-  - the result then takes `partial`, because `IsJsonResultComplete` is false while the result diagnostic is present.
-- **`JsonRuleResultCollectedData`** is true when either
-  - `data.firewallProfiles` is non-empty, or
-  - any `data.stores[]` has status `completed` or `partial`.
-- **Not counted as collected:** `not_present` (Q3: is "the RSOP file is absent" collected data?), `skipped`, `not_collected` and `failed`.
-- `RecordProfileJsonFailure` is unchanged and still marks the result `failed` when called. The decision moves to finalization because the stores are written after the failure (`FwDiagnose.cpp:724-728`).
-- **Other commands are unchanged.** `list_app_packages` `1974`, `analyze_wfp` `3254, 3317`, and `shields_up_change` `3448` are out of item 14's scope; see Q8.
-
-### 2.6 Run level (mandatory in 14.1)
-
-- **[F]** The run is `failed` whenever it `StoppedEarly` (`1429`).
-- **[F]** `status-analyze-stopped-early` expects `{result completed, run failed}` (`ProfileJsonReportTests.cpp:6184-6186`).
-- **Change** (`FinishProfileJsonReport` `1426-1431`): the run is
-  - `failed` only when nothing was collected: no result is `completed` or `partial`, and `JsonRuleResultCollectedData` is false for every rule-command result;
-  - `partial` when it stopped early (or otherwise failed) after collecting data;
-  - `completed` as today.
-- This uses only the result objects already finalized above it: one pass, no re-query.
-- **Tests:**
-  - `status-analyze-stopped-early` changes to `{result completed, run partial}`;
-  - add a stopped-early case with no data collected, which gives run `failed`;
-  - update the envelope tests that assert run `failed` after a stop with data.
+- A run with no results keeps today's logic.
+- **Effect on tests** (`tests\ProfileJsonReportTests.cpp`): `status-analyze-stopped-early` `{completed, failed}` -> `{completed, partial}` (`7065-7067`); `status-analyze-profile-failure` `{failed, partial}` -> `{partial, partial}` (`7197-7207`); `analyze-rules-empty-access-denied` stays `partial` (`6600-6602`), because the run has no results and keeps today's logic (bullet above); `analyze-rules-empty-stopped-early` stays `failed` (`6604-6606`). Under option B, the `list_app_packages`, `analyze_app_package_rules`, WFP and Shields Up assertions (`1832-1838`, `2022-2029`, `2594-2597`, `2843`, `3259`, `7284-7292`) do not change.
 
 ### 2.7 Schema (14.1)
 
-| File | Change |
-|---|---|
-| `analyze-rules.schema.json` `ruleStoreBase` (`39-160`) | Rewrite the description (`40`). Add `allOf[3]`: `if {status: const completed}` `then`  -  each of `applicationAnalysis`, `packageAnalysis`, `userOwnerAnalysis`, `filterRankings`, `duplicateAnalysis` has `properties.status.not.enum [partial, failed]`, and `ruleTextResolutionFailures` (plus 14.2's `propertyDerivationFailures`) has `maxItems: 0` |
-| `clean-rules.schema.json` `cleanRuleStore` (`32-40`) | Add an `allOf` with the same `if completed then cleanup.status not partial` |
-| `clean-rules.schema.json` `cleanup` (`72-128`) | `then`: replace `required diagnostics, minItems 1` with `anyOf [ {required diagnostics, diagnostics.minItems 1}, {counts.failedCount.minimum 1} ]`. `diagnostics.items.code` stays `const cleanup_interrupted`. `else` adds `counts.failedCount const 0` |
-| `analyze-inbound-rules.schema.json` `inboundStore` (`22-77`) | Add `allOf`: `if completed then ruleTextResolutionFailures maxItems 0` (and `propertyDerivationFailures` in 14.2). `inboundRuleAnalysis.status` (`84-86`) changes from `const completed` to `enum [completed, partial]`. Add `if ruleTextResolutionFailures minItems 1 then inboundRuleAnalysis.status const partial` (section 4.4), plus the completed-store rule that `inboundRuleAnalysis.status` is not `partial` |
-| `fwdiagnose-report.schema.json` | No change. Result-status derivation is "checked by the tests instead" (`:5`) |
+All keywords used are on the validator allow-list (`tests\Test-FwDiagnoseJsonSchemas.ps1:76-81`).
 
-**[F]** Every keyword used (`anyOf`, `minimum`, `maxItems`, `not`, `if`/`then`/`else`) is on the validator's allow-list (`tests\Test-FwDiagnoseJsonSchemas.ps1:76-82`).
+- `analyze-rules.schema.json` `ruleStoreBase` (`39-156`), new `allOf[3]`: `if` `status const completed`, `then` each section property (`applicationAnalysis`, `packageAnalysis`, `userOwnerAnalysis`, `filterRankings`, `duplicateAnalysis`) has `properties.status.not.enum [partial, failed]`, and `ruleTextResolutionFailures` and `propertyFailures` have `maxItems 0`.
+- `clean-rules.schema.json` `cleanRuleStore` (`32-40`): `allOf` [`$ref ruleStoreBase`, `if status const completed then properties.cleanup.properties.status.const completed`].
+- `clean-rules.schema.json` `cleanup` (`73-135`): `then` (status `partial`) becomes `anyOf` [`required diagnostics` with `minItems 1` and `code const cleanup_interrupted`, `properties.counts.properties.failedCount.minimum 1`, `properties.actions.contains $ref #/$defs/cleanupActionWithFailedDerivation` (section 3.8.2)]; `diagnostics`, when present, still holds only `cleanup_interrupted`. `else` (status `completed`) keeps `not required diagnostics` and adds `counts.failedCount const 0` and `properties.actions.not.contains $ref #/$defs/cleanupActionWithFailedDerivation`.
+- `analyze-rules.schema.json` `duplicateAnalysis.status` (`933-935`) becomes `enum [completed, partial]` (section 3.8.2).
+- `analyze-inbound-rules.schema.json` `inboundStore` (`22-80`): `if status const completed then` `ruleTextResolutionFailures` and `propertyFailures` `maxItems 0`, and `inboundRuleAnalysis.properties.status.const completed`. `inboundRuleAnalysis.status` (`84-86`) becomes `enum [completed, partial]`.
+- Result and run statuses are already `enum`s that include all three values; no schema change.
 
-### 2.8 Captures and tests regenerated in 14.1 (non-blocking point)
+### 2.8 Captures and tests (14.1, with the deferred capture fixes)
 
-The new invariants intentionally invalidate current captures. Regenerate them in the same batch:
+The deferred follow-up "existing captures that break the classification rule" (`JSON-OUTPUT-PLAN.md`, "Where we left off"; `TESTING-PLAN.md`, JSON schemas) is folded in, because 14.1 rewrites these captures anyway:
 
-| Test or capture | Today | After |
-|---|---|---|
-| G1(a) `TestAnalyzeRulesProductionOrderJson` (`~3660-3714`) | Asserts run, result and store all `completed` with one `ruleTextResolutionFailures` entry (`3690-3705`) | Store, result and run `partial`. Either keep the failure and change the assertions, or drop the failure from (a) and keep (a) as the all-completed case, moving the failure to its own capture. **Recommend:** the latter |
-| G1(b) (`3726-3807`) | Store `partial` via interruption | Unchanged |
-| G1(c) (`3809-3842`) | `result == failed` | Store `partial` (packages not loaded) and **result `partial`** (a profile and a store were collected) |
-| New G1(d) |  -  | Profile failure before any profile, and no store data: result `failed` |
-| `status-analyze-profile-failure` (`6317-6327`, Helper) | `{failed, partial}` | `{partial, partial}` (stores were written); the message changes |
-| `rule-text-resolution-failures-summary` (`~1536`) | | Store and result `partial` |
-| `status-analyze-*` section helpers (`6236-6290`) | | Add a store-status assertion: the family-name SID failure makes the store `partial`; the full-name failure (info) leaves it `completed` |
-| `TestCleanRulesProductionOrderJson` | | Add a failed deletion: `cleanup` `partial`, store `partial`, and no `cleanup_interrupted` |
+- `TestAnalyzeRulesProductionOrderJson` (`tests\ProfileJsonReportTests.cpp:3654`) and `TestCleanRulesProductionOrderJson` (`3941`) write all ten stores in production order, not a subset.
+- Summary captures write `filterRankings.limit` 3, as production does without `-verbose` (`FilterRanking.cpp:137`).
+- G1(a) findings match its rules: package findings only on rules with a package ID or family name, owner findings only on rules with an owner, and one duplicate set for identical rules. Per-user application paths use `%HOMEPATH%`, `%USERNAME%` or `%ONEDRIVE%` (`NormalizedFirewallRule.cpp:682`), not `%LOCALUSERPROFILE%`.
+- G2 (`TestCleanRulesProductionOrderJson`, `tests\ProfileJsonReportTests.cpp:3941`; the `degraded` capture at `3858` is the analyze-rules G1(b) scenario, not G2): the findings and cleanup actions name rules whose backing `NormalizedFirewallRule`s do not support them. "Owner rule" (`3959`) and "Profile rule" (`4010`) have no owner, yet have owner findings (`3972-3980`, `4013-4022`) and owner cleanup actions (`3993-3996` declined `UnresolvedUserOwner`; `4030-4035` succeeded `MissingLocalProfile`). [R] Repair the backing rules so the existing findings and actions follow from them; the action kinds, counts and assertions stay:
+  - "Owner rule": `SetOwnerLookupFailure(local, 1, L"not-a-sid", UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(ERROR_INVALID_SID))`, an expected outcome (`NormalizedFirewallRule.cpp:1447-1451`) that matches the `unresolvedSidRules` finding and the `UnresolvedUserOwner` action.
+  - "Profile rule": owner `S-1-5-21-1-2-3-1002` resolved to `CONTOSO\alice`, as the `setOwner` lambda does (`4468-4475`), matching `missingLocalProfileRules` and the `MissingLocalProfile` action; `is_rule_deleted = true`, because its deletion succeeded.
+  - "Missing app rule" (`3958`): `RecordFileLookupFailure(..., HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))` to match its finding (`3965-3971`), and `is_rule_deleted = true` for its succeeded deletion (`3988-3992`).
+  - `SetOwnerLookupFailure` (`4900-4910`) and `SetApplicationLookupFailure` (`4887-4892`) are defined after G2; move them above `TestCleanRulesProductionOrderJson` (with `ProductionOrderStore`, `3348`).
+  - Alternative: remove both owner findings and both owner actions and lower the counts (`localUserOwnerRuleCount`, `cleanupSummary`, candidate/attempted counts) and their assertions; this loses the only production-order coverage of the two owner action kinds.
+  - Summary `limit` 3 (`4052`, `4067` write 10 in both modes).
+- [R] G1(a) (`complete`, `3771`) stays all-`completed`: its rule-text failure moves to its own capture (`analyze-rules-production-rule-text-*`), which shows store, result and run `partial`. In that capture the failed rule is also one rule of a duplicate set, so `duplicateAnalysis` is `partial` too (section 3.8, example 6.2).
+- Section statuses in every existing capture and unit test are re-derived from the section rule (section 3.8): a section that writes, in any mode, an entry with `nameResolution`, `descriptionResolution` or `packageIdFailures` is `partial`. Known case: `TestRuleTextResolutionJson` (`tests\ProfileJsonReportTests.cpp:1307`) writes cleanup records with failed rule text (`1391-1409`), so its `cleanup` becomes `partial`; any assertion on that status changes.
+- New G1(d): a profile failure with no store collected gives result `failed`. The existing `profile-failure` capture (`3913`) has stores, so it becomes result `partial`.
+- G2 already has one failed deletion (`4003`), so under 14.1 its Local store's `cleanup` and the store become `partial`. A separate `clean-rules-production-failed-deletion-*` capture is still added with no other failure, so the cleanup rule is shown alone.
+- New unit test for the owner deduplication (section 3.2): a `-clean-rules` store where "Missing app rule" is deleted (`is_rule_deleted = true`) and also has an operational owner failure (`SetOwnerLookupFailure(..., AccountLookupFailed, HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE))`). `AnalyzeUserOwnerRules` gives no `uncheckedSidRules` entry; `GetPropertyFailures(rules, DeletedRuleLocalUserOwner)` gives one `localUserOwner` entry with `LookupAccountSidW`; after both writers the store has that entry and is `partial`. A second rule with the same owner failure that is not deleted appears only in `uncheckedSidRules`.
+- Unit checks for `RollUpJsonStoreStatus` through the writers: a `completed` store with each section `partial`/`failed`; a non-empty failure list; and stores that are `skipped`, `not_present`, `not_collected` or `failed`, which never change.
 
 ---
 
-## 3. Worked example (as in Reviews 1-7)
+## 3. 14.2 design: failed derivations keep the raw value, the API and the error
 
-### 3.1 A failed `packageAnalysis` (Local store, packages not loaded, `E_ACCESSDENIED`), with a profile read failure earlier in the run (G1(c))
+### 3.1 Audit at HEAD
+
+"Compliant" means a failure keeps the raw value plus, beside it and in summary as well as verbose, the API that failed and the error.
+
+| # | Property | Derived at [F] | Written at [F] | At HEAD | Compliant | Batch A |
+|---|---|---|---|---|---|---|
+| 1 | Rule `resolvedName`/`resolvedDescription` | `NormalizedFirewallRule.cpp:737-740` | `SetJsonRuleText` `ProfileJsonReport.cpp:185`; store list `2551-2577` | raw, `*Resolution`, store list (summary and verbose) | evidence yes; status no | 14.1 |
+| 2a | Application environment expansion | `ExpandEnvironmentStringsW` `NormalizedFirewallRule.cpp:329` (in `ExpandString`, `320-359`) | `uncheckedApplicationRules`, `reason environment_expansion_failed` + `error`, **no `operation`** (`ProfileJsonReport.cpp:1747-1752`); schema allows `operation` only for `file_lookup_failed` (`schemas\analyze-rules.schema.json:341-345`, `412-428`) | section `partial` | **no** (API missing) | 3.10 |
+| 2b | Application file lookup | `FindFirstFileExW` `NormalizedFirewallRule.cpp:1565`; `RecordFileLookupFailure` `1466`, `1577` | `file_lookup_failed`, `operation FindFirstFileExW`, `error` (`ProfileJsonReport.cpp:1740-1746`); unchecked list in summary | operational -> unchecked, section `partial` (14.3) | yes (analyze, clean) | none |
+| 3 | Local user owner (analyze, clean) | `ProcessLocalUserSid` `1588-1690` | `uncheckedSidRules` with `operation` + `error` (`ProfileJsonReport.cpp:2133-2146`), summary and verbose | operational -> unchecked, section `partial` (14.3) | yes, except `-clean-rules` rules deleted for a missing application before the owner analysis, which `AnalyzeUserOwnerRules` skips (`UserOwnerAnalysis.cpp:88-92`) and so appear nowhere | 3.2 |
+| 4 | `missingLocalProfileRules[].domain/user` | same | `userOwnerAnalysis` verbose list | written only when resolved | n/a | none |
+| 5 | Rule status category | `CheckForRulesWithErrorStatus` | `ruleDetails` (`1641-1700`) | raw `status`/`statusHex`; no failure path | yes | none |
+| 6 | Profile coded values | profile reader | profile writer | unknown: raw `code` + warning; read failure: `null` + `policy_property_read_failed` | yes | none |
+| 7 | `keepChoice.choices` | `DuplicateAnalysis.cpp` | `ProfileJsonReport.cpp:2632-2662` | raw text, `choiceRuleIds`, store list | yes | none |
+| 8 | `filterRankings[].ruleName` | `FilterRanking.cpp` | `ProfileJsonReport.cpp:2237` | raw; covered by the store list (Q6) | yes | none |
+| 9 | Inbound non-user `contents`, flags | `GetRuleContentFields` `NormalizedFirewallRule.cpp:2273` | `ProfileJsonReport.cpp:2480-2496` | formatting of raw fields; no failure path | yes | none |
+| A | Rule `packageId` from `packageFamilyName` | `NormalizedFirewallRule.cpp:873-914` | `SetJsonPackageIdentity` `ProfileJsonReport.cpp:66-97` | `packageIdError` only; API lost; most entries verbose only; no section or store effect | **no** | 3.3, 3.4 |
+| B | Inbound owner (`contents.user`) | `ProcessLocalUserSid`; `NormalizedFirewallRule.cpp:2302-2317` | `ProfileJsonReport.cpp:2491-2496` (verbose only) | `"<SID> (not resolved)"`; no API, no error, nothing in summary; inbound has no `userOwnerAnalysis` | **no** | 3.3, 3.4 |
+| 10 | Installed-package SIDs | `AppContainers.h:98-160` | `ProfileJsonReport.cpp:1867-1890`; `AppPackageReferenceAnalysis.cpp:105-165` | `operation` always `derive_app_container_sid`, even for the convert step | **no** | 3.6 |
+| C | Local-profile SID list | `FirewallRules.cpp` | - | fixed by 14.0 (`ede704e`) | yes | none |
+
+Non-compliant at HEAD: 2a (API name), A, B, 10, and the status half of row 1 (14.1).
+
+### 3.2 `propertyFailures`: decision
+
+[R] **Keep a store-level list, narrowed to the facts nothing else records.** Without it, a summary report has no evidence for rows A and B: rule entries in `packageAnalysis` and inbound are verbose-only (`ProfileJsonReport.cpp:1861-1866`, `2463`), and the store would be `partial` with no reason.
+
+| Property | Commands | Entries | Why not elsewhere |
+|---|---|---|---|
+| `packageId` | all three | every rule in the store whose package-ID derivation failed | no section owns rule package IDs; entries are verbose only |
+| `localUserOwner` | `analyze_inbound_rules`: every rule; `clean_rules`: rules deleted before the owner analysis; `analyze_rules`: none | every rule whose owner lookup failed with an **operational** error **and** that `userOwnerAnalysis.uncheckedSidRules` does not hold | inbound has no `userOwnerAnalysis`; `-clean-rules` deletes missing-application rules (`FirewallRules.cpp:1279-1292`) before `CheckUnresolvedUserAccountRules` (`1298-1301`), and `AnalyzeUserOwnerRules` skips deleted rules (`UserOwnerAnalysis.cpp:88-92`) |
+
+- **Deduplication is by actual coverage, not by command.** A fact is written in the store list only when no 14.3 list holds it. In `-analyze-rules` every rule reaches `AnalyzeUserOwnerRules`, so the list has no `localUserOwner` entries. The console and the deletions do not change.
+- Not included: application file lookups and expansion failures (14.3 `uncheckedApplicationRules`), rule text (`ruleTextResolutionFailures`), expected owner outcomes (findings, Q1).
+- `packageId` entries cover every rule in the store, like `ruleTextResolutionFailures` (`FirewallRules.cpp:575`), including rules later deleted and, in inbound, non-inbound rules.
+- Always written for rule stores that reached analysis (the key can be filled), in summary and verbose, next to `ruleTextResolutionFailures`; omitted on `not_present` inbound stores (section 5).
+- Entry: `{ruleId, property, raw, diagnostic}`. `raw` is the family name (`packageId`) or the owner SID string (`localUserOwner`).
+- New pure function in `NormalizedFirewallRule.h`/`.cpp`, next to `GetRuleTextResolutionFailures` (`NormalizedFirewallRule.h:426-447`):
+
+```cpp
+enum class DerivedProperty : uint8_t { PackageId, LocalUserOwner };
+enum class PropertyFailureScope : uint8_t
+{
+    PackageId,                  // analyze_rules, clean_rules: every rule
+    PackageIdAndLocalUserOwner, // analyze_inbound_rules: every rule
+    DeletedRuleLocalUserOwner,  // clean_rules, after the owner analysis: owners of rules with is_rule_deleted
+};
+
+struct PropertyFailure
+{
+    std::optional<std::wstring> ruleId;
+    DerivedProperty property{DerivedProperty::PackageId};
+    std::wstring raw;
+    PCWSTR operation{};   // the literal API name
+    HRESULT error{S_OK};
+};
+
+// in rule order
+std::vector<PropertyFailure>
+GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFailureScope scope);
+```
+
+- Writer `WritePropertyFailuresJson(policy, failures, command)` in `ProfileJsonReport.cpp`. It appends the entries to the store's `propertyFailures` array, creating the array when it is missing, and attaches it through `SetJsonStoreSection`, so the store rolls up after each call. It does nothing for a `not_present` inbound store (section 5).
+- First call: from `ReportRuleTextResolutionFailures` (`FirewallRules.cpp:573-578`), which already runs for every analyzed store in all three commands (`1257-1259`, `1434`), with scope `PackageId` (analyze, clean) or `PackageIdAndLocalUserOwner` (inbound). It prints nothing new. The function keeps its name to limit churn; its comment is updated.
+- Second call, `-clean-rules` only: in `ProcessFirewallRules` right after `CheckUnresolvedUserAccountRules` (`FirewallRules.cpp:1300-1301`), before `DeleteUnresolvedUserAccountRules` (`1303-1315`), with scope `DeletedRuleLocalUserOwner`. At that point `is_rule_deleted` is set only by `DeleteMissingAppRules` (`ApplicationAnalysis.cpp:285`), so the entries are exactly the operational owner failures `AnalyzeUserOwnerRules` skipped. Rules deleted later (owners, `UserOwnerAnalysis.cpp:387`; duplicates, `DuplicateAnalysis.cpp:400`) were already in `uncheckedSidRules`, or had an expected outcome. No `printf`; the step name is unchanged. [I] If the missing-application deletion is interrupted, the store is already `partial` with `store_analysis_interrupted`, and the owner facts of that store are not collected.
+- Entry order: `packageId` entries in rule order (rules are sorted by name at `FirewallRules.cpp:1250`), then the appended `localUserOwner` entries in rule order.
+- Schema: a shared `propertyFailure` in `common.schema.json` `{ruleId, property enum [packageId, localUserOwner], raw, diagnostic}`, with `if property const packageId then diagnostic.properties.code.const package_id_not_derived`, else `local_user_owner_not_resolved`. `ruleStoreBase` (shared by `analyze_rules` and `clean_rules`) and `inboundStore` reference it; the schema does not forbid `localUserOwner` in `analyze_rules`, which never writes one (an analyze-only restriction would need its own store definition).
+- `PrettifyJson`: add `propertyFailures` after `ruleTextResolutionFailures` in `storeOrder` (`ProfileJsonReport.cpp:698-713`), and a `propertyFailureOrder` `{ruleId, property, raw, diagnostic}` matched by `ruleId` + `property` + `raw`, before the rule-entry order (`1219-1231`).
+
+### 3.3 Per-entry shapes
+
+**Package ID.** `SetJsonPackageIdentity` writes `packageIdFailures` instead of `packageIdError`:
+
+```json
+"packageId": null,
+"packageIdSource": "derived_from_family_name",
+"packageIdFailures": { "status": "failed", "diagnostic": { "...": "package_id_not_derived" } },
+"packageFamilyName": "Contoso.App_8wekyb3d8bbwe"
+```
+
+- Same `{status, diagnostic}` shape as `nameResolution`; `PrettifyJson` already orders 2-key `{status, diagnostic}` objects (`ProfileJsonReport.cpp:1225`).
+- Written wherever `SetJsonPackageIdentity` is, in all three commands. Key order: `packageIdFailures` replaces `packageIdError` in `ruleEntryOrder` (`793`), `inboundRuleEntryOrder` (`845`) and `cleanupActionOrder` (`919`).
+
+**Inbound owner** (verbose rule entries only, `ProfileJsonReport.cpp:2480-2521`):
+
+- `localUserOwnerSid`: the raw owner string, for every rule with an owner (Q7).
+- `userResolution {status: failed, diagnostic}`: only for an **operational** failure. An expected outcome is a finding, shown by `contents.user` `"(not resolved)"` and the raw SID beside it.
+- `contents.user` is unchanged, byte for byte.
+- Key order in `inboundRuleEntryOrder` (`836-851`): `localUserOwnerSid`, `userResolution` after `packageFamilyName`.
+
+### 3.4 New diagnostic codes
+
+Added to the end of `diagnosticCode` (`common.schema.json:83-109`), with branches `allOf[23]` and `allOf[24]` of `diagnostic`, after `local_profile_name_not_resolved` (`851-880`).
+
+| Code | Severity | `operation` | `subject` | `error` |
+|---|---|---|---|---|
+| `package_id_not_derived` | `warning` | `enum [DeriveAppContainerSidFromAppContainerName, ConvertSidToStringSidW]` | `{property: packageId, packageFamilyName}` | required |
+| `local_user_owner_not_resolved` | `warning` | `enum [ConvertStringSidToSid, LookupAccountSidW]` (as `GetUserOwnerLookupApiName` writes) | `{property: localUserOwner, localUserOwnerSid}` | required |
+
+- [R] `warning`, as for rule-text failures: the rule is reported, but one property is unknown.
+- Messages: "The package ID (app-container SID) could not be derived from the rule's package family name." and "The rule owner's account name could not be looked up because of an error; the rule owner was not checked."
+- Each is built by a helper beside `GetJsonRuleTextDiagnosticObject` (`ProfileJsonReport.cpp:131`), used by both the per-entry object and the store list.
+
+### 3.5 Recording the API
+
+- New enum in `RulePackageIdentity.h`: `enum class AppContainerSidStep : uint8_t { DeriveAppContainerSid, ConvertSidToString };` (`AppContainers.h` already includes it through `NormalizedFirewallRule.h` [I]; include it directly where used).
+- `RulePackageIdentity` (`RulePackageIdentity.h:22-31`): `packageIdError` becomes `packageIdFailure` (`HRESULT`, `S_OK` otherwise) plus `AppContainerSidStep packageIdFailedStep`. Set at `NormalizedFirewallRule.cpp:898-910`.
+- Owner: no new field; `resolve_name_failure` and `resolve_name_error` already hold the step and error (`NormalizedFirewallRule.h:240-241`).
+
+### 3.6 Row 10: installed-package SIDs
+
+- `RecordSidError(type, error, step)` (`AppContainers.h:85-96`) also stores `full_name_sid_failed_step`/`family_name_sid_failed_step` next to the errors (`63`, `68`); called with `DeriveAppContainerSid` (`110`) and `ConvertSidToString` (`125`).
+- `AppPackageRecord` (`AppPackageReferenceAnalysis.h:52-54`) gains `fullNameSidFailedStep`/`familyNameSidFailedStep`, copied at `AppContainers.cpp:87-93`. `AppContainerSidFailure` (`PackageAnalysis.h:50-55`) gains `step`, filled at `AppContainers.cpp:234-240`.
+- Operation written: `ConvertSidToStringSidW` for the convert step; `derive_app_container_sid` for the derive step and for the placeholder `E_UNEXPECTED` case (SID missing with no recorded error, `AppPackageReferenceAnalysis.cpp:143`, `156`).
+- Writers: `ProfileJsonReport.cpp:1877` and `AppPackageReferenceAnalysis.cpp:113` (inventory, also used by `list_app_packages` and `analyze_app_package_rules`, because the diagnostic is shared).
+- Schema: branch 7 (`common.schema.json:369-377` and later) `operation` `const derive_app_container_sid` becomes `enum [derive_app_container_sid, ConvertSidToStringSidW]`.
+- [I] The derive step's literal name (`DeriveAppContainerSidFromAppContainerName`) is item 15, because it renames an existing value.
+
+### 3.7 Existing operation values left for item 15 (Batch B)
+
+Batch A writes literal API names only for the new fields above and the row 10 convert step. It leaves these existing values: `derive_app_container_sid` (derive step and placeholder), `load_app_packages`, `read_profile_list`, `clean_rules`, `load_firewall_rules`, `collect_firewall_profiles`, `enumerate_wfp_filters`, `parse_string_resource_reference` and the other rule-text step names, and the store-interruption step names (for example `check_rule_status`, `FirewallRules.cpp:1170`).
+
+### 3.8 Status effects (14.2)
+
+| Failure | Section | Store | Result, run |
+|---|---|---|---|
+| Rule-text failure (14.1, Q2) | every section that writes an entry for the rule is `partial` (3.8.1) | `partial` (store list) | `partial` |
+| Rule package-ID derivation (Q11: every one) | `packageAnalysis` `partial` when the rule has a family name it counted (`PackageAnalysis.cpp:47-64`); every section that writes an entry for the rule is `partial` (3.8.1); `inboundRuleAnalysis` `partial` when the rule was examined | `partial` (store list) | `partial` |
+| Inbound operational owner failure | `inboundRuleAnalysis` `partial` when examined | `partial` (store list) | `partial` |
+| `-clean-rules` operational owner failure on a rule deleted for a missing application | unchanged: `userOwnerAnalysis` never saw the rule, and the `applicationAnalysis` and `cleanup` entries for it write no owner derivation | `partial` (store list) | `partial` |
+| Installed-package convert step | unchanged (`packageAnalysis` already `partial` for family-name failures, `ProfileJsonReport.cpp:1847-1855`) | via section | unchanged |
+
+- `PackageAnalysis` (`PackageAnalysis.h:57-66`) gains `bool packageIdFailed`, set in `AnalyzePackageRules` (`PackageAnalysis.cpp:47-64`); the writer uses it with `familyNameFailed`. `PrintPackageAnalysis` does not read it.
+
+#### 3.8.1 The section rule (decided 2026-12-10)
+
+**A section is `partial` when it writes an entry with a failed derivation**, in any mode: an entry that carries `nameResolution`, `descriptionResolution` or `packageIdFailures` (and, for inbound rule entries, `userResolution`). This replaces the Revision 3 rule (only the sections whose analysis is affected). `packageAnalysis` and `inboundRuleAnalysis` keep their analysis-based lowering as well (OR).
+
+- **Detection is from the analysis structs, never from the JSON**, so a summary report and a verbose report of the same analysis have the same statuses, even where the list is verbose-only. Each writer tests every finding it would write in any mode with `EntryHasDerivationFailure(packageIdentity, ruleText)` (section 2.4); inbound uses `RuleHasDerivationFailure`.
+- **One fact, one place.** No new section diagnostic. The evidence is the entry's own keys (verbose) and the store lists `ruleTextResolutionFailures`/`propertyFailures` (summary and verbose).
+- **Precedence:** `applicationAnalysis` `skipped` (WOW64) and `packageAnalysis` `failed` are not changed by this rule; the store list still lowers the store.
+- An operational owner failure is not an entry derivation outside inbound: `applicationAnalysis`, `userOwnerAnalysis`, `duplicateAnalysis` and `cleanup` entries write no owner-resolution key. `userOwnerAnalysis` already lowers for it through `uncheckedSidRules` (14.3).
+
+| Section | Writer [F] | Entries written (mode) [F] | Struct fields tested | New status at [F] |
+|---|---|---|---|---|
+| `applicationAnalysis` | `WriteApplicationAnalysisJson` `ProfileJsonReport.cpp:1709-1793`; entries by the `ruleEntries` lambda `1724-1763` (`SetJsonPackageIdentity`/`SetJsonRuleText` `1759-1760`) | `serviceProfileVariableRules`, `uncheckedApplicationRules` (both modes, `1785-1786`); `missingApplicationRules` (verbose, `1789`) | `ApplicationRuleFinding::packageIdentity`, `ruleText` (`ApplicationAnalysis.h:50-52`) over the three vectors (`60-63`) | `1773-1777`: not skipped and (`uncheckedApplicationRules` non-empty or any finding has a failed derivation) -> `partial` |
+| `packageAnalysis` | `WritePackageAnalysisJson` `1796-1907`; `ruleEntries` lambda `1828-1845` (`1839-1840`) | `missingPackageIdRules`, `missingPackageFamilyNameRules` (verbose, `1863-1869`), both from `missingPackageRules` | `PackageRuleFinding::packageIdentity`, `ruleText` (`PackageAnalysis.h:35-37`) over `missingPackageRules` (`64`) | `1855`: `familyNameFailed` or `packageIdFailed` or any finding with a failed derivation -> `partial`; the `failed` path (`1804-1817`) writes no entries and is unchanged |
+| `userOwnerAnalysis` | `WriteUserOwnerAnalysisJson` `2052-2189` | `uncheckedSidRules` (both, `2134-2146`); `unresolvedSidRules` (verbose, `2151-2167`); `missingLocalProfileRules` (verbose, `2170-2182`) | `UnresolvedSidFinding` (`UserOwnerAnalysis.h:86-88`) over `uncheckedSidRules`/`unresolvedSidRules` (`109-110`); `MissingLocalProfileFinding` (`99-100`) over `missingLocalProfileRules` (`112`) | `2070-2075`: today's condition or any finding with a failed derivation -> `partial` |
+| `duplicateAnalysis` | `WriteDuplicateAnalysisJson` `2278-2335` | `duplicateSets[].rules[]` (verbose, `2305-2331`; `2325-2326`) | `NormalizedFirewallRule::package_identity`, `rule_text` for every rule in `[duplicate_rule_begin, duplicate_rule_end)` (`DuplicateAnalysis.h:21-22`) of every set (`31`) | `2295`: any such rule with a failed derivation -> `partial`, else `completed` |
+| `cleanup` | `WriteCleanupJson` `2593-2760` | duplicate actions: `keptRule` (`2665-2676`, rule text only) and `rules[]` (`2682-2694`); `delete_rule` actions (`2704-2722`); both modes | `RuleDeletionRecord::packageIdentity`, `ruleText` (`RuleDeletion.h:70-75`) for every record in every action's `rules` (`95`); `keptRule` is one of those records (`2667`) | `2728`: interrupted or `failed > 0` or any record with a failed derivation -> `partial` (section 2.3) |
+| `inboundRuleAnalysis` | `WriteInboundProfileAnalysisJson` `2379-2535` | `groups[].ruleLists[].rules[]` (verbose, `2467-2518`) and their `matchedPublicRules[]` (`2500-2515`, rule text only) | `RuleHasDerivationFailure(*entry.rule)` for every entry of every group (section 2.4); public matches are examined rules too | `2424`: as section 2.4 (no further change) |
+
+- `filterRankings` writes `ruleName` and `ruleIds` only (`ProfileJsonReport.cpp:2231-2260`), not rule entries, so it is not lowered (Q6).
+- The store-level `ruleDetails` (`1690-1691`) is not a section; the store lists already lower the store.
+
+#### 3.8.2 Schema for the section rule
+
+Only allow-listed keywords (`tests\Test-FwDiagnoseJsonSchemas.ps1:76-81`: `contains`, `not`, `anyOf`, `allOf`, `if`/`then`/`else`, `required`, `const`, `enum` are all on it).
+
+- `common.schema.json` new def `entryWithFailedDerivation`: `anyOf [required nameResolution, required descriptionResolution, required packageIdFailures]`. `nameResolution`/`descriptionResolution` exist only when failed (`ruleTextResolution.status const failed`, `common.schema.json:1306-1321`), and `packageIdFailures` likewise (section 3.9).
+- `analyze-inbound-rules.schema.json` new def `inboundEntryWithFailedDerivation`: `anyOf [$ref common entryWithFailedDerivation, required userResolution]`.
+- Each link below is one direction (a failed entry forces `partial`), except where noted, because the other reasons for `partial` are checked by their own rules. In every `contains` subschema the inspected key is also `required`, so an absent (summary) list never satisfies an `if`.
+
+| Section | Schema change |
+|---|---|
+| `duplicateAnalysis` (`analyze-rules.schema.json:929-964`) | `status` `const completed` -> `enum [completed, partial]`. New `if required duplicateSets then (if properties.duplicateSets.contains {required rules, properties.rules.contains $ref entryWithFailedDerivation} then status const partial else status const completed)`: in a verbose report the status is exactly determined; in summary any of the two is valid. |
+| `applicationAnalysis` (`247-324`) | The existing `if`/`then`/`else` on `skipped` (`305-323`) moves into `allOf[0]`. New `allOf[1]`: `if {properties.status.not.const skipped, anyOf [each of serviceProfileVariableRules, uncheckedApplicationRules, missingApplicationRules: required + contains $ref entryWithFailedDerivation]} then status const partial`. Status enum unchanged (`250-256`). |
+| `packageAnalysis` (`432-523`) | The existing `if status failed` block (`477-522`) moves into `allOf[0]`. New `allOf[1]`: `if {properties.status.not.const failed, anyOf [missingPackageIdRules, missingPackageFamilyNameRules: required + contains $ref]} then status const partial`. No diagnostic is required for `partial` (`503-522` only constrains present diagnostics). |
+| `userOwnerAnalysis` (`538-760`) | New element of the existing `allOf` (after `701-726`): `if anyOf [uncheckedSidRules, unresolvedSidRules, missingLocalProfileRules: required + contains $ref entryWithFailedDerivation] then status const partial`. `partial` with `uncheckedSidRuleCount 0` and `localProfileCheck completed` is already valid (`701-726`, `664-700`). |
+| `cleanup` (`clean-rules.schema.json:73-135`) | New def `cleanupActionWithFailedDerivation`: `anyOf [$ref common entryWithFailedDerivation, {required rules, properties.rules.contains $ref common entryWithFailedDerivation}]` (`keptRule` is also in `rules`). Used in the `then` `anyOf` and `else` of section 2.7, so `cleanup.status` is exactly determined in both modes (actions are always written). |
+| `inboundRuleAnalysis` (`analyze-inbound-rules.schema.json:81-`) | `status` `enum [completed, partial]` (section 2.4). New `if properties.groups.contains {required ruleLists, properties.ruleLists.contains {required rules, properties.rules.contains $ref inboundEntryWithFailedDerivation}} then status const partial`. Public matches need no branch: every public match is also an entry of the `includes_public` group. |
+
+- The store rule of section 2.7 (`completed` store has no `partial`/`failed` section) needs no change.
+- **As implemented (Review 14d):**
+  - Each link is written as "`completed` -> no entry with a failed derivation", the equivalent of "failed entry -> `partial`", because the validator lint allows only `properties`, `const`, `enum` and `required` in an `if`. The `applicationAnalysis` `skipped` and `packageAnalysis` `failed` exceptions stay.
+  - `common.schema.json` also has `packageIdSubject` and `localUserOwnerSubject`; `entryWithFailedDerivation` has inbound and cleanup variants.
+  - `userOwnerAnalysis`: the existing `allOf` element for `localProfileCheck` `completed` or `not_applicable` with `uncheckedSidRuleCount` 0 forced `status: completed`, which rejected the section rule's `partial`. It now also allows `partial` when an entry in `unresolvedSidRules` or `missingLocalProfileRules` has a failed derivation, or in summary output, which omits those lists; the evidence is then in the store's failure lists.
+- **Coverage** (`tests\schema-coverage.json`): predicates for `duplicateAnalysis.status=partial` (verbose, with a failed entry); `applicationAnalysis` `partial` with `uncheckedApplicationRuleCount 0`; `packageAnalysis` `partial` with no `diagnostics`; `userOwnerAnalysis` `partial` with `uncheckedSidRuleCount 0` and `localProfileCheck` not `failed`; `cleanup` `partial` with `failedCount 0` and no `diagnostics`; and the `then` branch of each new `if` (`duplicateAnalysis` inner `then` and `else`, `applicationAnalysis.allOf.1.then`, `packageAnalysis.allOf.1.then`, the new `userOwnerAnalysis` element's `then`, `inboundRuleAnalysis` `then`).
+- **Validator mutations:** `duplicateAnalysis.status failed`; verbose `duplicateAnalysis` `completed` with a rule carrying `nameResolution`; verbose `duplicateAnalysis` `partial` with no failed rule; `applicationAnalysis` `completed` with a `missingApplicationRules` entry carrying `packageIdFailures`; `packageAnalysis` `completed` with a failed `missingPackageFamilyNameRules` entry; `userOwnerAnalysis` `completed` with an `unresolvedSidRules` entry carrying `descriptionResolution`; `cleanup` `completed` with a `delete_rule` action carrying `nameResolution`, and one with a duplicate `rules[]` record carrying `packageIdFailures`; `cleanup` `partial` with `failedCount 0`, no diagnostics and no failed entry; `inboundRuleAnalysis` `completed` with a rule carrying `userResolution`.
+- **Tests:** for each of the six writers, a unit test whose only failure is one finding's failed derivation (rule text for one, package ID for another), checked in summary and verbose: the section and the store are `partial`, and the section has no new diagnostic. `EntryHasDerivationFailure`: nullopt identity and no text failure (false); `RuleTextStatus::Failed` on name, on description (true); `AppxResource`/`NotIndirect` (false); `packageIdFailure` failed (true).
+
+### 3.9 Q9: removing `packageIdError`
+
+- `ProfileJsonReport.cpp`: comment `66-75`, writer `89-92`, orders `793`, `845`, `919`.
+- `common.schema.json` `ruleReferenceBase`: remove `packageIdError` (`1356-1358`) and its `dependentRequired` (`1375-1377`); add `packageIdFailures` (`allOf [$ref ruleTextResolution, diagnostic.code const package_id_not_derived]`) with `dependentRequired packageIdFailures: [packageIdSource]`, and `if required packageIdFailures then properties.packageId.type null`.
+- Tests: `tests\FirewallRulePrintTests.cpp:3561`, `3578`, `3601`, `3622`; `tests\ProfileJsonReportTests.cpp:7395`, `7407`, `7412-7414`, `7561`, `7590`, `7629`.
+- Validator: the plan's proposed "packageIdDerivation without packageIdError" mutation is not added (none exists at HEAD); add "packageIdFailures without packageIdSource" and "packageIdFailures with a packageId string".
+- `schemaVersion` stays `1.0`; `-json` has not been released.
+
+### 3.10 Row 2a: environment expansion names its API
+
+- **[F]** `ExpandString` (`NormalizedFirewallRule.cpp:320-359`) calls only `ExpandEnvironmentStringsW` (`329`) and records `HRESULT_FROM_WIN32(gle)` or `E_UNEXPECTED` (`335-336`). The unchecked entry (`ProfileJsonReport.cpp:1747-1752`) writes `reason` and `error` but no `operation`.
+- **Code:** add `entry.SetNamedValue(L"operation", String(L"ExpandEnvironmentStringsW"));` between `reason` and `error`, as the `file_lookup_failed` case does (`1742-1744`). It stays in the existing `uncheckedApplicationRules` entry (summary and verbose); nothing is added to `propertyFailures`. `PrettifyJson` already orders `reason`, `operation`, `error` for these entries (asserted at `tests\ProfileJsonReportTests.cpp:5012-5017`).
+- **Schema** (`analyze-rules.schema.json` `applicationRuleEntry`, `325-431`):
+  - `properties.operation` (`341-345`) becomes `enum [FindFirstFileExW, ExpandEnvironmentStringsW]`.
+  - `allOf[2]` (`395-411`): `if reason enum [file_lookup_failed, environment_expansion_failed] then required operation`.
+  - `allOf[3]` (`412-428`): `if required operation then reason enum [file_lookup_failed, environment_expansion_failed]`.
+  - New `allOf[4]`: `if reason const environment_expansion_failed then properties.operation.const ExpandEnvironmentStringsW`; new `allOf[5]`: `if reason const file_lookup_failed then properties.operation.const FindFirstFileExW`.
+  - `clean-rules` reuses `applicationRuleEntry` through `ruleStoreBase`; no separate change.
+- **Coverage** (`tests\schema-coverage.json`): add `analyze-rules:applicationRuleEntry.operation=ExpandEnvironmentStringsW` (instance path `.../applicationAnalysis/uncheckedApplicationRules/*/operation`), and predicates for `allOf.4.then` and `allOf.5.then`; update the `allOf.2.then` predicate (`1326-1342`) to the new reason set.
+- **Validator** (`tests\Test-FwDiagnoseJsonSchemas.ps1:1594-1602`): the "environment_expansion_failed entry with operation FindFirstFileExW" mutation stays (now rejected by `allOf[4]`); add "environment_expansion_failed entry without operation" and "file_lookup_failed entry with operation ExpandEnvironmentStringsW"; the `per_user_environment_variable` mutation stays.
+- **Tests:** `tests\ProfileJsonReportTests.cpp:5006-5011` expects `{L"{u-app-expand}", L"ExpandEnvironmentStringsW", L"0x80070008"}` and its message no longer says "naming no operation"; `5018-5020` also checks the operation. The other `environment_expansion_failed` sites (`3817`, `7125`, `7445`, `7656`; `tests\FirewallRulePrintTests.cpp:3730`, `3874`) are reviewed for exact-key assertions.
+
+---
+
+## 4. Item 18: free `ConvertStringSidToSid` SIDs with `LocalFree`
+
+- **[F]** Sites: `FirewallRules.cpp:383-384`, `NormalizedFirewallRule.cpp:1596-1597`, `tests\ProfileJsonReportTests.cpp:4582-4583`. Each holds the SID in `wil::unique_sid`, which frees with `FreeSid`; `ConvertStringSidToSid` requires `LocalFree`.
+- **[F]** `tests\FirewallRulePrintTests.cpp:3538` and `NormalizedFirewallRule.cpp:897` hold `DeriveAppContainerSidFromAppContainerName` SIDs, which are freed with `FreeSid`: correct, unchanged.
+- **Fix (as implemented):** use WIL's own `wil::unique_any_psid` (`wil\resource.h`: `unique_any<PSID, decltype(&::LocalFree), ::LocalFree>`, defined when `SID_DEFINED` and the desktop partition are available) at the three sites, each of which includes `<wil/resource.h>` directly. The design first proposed a local `unique_local_sid` alias; it was replaced by the WIL type on 2026-12-11 at the user's request, so no project-local type is needed.
+- **Tests:** none new. Behavior is unchanged, the paths are covered by `TestUserOwnerNameFailureJson` (`3273`) and `TestLocalProfileBakKeyProductionOrderJson` (`4567`), and a wrong deallocator is not observable in a unit test.
+
+---
+
+## 5. Item 17: keys that are always empty (rule commands)
+
+Rule (`JSON-OUTPUT-PLAN.md`, Agreed behavior): leave out a key guaranteed to be empty for that object; write a key the object could fill; verbose-only keys follow the verbose rule.
+
+| Key | Object | Fillable? [F] | Verdict |
+|---|---|---|---|
+| store `diagnostics` | `clean_rules` `skipped` store | Written `[]` (`ProfileJsonReport.cpp:1617-1618`, `1629-1633`) on a path outside the `try` (`FirewallRules.cpp:1162-1164`), followed by `continue`. Nothing can add to it. | **breaks the rule** |
+| store `diagnostics` | `completed` store with `ruleCount 0` (empty store, analyze and clean) | Appended as the last statement (`ProfileJsonReport.cpp:1705`) before `continue` (`FirewallRules.cpp:1236-1242`); nothing after it can throw. | **breaks the rule** |
+| store `diagnostics` | analyzed rule store | filled by `WriteStoreInterruptedJson` (`2811-2849`) | ok |
+| inbound store `diagnostics` | inbound store | fillable: the rule-text and new failure lists are written after the append (`FirewallRules.cpp:1433-1434`) and can throw into `writeInterruptedStore` | ok |
+| `cleanup.diagnostics` | cleanup | written only when interrupted (`2729-2741`) | ok |
+| `cleanup.actions`, `cleanupSummary.skippedStores` | cleanup | fillable | ok |
+| `ruleTextResolutionFailures`, `propertyFailures` | analyzed rule store, present inbound store | fillable | ok |
+| `ruleTextResolutionFailures`, `propertyFailures` | `not_present` inbound store | Inbound analyzes an absent store with no rules (`FirewallRules.cpp:1420-1421`), writes `not_present` (`ProfileJsonReport.cpp:2529-2532`), and then `ReportRuleTextResolutionFailures` writes the list for it (`FirewallRules.cpp:1434`). No rules, so nothing can fill either list. | **breaks the rule** |
+| `uncheckedApplicationRules`, `uncheckedSidRules` | sections | fillable; under WOW64 kept per OQ-7 (item 16 fills it) | ok |
+| `onlyMatchesIgnoredLocalSubnetCount` | inbound group | written only for `equivalent_to_public` (`2455-2460`) | ok |
+| `missingLocalProfileRules` (verbose) | `userOwnerAnalysis` when `localProfileCheck` is `not_applicable` or `failed` | always empty there | verbose rule: noted, unchanged |
+
+**Proposal.** `WriteFirewallRuleStatusJson` omits `diagnostics` for a `skipped` store and for a `completed` store with `ruleCount`. `WriteStoreInterruptedJson` already adds `diagnostics` when missing (`2811-2849`), so a later failure would still be recorded. `WriteRuleTextResolutionFailuresJson` (`2551-2577`) and `WritePropertyFailuresJson` write nothing when `policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)` (the `not_present` test at `2532`); the inbound `not_present` store keeps its `diagnostics` (`2533`), which an interruption can fill. Analyze and clean `not_present` stores already stop before the lists (`ProfileJsonReport.cpp:1620-1624`, `FirewallRules.cpp:1229-1245`).
+
+**Schema** (`analyze-rules.schema.json` `ruleStoreBase` `allOf`, `96-155`):
+- `allOf[0]`: `diagnostics` is required for `not_collected`, `failed` and `partial`, and for `completed` without `ruleCount`.
+- `allOf[1]` `then` (`skipped`): adds `not required diagnostics`.
+- `allOf[2]` `then` (`ruleCount`): adds `not required diagnostics`.
+- New mutations: a `skipped` store with `diagnostics`; a `ruleCount` store with `diagnostics`; a `completed` analyzed store without `diagnostics`.
+
+**Schema** (`analyze-inbound-rules.schema.json` `inboundStore`, `22-80`): add `propertyFailures` to `properties` (`25-56`, `additionalProperties false` at `63`), and `allOf` [the existing `if inboundRuleAnalysis` rule (`64-79`), `if status const not_present then not anyOf [required ruleTextResolutionFailures, required propertyFailures]`]. New mutations: a `not_present` inbound store with `ruleTextResolutionFailures []`, and one with `propertyFailures []`. Test: `TestInboundStoreRecords` (`tests\ProfileJsonReportTests.cpp:909`) also calls `WriteRuleTextResolutionFailuresJson` and `WritePropertyFailuresJson` for `absentRsop` (`946`) and asserts neither key is present, while `diagnostics` is.
+
+---
+
+## 6. Worked examples (approved 2026-12-10)
+
+Only the keys that change are shown; `"...": "..."` stands for unchanged keys. Store keys follow `storeOrder` (`ProfileJsonReport.cpp:698-713`): sections, then the lists, then `status`, `reason`, `diagnostics`. Error objects follow `errorOrder`.
+
+### 6.1 A store lowered by a failed section (`-analyze-rules`, packages not loaded)
 
 Before:
 
 ```json
-"run": { "status": "partial", "exitCode": 2147942405 },
-"results": [ { "command": "analyze_rules", "status": "failed",
-  "diagnostics": [ { "code": "firewall_profile_collection_failed", "...": "..." } ],
-  "data": { "firewallProfiles": [ { "name": "Domain", "status": "completed", "...": "..." } ],
-    "stores": [ { "store": "local", "status": "completed", "diagnostics": [],
-      "packageAnalysis": { "status": "failed",
-        "diagnostics": [ { "severity": "error", "code": "app_packages_not_loaded", "...": "..." } ] },
-      "...": "..." } ] } } ]
+{ "store": "local", "displayName": "...",
+  "packageAnalysis": { "status": "failed", "diagnostics": [ { "severity": "error", "code": "app_packages_not_loaded", "...": "..." } ] },
+  "ruleTextResolutionFailures": [],
+  "status": "completed", "diagnostics": [] }
 ```
 
-After: the result changes from `failed` to **`partial`**, and the store from `completed` to **`partial`**. Everything else, including `packageAnalysis.status: failed`, is byte-identical.
+After: the same, with `"propertyFailures": []` after `ruleTextResolutionFailures` and **`"status": "partial"`**. Result `partial` and run `partial`, as before (the result was already lowered by `IsJsonResultComplete:492-505`). Summary and verbose are the same.
 
-### 3.2 A rule-text failure only (G1(a) shape)
+### 6.2 A rule-text failure only
 
-`stores[0].status`, `results[0].status` and `run.status` all change from `completed` to `partial`. `ruleTextResolutionFailures[0]` is unchanged.
-
-### 3.3 `-clean-rules` with one failed deletion, not interrupted
-
-- `cleanup.status` changes from `completed` to `partial`.
-- The store changes from `completed` to `partial`.
-- `counts.failedCount: 1`; the action has `outcome: failed` plus `error`.
-- The result was already `partial`, because the exit code is nonzero.
-
-### 3.4 Console
-
-No change. The rollup, the cleanup status and the finalization change touch only `JsonObject`s.
-
----
-
-## 4. Derived-property audit (Revision 2)
-
-"Compliant" means that a failure keeps the raw value plus, beside it and **in summary as well as verbose**, what failed and the error code. A section or store is `partial` per section 2.1.
-
-| # | Property | Derived at | Written at | Failure today | Compliant | 14.2 change |
-|---|---|---|---|---|---|---|
-| 1 | Rule `resolvedName`/`resolvedDescription` | `NormalizedFirewallRule.cpp:737-740` | `SetJsonRuleText` `174-216`; store `ruleTextResolutionFailures` `2510-2531` (summary and verbose) | Raw value, `*Resolution {status failed, diagnostic}`, store list | **Yes** for evidence; **no** for status today | Status fixed in 14.1 (section 2.3) |
-| 2a | Application environment expansion | `NormalizedFirewallRule.cpp:1467-1477` | `uncheckedApplicationRules` (summary and verbose, `1782`); `reason environment_expansion_failed` + `error` (`1736-1741`) | Section `partial` | **Yes** | none |
-| 2b | Application file existence (`FindFirstFileExW`) | `1480-1500` | `missingApplicationRules`, **verbose only** (`1783-1786`); `reason file_lookup_failed` + `error` (`1730-1735`) | **[F]** Every error is treated as "missing" (`1489-1499`), including `ERROR_ACCESS_DENIED`, so it can be offered for deletion. Summary mode loses the error | **No** | section 4.3: split expected absence from operational errors; operational errors go into `propertyDerivationFailures` and make the section `partial`. Reclassification is C2 (section 8) |
-| 3 | Local user owner -> account | `ProcessLocalUserSid` `1514-1625` (always called, `832`) | `unresolvedSidRules`, **verbose only** (`2104-2124`); summary has only `unresolvedSidRuleCount` (`2070`) | Raw SID, reason and error in verbose only. Section `completed`. **[F]** The `cleanup` entry's `error` is about the deletion, not the owner lookup (`2673-2679`) | **No** | section 4.3: operational errors go into `propertyDerivationFailures` and make the section `partial`. Expected `ERROR_NONE_MAPPED` / `ERROR_INVALID_SID` stay findings. Not deleting on operational errors is C3 (section 8) |
-| 4 | `missingLocalProfileRules[].domain/user` | same | `2127-2138` | Written only when resolution succeeded | n/a | none |
-| 5 | Rule status category | `RuleStatusAnalysis.*` | `1640-1690` | Raw `status.code`/`statusHex`; no failure path | **Yes** | none |
-| 6 | Profile coded values | `ReadFirewallProfileProperty` | profile writer | Unknown value: raw `code` plus warning. Read failure: `null` plus `policy_property_read_failed` (no raw value exists) | **Yes** | none |
-| 7 | `keepChoice.choices` names | `DuplicateAnalysis.cpp:208-214` | `~2600-2620` | Raw text on failure, `choiceRuleIds`, and the store list | **Yes** | none |
-| 8 | `filterRankings[].ruleName` | `FilterRanking.cpp:156-179` | `2185-2218` | Raw on failure; covered by the store list | **Yes**, through the store list (Q6) | none |
-| 9 | Inbound non-user `contents`, `enabled`, `action`, `targetsLocalUser`, `classification`, duplicate `application` | `NormalizedFirewallRule.cpp:2212-2337` | `2438-2454` | No failure path (formatting of raw fields); `description` is covered by #1 | **Yes** | none |
-| **A** | Rule `packageId` derived from `packageFamilyName` | `ProcessPackageIdentity` `868-915` (`898-899` derive, `903-910` convert) | `SetJsonPackageIdentity` `66-95` (9 callers, all three commands) | `packageId null`, raw `packageFamilyName`, `packageIdError`; **which step failed is lost**. Rule entries are verbose-only in most sections | **No** | section 4.1 and section 4.2 |
-| **B** | Inbound `contents.user` | `GetRuleContentFields` `2234-2252` | `2449-2454` (verbose-only rule lists, `2417`) | Text `"<SID> (not resolved)"`; no error, no step, nothing in summary | **No** | section 4.1 and section 4.2 |
-| **10** (B4) | Installed-package family-name and full-name SIDs | `AppContainers.h:99-126` (`DeriveAppContainerSidFromAppContainerName` `102-112`, `ConvertSidToStringSidW` `114-126`; both call `RecordSidError`, which keeps only the HRESULT, `85-96`) | `packageAnalysis.diagnostics` `1856-1887`; `GetAppContainerSidFailures` `AppContainers.cpp:229-243`; inventory `AppPackageReferenceAnalysis.cpp:105-165` | **[F]** `operation` is always `derive_app_container_sid` (`ProfileJsonReport.cpp:1873`, `AppPackageReferenceAnalysis.cpp:113`), even when the convert step failed | **No** | section 4.1: carry the step |
-| C | Local-profile SID list | `FirewallRules.cpp:366-470, 491-519` | not written | SID dropped silently | **No** (and a classification bug) | section 8 (separate) |
-
-**Counts:**
-- **7 compliant:** 2a, 5, 6, 7, 8, 9, and 1 for its evidence.
-- **1 not applicable:** 4.
-- **6 non-compliant:** 2b, 3, A, B, 10, C.
-- Row 1's status gap is fixed in 14.1.
-
-### 4.1 Recording the failed step
-
-- **New shared enum** in `RulePackageIdentity.h` (included by `AppContainers.h`):
-  `enum class AppContainerSidStep : uint8_t { DeriveAppContainerSid, ConvertSidToString };`
-- **`RulePackageIdentity`** (`RulePackageIdentity.h:30`): add `AppContainerSidStep packageIdFailedStep`, set at `NormalizedFirewallRule.cpp:898-910`.
-- **Installed-package record:**
-  - `AppContainers.h`: `RecordSidError(type, error, step)` stores `full_name_sid_failed_step` / `family_name_sid_failed_step` next to the errors (`63-68`). Called with `DeriveAppContainerSid` at `111` and `ConvertSidToString` at `125`.
-  - `AppPackageRecord` (`AppPackageReferenceAnalysis.h:52-54`): add `fullNameSidFailedStep` / `familyNameSidFailedStep`, copied at `AppContainers.cpp:87-93`.
-  - `AppContainerSidFailure` (`PackageAnalysis.h:50-55`): add `step`, filled at `AppContainers.cpp:234-240`.
-  - The inventory diagnostic operation (`AppPackageReferenceAnalysis.cpp:113`) takes the step instead of the literal.
-  - The placeholder `E_UNEXPECTED` case (`143-158`; the SID is missing with no recorded error) keeps `derive_app_container_sid`, as today.
-- **JSON:** `ProfileJsonReport.cpp:1873` writes `operation` from `failure.step`.
-- **Schema:** in `common.schema.json`, the `app_container_sid_not_derived` branch (`~368-420`) changes `operation` from `const derive_app_container_sid` to `enum [derive_app_container_sid, convert_sid_to_string]`.
-- **Superseded (user decision 2026-12-08, Q1 in section 7):** `operation` is the literal name of the API that failed, not a snake_case step name such as `convert_sid_to_string`.
-- **[I]** This also changes `list_app_packages` / `analyze_app_package_rules` JSON when the convert step fails. Those commands share the record, and the operation becomes more accurate. Their console is unchanged.
-
-### 4.2 Store-level `propertyDerivationFailures` (summary and verbose)
-
-The evidence must not depend on verbose lists (B5). Mirror `ruleTextResolutionFailures` (`common.schema.json` `ruleTextResolutionFailure`) with a store-level array.
-
-**Writer and call sites**
-
-- New writer `WritePropertyDerivationFailuresJson(policy, failures, command)`.
-- It is called right after `WriteRuleTextResolutionFailuresJson`: from `ReportRuleTextResolutionFailures` (`FirewallRules.cpp:573-578`) for analyze/clean, and at `1433` for inbound.
-- Data comes from `GetPropertyDerivationFailures(policy.normalizedRules)`, a pure function over fields that normalization already set. It does not re-query.
-- Written in summary and verbose, and JSON only. No console print, so no console change.
-
-**Entry shape**
+Before: store, result and run `completed`; `ruleTextResolutionFailures` has one entry. After: store **`partial`**, result **`partial`**, run **`partial`** (Q2). The entry is unchanged:
 
 ```json
-"propertyDerivationFailures": [
-  { "ruleId": "{...}", "property": "packageId", "raw": "Bad.Family_x",
-    "diagnostic": { "severity": "warning", "code": "package_id_not_derived", "component": "rules",
-      "operation": "derive_app_container_sid", "subject": { "property": "packageId", "packageFamilyName": "Bad.Family_x" },
-      "message": "...", "error": { "...": "..." } } },
-  { "ruleId": "{...}", "property": "localUserOwner", "raw": "S-1-5-21-...-1001",
-    "diagnostic": { "severity": "warning", "code": "local_user_owner_not_resolved", "operation": "lookup_account_sid",
-      "subject": { "property": "localUserOwner", "localUserOwnerSid": "S-1-5-21-...-1001" }, "error": { "...": "..." } } },
-  { "ruleId": "{...}", "property": "application", "raw": "C:\\Locked\\app.exe",
-    "diagnostic": { "severity": "warning", "code": "application_lookup_failed", "operation": "find_first_file",
-      "subject": { "property": "application", "application": "C:\\Locked\\app.exe" }, "error": { "...": "..." } } }
-]
+"ruleTextResolutionFailures": [ { "ruleId": "{...}", "field": "name", "raw": "@contoso.dll,-101",
+  "diagnostic": { "severity": "warning", "code": "string_resource_dll_load_failed", "...": "..." } } ],
+"propertyFailures": [],
+"status": "partial"
 ```
 
-`property` is one of `packageId | localUserOwner | application`. Environment expansion failures are already compliant through `uncheckedApplicationRules` and are not duplicated.
+If the rule is also one of a duplicate set, `duplicateAnalysis` becomes `partial` as well, in summary and verbose (section 3.8.1); no section diagnostic is added. Summary:
 
-**Per-entry evidence (verbose rule entries)**
+```json
+"duplicateAnalysis": { "status": "partial", "ignoredFields": [ "..." ], "duplicateSetCount": 1, "duplicateRuleCount": 2 }
+```
 
-- **A:** every rule entry gets `packageIdDerivation: {status: failed, diagnostic}` beside `packageIdError` (a `SetJsonPackageIdentity` change).
-- **B:** inbound rule entries add raw `localUserOwnerSid` (for every rule with an owner, Q7) and `userResolution: {status: failed, diagnostic}` when resolution failed (any outcome, so the verbose entry explains its text). `contents` stays byte-identical to the console.
-- **Shape:** both reuse the `ruleTextResolution` shape (`common.schema.json:1252-1267`).
+Verbose adds the set, whose entry for the rule carries the existing `nameResolution` (unchanged):
 
-**Status effects (14.2, all through the 14.1 rollup)**
+```json
+"duplicateSets": [ { "ruleCount": 2, "application": "...", "rules": [
+  { "ruleId": "{...}", "name": "@contoso.dll,-101", "...": "...",
+    "nameResolution": { "status": "failed", "diagnostic": { "code": "string_resource_dll_load_failed", "...": "..." } } },
+  { "ruleId": "{...}", "...": "..." } ] } ]
+```
 
-| Section or store | Becomes `partial` when |
+The same applies to any other section listing the rule: an `applicationAnalysis`, `packageAnalysis` or `userOwnerAnalysis` finding, or a `cleanup` action record.
+
+### 6.3 `-clean-rules` with one failed deletion
+
+Before:
+
+```json
+"cleanup": { "status": "completed",
+  "counts": { "candidateRuleCount": 2, "attemptedCount": 2, "succeededCount": 1, "failedCount": 1, "declinedCount": 0, "skippedCount": 0 },
+  "actions": [ { "action": "delete_rule", "...": "...", "outcome": "failed",
+                 "error": { "domain": "hresult", "code": 2147942405, "hex": "0x80070005" } }, "..." ] },
+"status": "completed"
+```
+
+After: **`"cleanup": { "status": "partial", ...`** and store **`"status": "partial"`**; no new diagnostic (the action's `outcome` and `error` and `failedCount` are the evidence). Result `partial`; run `partial` (it was already `partial` when the exit code was non-zero).
+
+### 6.4 Result after a profile failure, stores collected
+
+Before: `"results": [ { "command": "analyze_rules", "status": "failed", "diagnostics": [ { "code": "firewall_profile_collection_failed", "...": "..." } ], "data": { "firewallProfiles": [], "stores": [ { "store": "local", "status": "completed", "...": "..." }, "..." ] } } ]`, run `partial`.
+
+After: result **`"status": "partial"`** (stores were collected); the diagnostic is unchanged; run `partial`. With no store collected (new capture G1(d)), the result stays `failed` and the run becomes **`failed`**.
+
+### 6.5 Run stopped early with data
+
+Before: `"run": { "status": "failed", ... }`, result `completed` (`status-analyze-stopped-early`). After: run **`"partial"`**, result unchanged. With no data collected the run stays `failed`.
+
+### 6.6 Rule package-ID derivation failure
+
+Verbose entry, before (`packageAnalysis.missingPackageFamilyNameRules[0]` and any other list naming the rule):
+
+```json
+{ "ruleId": "{...}", "name": "Contoso", "...": "...",
+  "packageId": null, "packageIdSource": "derived_from_family_name",
+  "packageIdError": { "domain": "hresult", "code": 2147942487, "hex": "0x80070057" },
+  "packageFamilyName": "Contoso.App_8wekyb3d8bbwe" }
+```
+
+After:
+
+```json
+{ "ruleId": "{...}", "name": "Contoso", "...": "...",
+  "packageId": null, "packageIdSource": "derived_from_family_name",
+  "packageIdFailures": { "status": "failed",
+    "diagnostic": { "severity": "warning", "code": "package_id_not_derived",
+      "message": "The package ID (app-container SID) could not be derived from the rule's package family name.",
+      "operation": "DeriveAppContainerSidFromAppContainerName",
+      "subject": { "property": "packageId", "packageFamilyName": "Contoso.App_8wekyb3d8bbwe" },
+      "error": { "domain": "hresult", "code": 2147942487, "hex": "0x80070057" } } },
+  "packageFamilyName": "Contoso.App_8wekyb3d8bbwe" }
+```
+
+Store, summary and verbose:
+
+```json
+"packageAnalysis": { "status": "partial", "...": "..." },
+"ruleTextResolutionFailures": [],
+"propertyFailures": [ { "ruleId": "{...}", "property": "packageId", "raw": "Contoso.App_8wekyb3d8bbwe",
+  "diagnostic": { "...": "same diagnostic as above" } } ],
+"status": "partial"
+```
+
+Before, summary output had no evidence and every status was `completed`. Every other section that lists the rule (for example `duplicateAnalysis` when the rule is a duplicate, or a `cleanup` record in `-clean-rules`) is also `partial` (section 3.8.1); its entry carries the same `packageIdFailures` object, and no section diagnostic is added.
+
+### 6.7 Installed-package SID convert step
+
+Before: `packageAnalysis.diagnostics[0]` `{ "severity": "error", "code": "app_container_sid_not_derived", "operation": "derive_app_container_sid", "subject": { "property": "installedPackages", "packageFamilyName": "Contoso.App_8wekyb3d8bbwe" }, "error": { "domain": "hresult", "code": 2147942414, "hex": "0x8007000E" }, "...": "..." }`.
+
+After: **`"operation": "ConvertSidToStringSidW"`**; everything else unchanged. The same change applies to `list_app_packages` and `analyze_app_package_rules` inventory diagnostics. A derive-step failure still writes `derive_app_container_sid` (item 15).
+
+### 6.8 Inbound rule with an operational owner-lookup failure
+
+Verbose rule entry, before:
+
+```json
+{ "ruleId": "{...}", "name": "Owner rule", "...": "...",
+  "enabled": true, "action": "allow", "targetsLocalUser": false,
+  "contents": { "user": "S-1-5-21-1-2-3-1001 (not resolved)", "...": "..." } }
+```
+
+After:
+
+```json
+{ "ruleId": "{...}", "name": "Owner rule", "...": "...",
+  "localUserOwnerSid": "S-1-5-21-1-2-3-1001",
+  "userResolution": { "status": "failed",
+    "diagnostic": { "severity": "warning", "code": "local_user_owner_not_resolved",
+      "message": "The rule owner's account name could not be looked up because of an error; the rule owner was not checked.",
+      "operation": "LookupAccountSidW",
+      "subject": { "property": "localUserOwner", "localUserOwnerSid": "S-1-5-21-1-2-3-1001" },
+      "error": { "domain": "hresult", "code": 2147944122, "hex": "0x800706BA" } } },
+  "enabled": true, "action": "allow", "targetsLocalUser": false,
+  "contents": { "user": "S-1-5-21-1-2-3-1001 (not resolved)", "...": "..." } }
+```
+
+Store, summary and verbose: `inboundRuleAnalysis.status` **`partial`**; `"propertyFailures": [ { "ruleId": "{...}", "property": "localUserOwner", "raw": "S-1-5-21-1-2-3-1001", "diagnostic": { "...": "same" } } ]`; store **`partial`**; result and run `partial`. An owner with `ERROR_NONE_MAPPED` (expected) gets only `localUserOwnerSid`; nothing is lowered.
+
+### 6.9 Item 17
+
+Before (`-clean-rules`, a read-only store with rules; and an empty store):
+
+```json
+{ "store": "group_policy", "displayName": "...", "status": "skipped", "reason": "store_cannot_be_modified_locally", "diagnostics": [] }
+{ "store": "mdm", "displayName": "...", "ruleCount": 0, "status": "completed", "diagnostics": [] }
+```
+
+After: the same, **without `"diagnostics": []`**.
+
+### 6.10 Item 17: `not_present` inbound store
+
+Before (`-analyze-inbound-rules`, RSOP absent):
+
+```json
+{ "store": "group_policy_rsop", "displayName": "...", "inboundRuleAnalysis": { "...": "zero counts" },
+  "ruleTextResolutionFailures": [], "status": "not_present", "diagnostics": [] }
+```
+
+After: **without `"ruleTextResolutionFailures": []`**, and no `propertyFailures`; `diagnostics` stays.
+
+### 6.11 Environment expansion failure (row 2a)
+
+`applicationAnalysis.uncheckedApplicationRules[0]`, summary and verbose. Before:
+
+```json
+{ "ruleId": "{...}", "name": "...", "application": "%BADVAR%\\app.exe",
+  "reason": "environment_expansion_failed",
+  "error": { "domain": "hresult", "code": 2147942408, "hex": "0x80070008" }, "...": "..." }
+```
+
+After: **`"operation": "ExpandEnvironmentStringsW"`** between `reason` and `error`. Section and store statuses are as 14.1 gives them (`applicationAnalysis` already `partial`, so the store is `partial`).
+
+### 6.12 `-clean-rules`: operational owner failure on a rule deleted for a missing application
+
+Before: the rule's `delete_rule` action has `reason missing_application`, `outcome succeeded`; `userOwnerAnalysis.uncheckedSidRules` is `[]` (the rule was skipped); the owner failure is nowhere; store `completed` (if nothing else failed).
+
+After, summary and verbose:
+
+```json
+"userOwnerAnalysis": { "status": "completed", "uncheckedSidRules": [], "...": "..." },
+"ruleTextResolutionFailures": [],
+"propertyFailures": [ { "ruleId": "{...}", "property": "localUserOwner", "raw": "S-1-5-21-1-2-3-1001",
+  "diagnostic": { "severity": "warning", "code": "local_user_owner_not_resolved",
+    "message": "The rule owner's account name could not be looked up because of an error; the rule owner was not checked.",
+    "operation": "LookupAccountSidW",
+    "subject": { "property": "localUserOwner", "localUserOwnerSid": "S-1-5-21-1-2-3-1001" },
+    "error": { "domain": "hresult", "code": 2147944122, "hex": "0x800706BA" } } } ],
+"status": "partial"
+```
+
+The same failure on a rule that was not deleted appears only in `uncheckedSidRules` (14.3), as today. The console and the deletion prompt do not change. `cleanup` and `applicationAnalysis` stay as they are: their entries for the rule write no owner-resolution key, so they hold no entry with a failed derivation (section 3.8.1); the fact is written once, in `propertyFailures`.
+
+### 6.13 Console
+
+Unchanged, byte for byte. The rollup, finalization, new keys and item 17 change only `JsonObject`s, and no JSON writer prints (section 1.4). The new analysis data (`packageIdFailedStep`, `packageIdFailed`, the failed-step fields, `GetPropertyFailures`) is read only by JSON writers. `ReportRuleTextResolutionFailures` keeps its `printf` unchanged; the `-clean-rules` second `WritePropertyFailuresJson` call (section 3.2) prints nothing and does not change what is offered for deletion. The row 2a `operation` is a JSON key only; the console's expansion message (`NormalizedFirewallRule.cpp:339-342`) is unchanged. Item 18 changes only the deallocator.
+
+---
+
+## 7. Impact
+
+- **Code:** `ProfileJsonReport.cpp` (helpers, every section attach, the section rule in the six writers (section 3.8.1), cleanup status, inbound status and entries, `SetJsonPackageIdentity`, new appending writer, `not_present` skip in both list writers, row 2a `operation`, `PrettifyJson` orders, `FinishProfileJsonReport`, `WriteFirewallRuleStatusJson` item 17); `ProfileJsonReport.h` (new writer declaration, if the writer is not file-local); `FirewallRules.cpp` (`ReportRuleTextResolutionFailures`, the `-clean-rules` deleted-rule owner call after `1300-1301`, item 18); `NormalizedFirewallRule.h/.cpp` (`EntryHasDerivationFailure`, `RuleHasDerivationFailure`, `GetPropertyFailures` with three scopes, `wil::unique_any_psid`, package step); `RulePackageIdentity.h`; `AppContainers.h/.cpp`; `AppPackageReferenceAnalysis.h/.cpp`; `PackageAnalysis.h/.cpp`.
+- **Schemas:** `common.schema.json` (2 codes, branches 23-24, branch 7 operation, `ruleReferenceBase`, `propertyFailure`, `entryWithFailedDerivation`); `analyze-rules.schema.json` (`ruleStoreBase` `allOf[0-3]`, `propertyFailures`, `applicationRuleEntry` operation and `allOf[2-5]`, the section-rule links on `duplicateAnalysis` (status `enum [completed, partial]`), `applicationAnalysis`, `packageAnalysis`, `userOwnerAnalysis`); `clean-rules.schema.json` (`cleanRuleStore`, `cleanup`, `cleanupActionWithFailedDerivation`); `analyze-inbound-rules.schema.json` (`inboundStore` incl. `propertyFailures` and the `not_present` rule, `inboundRuleAnalysis.status` and its link, `inboundEntryWithFailedDerivation`, `inboundRule` keys).
+- **`tests\schema-coverage.json` predicates:** `common:diagnostic.allOf.23.then` and `.24.then` (`where code equals ...`); branch 7 `operation equals ConvertSidToStringSidW`; `packageIdFailures` present; `propertyFailures` items for `packageId` and `localUserOwner` (inbound, and `clean_rules` deleted rule); store `status partial` with only a failure list; `cleanup.status partial` with `failedCount >= 1` and no diagnostics; `inboundRuleAnalysis.status partial`; inbound `userResolution` present; result `failed` with no data; `applicationRuleEntry.operation=ExpandEnvironmentStringsW` and `allOf.4.then`/`allOf.5.then`, updated `allOf.2.then` (section 3.10); the section-rule predicates (section 3.8.2). Remove any `packageIdError` predicate.
+- **Validator mutations:** sections 3.8.2, 3.9, 3.10 and 5, plus: a `completed` store with a `partial` section; a `completed` store with a non-empty failure list; a `completed` cleanup with `failedCount 1`; a `completed` inbound store with a `partial` analysis; `package_id_not_derived` without `error`; `local_user_owner_not_resolved` with operation `derive_app_container_sid`.
+- **Tests:** section 2.8 (incl. the G2 backing-rule repair, the deleted-rule owner test and re-derived section statuses); section 3.8.2; section 3.10; the `packageIdError` assertions (section 3.9); run/result status assertions (section 2.6); item 17 store assertions, incl. the `not_present` inbound store (section 5); new tests in section 8.
+- **Docs (after implementation):** `JSON-OUTPUT-PLAN.md` "Where we left off" and items 14, 17 (rule commands done), 18; `TESTING-PLAN.md` totals and the deferred capture follow-up; `JSON-REVIEWS.md` new review entry.
+
+---
+
+## 8. Implementation split
+
+Two agents work in parallel; file ownership is disjoint.
+
+### 8.1 Code agent
+
+Owns production `.cpp`/`.h` in `FwDiagnose\` and `FwDiagnose\schemas\`.
+
+1. Item 18 (`wil::unique_any_psid`, three sites; the test site is changed by the test agent).
+2. 14.1: `RollUpJsonStoreStatus`, `SetJsonStoreSection`, cleanup status, `JsonRuleResultCollectedData`, result and run finalization (run scope option B, section 2.6).
+3. 14.2: `AppContainerSidStep`, `RulePackageIdentity` fields, row 10 fields and writers, `EntryHasDerivationFailure`, `RuleHasDerivationFailure`, `GetPropertyFailures` (three scopes), `WritePropertyFailuresJson` (appending) and its `-clean-rules` second call in `FirewallRules.cpp`, `packageIdFailures`, inbound `localUserOwnerSid`/`userResolution` and section status, `PackageAnalysis::packageIdFailed`, `PrettifyJson` orders, `packageIdError` removal, row 2a `operation` (section 3.10).
+4. The section rule (section 3.8.1) in the six writers: `applicationAnalysis` (`ProfileJsonReport.cpp:1773-1777`), `packageAnalysis` (`1855`), `userOwnerAnalysis` (`2070-2075`), `duplicateAnalysis` (`2295`), `cleanup` (`2728`, with section 2.3), `inboundRuleAnalysis` (`2424`, section 2.4). No new section diagnostic.
+5. Item 17 in `WriteFirewallRuleStatusJson`, and the `not_present` skip in `WriteRuleTextResolutionFailuresJson`/`WritePropertyFailuresJson`.
+6. All schema changes (sections 2.7, 3.4, 3.6, 3.8.2, 3.9, 3.10, 5).
+
+### 8.2 Test agent
+
+Owns `tests\*.cpp`, `tests\schema-coverage.json` and the mutations in `tests\Test-FwDiagnoseJsonSchemas.ps1`.
+
+1. Item 18 test site (`tests\ProfileJsonReportTests.cpp:4582`).
+2. Capture fixes and new captures (section 2.8), including the G2 backing-rule repair and moving `SetOwnerLookupFailure`/`SetApplicationLookupFailure` above it.
+3. Status assertion updates (section 2.6; section statuses re-derived under section 3.8.1, e.g. `TestRuleTextResolutionJson` `cleanup`), `packageIdError` -> `packageIdFailures` replacements (section 3.9) and the row 2a assertions (section 3.10).
+4. New unit tests: `GetPropertyFailures` (package step, inbound scope, `DeletedRuleLocalUserOwner` scope, expected owner outcome excluded); the deleted-rule owner deduplication test (section 2.8); `EntryHasDerivationFailure` and `RuleHasDerivationFailure`; one section-rule test per writer, summary and verbose (section 3.8.2); row 10 operation; inbound entry keys; item 17 stores, incl. the `not_present` inbound store; cleanup failed deletion; empty rule result `failed`.
+5. Coverage predicates and mutations (sections 3.8.2 and 7).
+
+### 8.3 Interfaces the tests rely on
+
+`wil::unique_any_psid`; `AppContainerSidStep`; `RulePackageIdentity::packageIdFailure`, `packageIdFailedStep`; `AppContainerSidFailure::step`; `AppPackageRecord::fullNameSidFailedStep`, `familyNameSidFailedStep`; `EntryHasDerivationFailure`; `DerivedProperty`, `PropertyFailureScope` (`PackageId`, `PackageIdAndLocalUserOwner`, `DeletedRuleLocalUserOwner`), `PropertyFailure`, `GetPropertyFailures`; `RuleHasDerivationFailure`; `PackageAnalysis::packageIdFailed`; `WritePropertyFailuresJson(policy, failures, command)`. `RollUpJsonStoreStatus`, `SetJsonStoreSection` and `JsonRuleResultCollectedData` are file-local in `ProfileJsonReport.cpp`, which `ProfileJsonReportTests.cpp` includes directly (`26`), so tests may call them.
+
+### 8.4 Validation
+
+From the repository root, in a Visual Studio Developer PowerShell:
+
+```powershell
+nuget restore WindowsNetworkingTools.sln -NonInteractive
+msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
+.\x64\Debug\NormalizedStringTests.exe
+.\x64\Debug\ProfileJsonReportTests.exe
+.\x64\Debug\FirewallRulePrintTests.exe
+.\x64\Debug\WfpEventPrintTests.exe
+pwsh -NoProfile -Command "& .\FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportPath (Resolve-Path .\x64\Debug\schema-validation)"
+pwsh -NoProfile -Command "& .\FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -SelfTest"
+clang-format --dry-run --Werror <changed FwDiagnose C++ files>
+```
+
+Console byte comparison: build `a2fdee0` in a separate worktree (`git worktree add ..\wnt-base a2fdee0`), then run both binaries with `-analyze-rules`, `-analyze-rules -verbose`, `-analyze-inbound-rules`, `-analyze-inbound-rules -verbose` and `-?`, and compare the redirected output with `fc.exe /b` (non-mutating commands only; `-clean-rules` is not run). Lines that print timings, if any, are masked first.
+
+---
+
+## 9. Decision log
+
+| Q | Decision (user) |
 |---|---|
-| Store | `propertyDerivationFailures` is non-empty |
-| `applicationAnalysis` | there is any operational file-lookup error (2b), in addition to the existing unchecked case |
-| `userOwnerAnalysis` | there is any operational owner-lookup error (3) |
-| `packageAnalysis` | any rule counted in this section (`packageIdRuleCount`/`packageFamilyNameRuleCount`) has a failed `packageId` derivation. The derived ID is written in this section's rule entries (`SetJsonPackageIdentity` at `1835`), so the section's output contains the failed derivation. This applies in addition to the existing family-name SID case (`1844-1851`) |
-| inbound `inboundRuleAnalysis` | any rule the section examined has a rule-text failure (`resolvedName`/`resolvedDescription`), a `packageId` failure, or a local-user-owner failure (`contents.user`) (section 4.4) |
+| Q1 | Expected outcomes are findings. Every operational failure writes `operation` (the literal API, as called) and `error`, in summary and verbose (2026-12-08 20:37-21:06). Renaming existing values is item 15. |
+| Q2 | Accept: rule-text failures make store, result and run `partial` (2026-12-10). |
+| Q3 | `not_present` is not collected data (2026-12-10). |
+| Q6 | `filterRankings[].ruleName` is covered by the store list (2026-12-10). |
+| Q7 | Inbound entries write the raw `localUserOwnerSid` for every rule with an owner (2026-12-10). |
+| Q8 | Other commands' result statuses: Batch C (2026-12-10). |
+| Q9 | Remove `packageIdError`; a per-entry `{status, diagnostic}` replaces it, named `packageIdFailures` at approval; `schemaVersion` stays `1.0` (2026-12-10). |
+| Q10 | "Absent" `FindFirstFileExW` errors: `FILE_NOT_FOUND`, `PATH_NOT_FOUND`, `INVALID_DRIVE`, `INVALID_NAME` (2026-12-08; probe evidence in Revision 3). |
+| Q11 | Every package-ID derivation failure is a failure (2026-12-10). |
+| Q12 | Order 14.0, 14.3, 14.1, 14.2; classifiers built in 14.3 (2026-12-08). |
+| OQ-2/3/4/7/8 | 14.3/14.0 implementation choices: one `file_lookup_failed` reason; `uncheckedSidRules`; unchecked owner entries carry `operation` + `error`; write fillable keys; profile-name diagnostics in registry order (2026-12-08). |
+| Q14 | `<SID>.bak` profile keys count for `<SID>` (2026-12-09). |
+| B1-B5 | Revision 3 plan gate: the run-level rule is mandatory. B1's section rule (only sections whose analysis is affected) is superseded by Rec 5 below. |
+| Batch A | 14.1 + 14.2 + item 18 + item 17 (rule commands) + deferred capture fixes; no console change (2026-12-10). |
+| Rec 1 | Run rule scope option B: only runs whose results are all rule commands; other runs wait for Batch C (section 2.6) (2026-12-10). |
+| Rec 2 | Inbound `userResolution` only for operational owner failures, severity `warning` (sections 3.3, 3.4) (2026-12-10). |
+| Rec 3 | Item 17: omit `diagnostics` on `skipped` and `ruleCount` stores, and both failure lists on `not_present` inbound stores (section 5) (2026-12-10). |
+| Rec 4 | G1(a) stays all-`completed`; the rule-text failure gets its own capture (section 2.8) (2026-12-10). |
+| Rec 5 | The alternative: every section that writes an entry with a failed derivation is `partial` (`duplicateAnalysis`, `applicationAnalysis`, `userOwnerAnalysis`, `cleanup`, `packageAnalysis`, `inboundRuleAnalysis`); no new section diagnostic (section 3.8) (2026-12-10). |
+| Rec 6 | Owner failures deduplicated by actual coverage: a `localUserOwner` entry in `propertyFailures` for every operational owner failure not in `uncheckedSidRules` (section 3.2) (2026-12-10). |
+| Names | `packageIdFailures` (per entry) and `propertyFailures` (store), with `GetPropertyFailures`/`WritePropertyFailuresJson` (2026-12-10, approval of the worked examples). |
 
-**New diagnostic codes**
+## 10. 14.0 (done)
 
-- Add to `common.schema.json` `diagnosticCode` (`83-106`), each with a `diagnostic.allOf` branch appended at the end so existing `allOf.N` predicate ids do not shift:
+Item C (a live user's rules proposed for deletion in the App-Isolation and Interface-Isolation stores) was implemented and committed as `ede704e`, reviewed in Review 14b ([JSON-REVIEWS.md](JSON-REVIEWS.md)). A `<SID>.bak` key counts as a profile for `<SID>` (Q14); `local_profile_name_not_resolved` diagnostics are written in registry order (OQ-8). Item 18 is the review's follow-up (section 4).
 
-  | Code | `operation` values |
-  |---|---|
-  | `package_id_not_derived` | `derive_app_container_sid`, `convert_sid_to_string` |
-  | `local_user_owner_not_resolved` | `convert_string_sid_to_sid`, `lookup_account_sid` |
-  | `application_lookup_failed` | `find_first_file` |
+## 11. Open questions
 
-- **Superseded (user decision 2026-12-08, Q1 in section 7):** the `operation` values in this section (the example and the table) are the literal API names, for example `FindFirstFileExW` and `LookupAccountSidW`, not `find_first_file` and `lookup_account_sid`.
-- Each branch also has a `subject` that requires `property` plus the raw field, and `required: [error]`.
-- `packageIdError` is kept and marked deprecated (Q9).
+None. Every recommendation was decided on 2026-12-10 (section 9):
 
-### 4.3 Expected outcome versus operational error
+1. Run rule scope: option B, rule-only runs (section 2.6).
+2. `userResolution` only for operational owner failures, severity `warning` (sections 3.3, 3.4).
+3. Item 17 omissions as proposed (section 5).
+4. G1(a) stays all-`completed`; the rule-text failure has its own capture (section 2.8).
+5. The alternative section rule: every section that writes an entry with a failed derivation is `partial` (section 3.8).
+6. Owner deduplication by actual coverage (section 3.2).
 
-| Lookup | Expected outcome (a finding: section stays `completed`, classification unchanged) | Operational error (a failure: section `partial`, plus a `propertyDerivationFailures` entry) |
-|---|---|---|
-| `FindFirstFileExW` (`NormalizedFirewallRule.cpp:1480-1500`) | `ERROR_FILE_NOT_FOUND`, `ERROR_PATH_NOT_FOUND`, `ERROR_INVALID_DRIVE`, `ERROR_INVALID_NAME` (Q10) | anything else, e.g. `ERROR_ACCESS_DENIED`, `ERROR_NOT_READY`, `ERROR_BAD_NETPATH`, `ERROR_NOT_ENOUGH_MEMORY` |
-| `ConvertStringSidToSid` (`1527-1540`) | `ERROR_INVALID_SID` / `ERROR_INVALID_PARAMETER` (a malformed string in the rule) | anything else |
-| `LookupAccountSidW` (`1545-1625`) | `ERROR_NONE_MAPPED` (no such account) | anything else, e.g. `RPC_S_SERVER_UNAVAILABLE`, `ERROR_TRUSTED_RELATIONSHIP_FAILURE`, `ERROR_NOT_ENOUGH_MEMORY` |
-| Package ID derive or convert |  -  (no finding category exists) | every failure (Q11) |
+## 12. Code facts that contradict the plan documents
 
-- Implement one pure classifier per lookup (for example `IsExpectedFileAbsence(HRESULT)`) in the module that records the error, and unit-test each.
-- **In 14.2 this is JSON-only:** an operational file error stays in `missingApplicationRules` (the console is unchanged) and is also listed as a failure.
-- **C2/C3 (section 8):** whether the console and cleanup should stop treating operational errors as missing or unresolved is a separate decision.
-- **Superseded (user decision 2026-12-08, Q1 and Q12 in section 7):** the two bullets above. 14.3 goes before 14.2 and builds these classifiers; an operational file or owner lookup error is listed as not checked, with `operation` and `error`, and is never offered for deletion.
-
-### 4.4 Lowering the containing section: `inboundRuleAnalysis` and `packageAnalysis`
-
-Following the user's decision, a section whose output contains a failed derivation is `partial`. Its own failed items keep `failed`.
-
-**Inbound** (`WriteInboundProfileAnalysisJson`, `2335-2491`)
-- **[F]** The section is built before the store-level failure arrays are written: section at `2381`, arrays at `FirewallRules.cpp:1433`, after the call at `1426-1432`.
-- **Proposed:** compute the section status in the writer from the same in-memory `policy.normalizedRules` the section already reads, using the same pure helpers that feed the arrays: the existing rule-text failure collection, and 14.2's `GetPropertyDerivationFailures`. The section is `partial` when any rule it examined has a failure; otherwise `completed`.
-- **14.1** covers rule text (it already exists). **14.2** adds `packageId` and `localUserOwner`.
-- The store then follows through `RollUpJsonStoreStatus`, which runs after the store status is set (section 2.2).
-- **[I]** The scope is store-wide when the section examines every rule in the store; if it examines only inbound rules, filter on the same predicate it uses.
-
-**`packageAnalysis`** (14.2, `WritePackageAnalysisJson` `1792-1893`)
-- `partial` when any rule in the package rule set has `packageIdError` set.
-- Evidence:
-  - the entry's `packageIdDerivation` (verbose);
-  - the store's `propertyDerivationFailures` entry with `property: packageId` (summary and verbose).
-- No new section diagnostic: one fact, one place.
-
-**Schema and tests**
-- `analyze-inbound-rules.schema.json` `inboundRuleAnalysis.status` changes from `const completed` (`84-86`) to `enum [completed, partial]`.
-- Store-level `if`/`then` links (`contains` and `const` are allowed):
-  - inbound: `if ruleTextResolutionFailures minItems 1 or propertyDerivationFailures minItems 1 then inboundRuleAnalysis.status const partial`;
-  - `ruleStoreBase`: `if propertyDerivationFailures contains {property const packageId} then packageAnalysis.status not const completed`.
-- Coverage: the new `then` predicates and `inboundRuleAnalysis.status=partial`.
-- Captures:
-  - inbound with an unresolved resource string gives section and store `partial`;
-  - inbound with an operational owner-lookup failure (14.2) gives section `partial`;
-  - analyze-rules with a bad family name gives `packageAnalysis` `partial`, and the store `partial`.
-- Mutations: a completed inbound section with a non-empty `ruleTextResolutionFailures` is invalid.
-
-**Alternative the user could choose (recommended against):**
-- Keep `inboundRuleAnalysis` `completed` and `packageAnalysis` unaffected, on the grounds that their classifications compare raw fields (`NormalizedFirewallRule.cpp:2212-2337`; `PackageAnalysis.cpp:28-62`).
-- Recommended against: the decision ties status to failure in the section's output, not to the classification inputs.
-
----
-
-## 5. Impact list
-
-| Area | 14.1 | 14.2 |
-|---|---|---|
-| Code | `ProfileJsonReport.cpp`: `RollUpJsonStoreStatus`, `SetJsonStoreSection`, 9 call sites, `1702`, `2487-2491`, cleanup status `2685`, finalization `1411-1419`, run `1426-1431`, inbound section status `2381` (rule text) | `RulePackageIdentity.h`, `NormalizedFirewallRule.cpp` (`898-910`; error classifiers), `AppContainers.h/.cpp`, `AppPackageReferenceAnalysis.h/.cpp`, `PackageAnalysis.h`, `ApplicationAnalysis.cpp` and `UserOwnerAnalysis.cpp` (section status inputs), `FirewallRules.cpp:573-578, 1433` (new writer call), `ProfileJsonReport.cpp` (`SetJsonPackageIdentity`, inbound entry, `1873`, new writer, section statuses `1770-1773`, `2065-2068`) |
-| Schemas | section 2.7 | `common.schema.json`: 3 codes plus branches, `app_container_sid_not_derived` operation enum, `ruleReferenceBase` `packageIdDerivation` (+ `dependentRequired`), new `propertyDerivationFailure` def. `analyze-rules` / `analyze-inbound-rules`: a `propertyDerivationFailures` property on both stores, `inboundRule.localUserOwnerSid` / `userResolution` (`275-306`), and `maxItems 0` added to the 14.1 completed-store conditionals |
-| `tests\schema-coverage.json` | `then` of the new `ruleStoreBase.allOf.3`, the clean-store and inbound-store conditionals; the `cleanup.then.anyOf.0/1` branches; `analyze-rules:storeStatus=partial` reached without `store_analysis_interrupted` (a `where` predicate); `clean-rules:cleanup.status=partial` without `cleanup_interrupted` | `common:diagnosticCode=` x 3, the new `diagnostic.allOf.N.then` predicates, the `app_container_sid_not_derived` operation=`ConvertSidToStringSidW` predicate, and `propertyDerivationFailures` / `packageIdDerivation` / `userResolution` presence predicates |
-| Validator mutations (`Invoke-Mutations` `1444-...`) | completed store with a failed section -> invalid; completed store with a non-empty `ruleTextResolutionFailures` -> invalid; partial cleanup with `failedCount 0` and no diagnostic -> invalid | `packageIdDerivation` without `packageIdError` -> invalid |
-| Tests | section 2.8 | One conformance capture per new code. Step tests for rule and inventory. Classifier unit tests. An inbound unresolved owner: `contents.user` unchanged, `userResolution` / `localUserOwnerSid` present. Summary-mode tests that `propertyDerivationFailures` is present with no verbose lists |
-| Docs | `COMMAND-LINE.md:119` (status rule, cleanup, result failed); `JSON-OUTPUT-PLAN.md:32`, `52-55`, and section 3 (`255-312`); `JSON-REVIEWS.md` D3 (`353`) resolved; `TESTING-PLAN.md` coverage and gaps (`174`); `ARCHITECTURE.md` (the rollup helper, if it lists writer helpers) | `JSON-OUTPUT-PLAN.md` section 2 Firewall rule (`201-231`), Diagnostic (`232-252`), section 3 inbound; `TESTING-PLAN.md` (`117`: the full-name SID operation); `COMMAND-LINE.md` (no change unless it lists fields) |
-
-**Deferred follow-up** ("conformance captures that break the classification rule"):
-- 14.1 regenerates the captures that break the new status invariants (section 2.8).
-- The follow-up should start from the 14.1 statuses, or be merged into 14.1 so each capture is rewritten once.
-
----
-
-## 6. Batch split (revised)
-
-| Batch | Contents | Depends on | Console change |
-|---|---|---|---|
-| **14.0** (bug fix, may go first) | Item C: keep enumerated profile SIDs regardless of name resolution (section 8). **Implemented and reviewed 2026-12-09, to be committed** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)) | none | yes, stated in section 8 |
-| **14.1** | Shared rollup, sections -> store, rule-text -> store, cleanup failed deletions, result and run `failed` only when nothing was collected, inbound section lowered by rule-text failures, schema, coverage, capture regeneration | none | none |
-| **14.2** | A + 10 (failed step), B (inbound evidence), `propertyDerivationFailures`, error classifiers, section statuses for operational errors | **14.1** (rollup, completed-store conditionals) | none |
-| **14.3** (optional, per decision) | C2: operational file-lookup errors are not "missing" (not deleted). C3: operational owner-lookup errors are not "unresolved" (not deleted) | 14.2 (classifiers) | yes, stated in section 8 |
-
-**Superseded (user decision 2026-12-08, Q12 in section 7):** 14.3 is approved, not optional, and does not depend on 14.2. The order is 14.0, 14.3, 14.1, 14.2; 14.3 builds the classifiers and 14.2 reuses them.
-
----
-
-## 7. Open questions for the user
-
-1. **Q1.** Confirm that expected lookup outcomes are findings, not failures: the file does not exist, `ERROR_NONE_MAPPED`, a malformed SID string. Only operational errors make a section `partial`. **Recommendation: yes.** Otherwise every stale rule would make its store `partial`.
-   - **Decided (user, 2026-12-08 20:37): yes, with a requirement.** Every operational lookup failure must write the API that failed and its error code to the JSON. For 14.3, which goes before 14.2, operational errors go into `uncheckedApplicationRules` (already written in both modes) with `reason`, `operation` and `error`.
-   - **Decided (user, 2026-12-08 21:06):** the API name and error code are written in summary as well as verbose output. The coordinator proposed this at 20:37; the user confirmed it at 21:06.
-   - **Decided (user, 2026-12-08 20:44-20:51):**
-     - `operation` is the literal name of the API that failed, as called (for example `FindFirstFileExW`, `ConvertStringSidToSid`, `LookupAccountSidW`), not a snake_case step name. This supersedes the snake_case `operation` values proposed in sections 4.1, 4.2, 5 and 8 (for example `find_first_file`, `lookup_account_sid`, `convert_sid_to_string`); new fields in item 14 use the API name.
-     - The owner lookup gets the same treatment: an operational failure writes `operation` (the API) and `error`, the rule is listed as not checked, and it is never offered for deletion (C3).
-     - Existing `operation` values and console error text are changed to literal API names in a separate item (JSON-OUTPUT-PLAN.md item 15), not in item 14. A step that calls several APIs reports the exact API that failed.
-2. **Q2.** Rule-text resolution failures (for example, an uninstalled app's resource DLL) will make the store, result and run `partial` on many machines. Accept this as the decision requires, or class some outcomes as expected (such as `ERROR_MOD_NOT_FOUND` for the DLL)? **Recommendation:** accept; the decision says derivation failure = `partial`.
-3. **Q3.** Does a `not_present` store count as collected data when deciding whether a result is `failed`? **Recommendation: no.** Only `completed` or `partial` stores, or any profile, count.
-4. *(Q4 and Q5 from revision 2 were removed: the run-level rule and section lowering follow the decision; section 2.6, section 4.4.)*
-6. **Q6.** Are `filterRankings[].ruleName` failures covered well enough by the store-level list? **Recommendation: yes.**
-7. **Q7.** Should inbound `localUserOwnerSid` be written for every rule with an owner? **Recommendation: yes.**
-8. **Q8.** Apply the same rule to the other commands' result statuses (`list_app_packages`, `analyze_wfp`, `shields_up_change`) in a later item? **Recommendation:** yes, as a separate item. It is out of item 14's scope.
-9. **Q9.** Should `packageIdError` be kept but deprecated, or removed? **Recommendation:** keep and deprecate.
-10. **Q10.** Which `FindFirstFileExW` errors mean "absent"? **Proposed:** `FILE_NOT_FOUND`, `PATH_NOT_FOUND`, `INVALID_DRIVE` and `INVALID_NAME`.
-    - **Decided (user, 2026-12-08 20:43): accepted as proposed.** UNC errors are not on the list, so they are operational ("not checked", never deleted).
-    - **Probe evidence** (2026-12-08, development machine, same arguments as `NormalizedFirewallRule.cpp:1487-1488`):
-      - missing file in an existing folder: `ERROR_FILE_NOT_FOUND` (2)
-      - missing folder: `ERROR_PATH_NOT_FOUND` (3)
-      - drive letter that does not exist: `ERROR_PATH_NOT_FOUND` (3), not `ERROR_INVALID_DRIVE`
-      - folder path with a trailing `\`: `ERROR_FILE_NOT_FOUND` (2)
-      - invalid character in the name: `ERROR_INVALID_NAME` (123)
-      - UNC path to a host that does not exist: `ERROR_NETNAME_DELETED` (64), 2.7 s
-      - UNC path to a missing share on an existing host: `ERROR_BAD_NET_NAME` (67), 5.0 s
-      - folder path instead of a file: succeeds
-    - UNC codes may differ with the DNS or SMB configuration.
-    - A rule whose application is a folder path without a trailing `\` counts as present (`FindFirstFileExW` succeeds), so it is never offered for deletion. The user decided it needs no change.
-    - **Decided (user, 2026-12-08 21:06):** a folder path with a trailing `\` returns `ERROR_FILE_NOT_FOUND`, so the rule stays reported as missing and can be offered for deletion, as today. Only the firewall rule is deleted (`-clean-rules` uses `FWDeleteFirewallRule`), never the folder.
-11. **Q11.** Should every package-ID derivation failure count as a failure (`partial`), including `E_INVALIDARG` from a malformed family name? **Recommendation:** yes; there is no finding category for it.
-12. **Q12.** Approve 14.0 (item C) ahead of 14.1? And approve 14.3 (C2, C3)?
-    - **Decided (user, 2026-12-08 20:59):**
-      - **Order:** 14.0, then 14.3, then 14.1, then 14.2. This supersedes the section 6 dependency of 14.3 on 14.2.
-      - **Classifiers:** the section 4.3 error classifiers (file lookup, using the Q10 list, and owner lookup) are built first in 14.3, and 14.2 reuses them.
-      - **Owner "not checked" list:** 14.3 adds one, with its console and JSON output, because only file lookups have one today (`uncheckedApplicationRules`).
-13. **Implementation-plan questions for 14.0 and 14.3** (the plan is a session artifact, not in the repo; the user approved it 2026-12-08 22:05).
-    - **Decided (user, 2026-12-08 21:45-21:57):**
-      - OQ-2: a file-lookup failure uses one reason, `file_lookup_failed`, in both `missingApplicationRules` and `uncheckedApplicationRules`. Every such entry has `operation` (`FindFirstFileExW`) and `error`; entries with other reasons have no `operation`. (14.3)
-      - OQ-3: the owner list is `uncheckedSidRules` / `uncheckedSidRuleCount`, always written, in summary and verbose. (14.3)
-      - OQ-4: unchecked owner entries have `operation` and `error`, and no `reason`. (14.3)
-      - OQ-7: leave out keys that are always empty, and write keys the object could fill ([JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md#agreed-behavior)). Both owner lists are always written. Under WOW64, where the file check is skipped, the unchecked application keys are still written, because item 16 will fill them (21:56).
-      - OQ-8: profile-name diagnostics are in registry enumeration order. (14.0)
-14. **`.bak` profile keys** (raised by the 14.0 review: a profile whose only key is `<SID>.bak` did not match its owner `<SID>`).
-    - **Decided (user, 2026-12-09 07:11): "be conservative and allow both".** A key named `<SID>` or `<SID>.bak` means `<SID>` has a local profile. One `.bak` suffix, in any case, is removed from a name longer than 4 characters. `<SID>` and `<SID>.bak`, or names that differ only in case, are one profile. Implemented in 14.0 (section 8).
-
----
-
-## 8. Separate bug-fix proposal: item C, live user's rules proposed for deletion (14.0)
-
-**Status: implemented and reviewed 2026-12-09, committed as `ede704e`** (Review 14b in [JSON-REVIEWS.md](JSON-REVIEWS.md)). As built, beyond the proposal below: a `<SID>.bak` key counts as a profile for `<SID>`, and duplicate keys are one profile (section 7, question 14). The diagnostic message says only that an owner whose name resolved and that matches `localProfileSid` is not reported as missing a local profile; an owner whose own lookup failed is still unresolved (C3). The debug lines are written by the resolver; no command-line switch turns them on.
-
-**Scope:** App-Isolation and Interface-Isolation stores only (`FirewallRules.cpp:344-345`), under `-analyze-rules` (reporting) and `-clean-rules` (deletion).
-
-### Defect (facts)
-
-- **[F]** For every key in `HKLM\...\ProfileList`, `CheckUnresolvedUserAccountRules` calls `convert_sid_to_name` (`FirewallRules.cpp:366-470`). That function runs `ConvertStringSidToSid` and then `LookupAccountSidW`. When either fails, it returns `nullopt`, and the key is **not added** to `local_profiles.sids` (`491-517`). The failure is printed only under `-debug` (`512-516`) and is not recorded. The account name is never used except for that `-debug` print (`499-507`).
-- **[F]** Each rule's owner is resolved earlier and separately, during normalization (`NormalizedFirewallRule.cpp:832`, `1514-1625`). When that lookup succeeded, `AnalyzeUserOwnerRules` compares the owner SID with `local_profiles.sids` (`UserOwnerAnalysis.cpp:32-66`). If the SID is not in the list, it adds the rule to `missingLocalProfileRules`.
-- **[F]** Under `-clean-rules`, `DeleteUnresolvedUserAccountRules` prompts for "Valid SID but no local profile" and deletes the rule on Yes or All (`UserOwnerAnalysis.cpp:202-228, 253-297`; called at `FirewallRules.cpp:1305-1314`).
-- **[I] Scenario:** the rule-owner lookup succeeds, but a later lookup of the same SID in the profile list fails transiently (domain controller or RPC unavailable, low memory, a trust failure). The live user's rules are then reported as having no local profile, and offered for deletion. On Windows these rules are recreated only when the profile is next created, so deleting them for a profile that still exists removes app firewall rules for that user.
-
-### Fix
-
-1. **Keep every enumerated profile key name.** Extract the loop into a pure, testable function in `UserOwnerAnalysis.cpp`:
-   `LocalProfiles BuildLocalProfiles(const std::vector<std::wstring>& keyNames, Resolver resolveForDisplay)`.
-   - Every key name goes into `sids`; the comparison is still a case-insensitive string match.
-   - Name resolution is used only for the `-debug` line.
-2. **Record failures.** Each name-resolution failure is kept as `{sid, step, error}`. In JSON, `userOwnerAnalysis.diagnostics` gets `local_profile_name_not_resolved`:
-   - severity `info`, `operation` `convert_string_sid_to_sid` or `lookup_account_sid`, `subject.localProfileSid`, `error`;
-     **Superseded (user decision 2026-12-08, Q1 in section 7):** `operation` is the literal API name, `ConvertStringSidToSid` or `LookupAccountSidW`.
-   - the section stays `completed`, because the name is no longer used for anything.
-   - A new code, `diagnosticCode` and branch in `common.schema.json`, plus coverage predicates.
-3. **Tests.** The asymmetric scenario with a fake resolver:
-   - the owner resolves at normalization, but its profile key fails in `resolveForDisplay`;
-   - expect `missingLocalProfileRules` empty and no cleanup action;
-   - plus a control case where the key is truly absent, which is still reported.
-
-### Console impact (exact)
-
-- **`-analyze-rules`**, on the affected machine state only. The owner block is printed by `PrintUserOwnerAnalysis` (`UserOwnerAnalysis.cpp:83-...`, called at `FirewallRules.cpp:555-558`).
-  - **Summary mode:** **[F]** the block is suppressed when both `unresolvedSidRules` and `missingLocalProfileRules` are empty (`UserOwnerAnalysis.cpp:93-96`).
-    - If the corrected rules were the only findings, the whole block (`98-108`: header, owner-rule count, unresolved count, missing-profile count) disappears.
-    - Otherwise the block still prints, and the missing-profile count drops by the number of corrected rules.
-  - **Verbose mode:** the block always prints. The missing-profile count drops, the corrected rules leave the "rules with no local profile" list (`125-...`), and the list header disappears if the list becomes empty.
-- **`-clean-rules`:** the prompt block per affected rule is no longer printed, so the rule is neither prompted for nor deleted:
-  ```
-    - Valid SID but no local profile '<SID>' (<domain>\<user>)
-        [Rule Name:  <name>]
-  ```
-- **`-debug`:**
-  - the line `Local profile SID: <SID>  (Failed to resolve the SID)` is still printed (`512-516`);
-  - **[F]** each corrected rule now gets `successfully_resolved_user_name_with_local_profile = true` (`UserOwnerAnalysis.cpp:63`), so it **gains** the lines from `FirewallRules.cpp:537-550`:
-    ```
-        Rule with a SID matching a local profile:  '<SID>' (<domain>\<user>)
-          [Rule Name:  <name>]
-    ```
-- **No change** on machines where every profile name resolves. That is the common case and is what the existing tests cover.
-
-**Before/after on an affected machine** (one profile `S-1-5-21-...-1001` whose `LookupAccountSidW` fails transiently, owning 3 App-Isolation rules):
-
-| | Before | After |
-|---|---|---|
-| Summary mode, no other owner findings | owner block printed: `count of rules with LocalUserOwner SID referencing non-existing local profile: 3` | **whole owner block absent** (`UserOwnerAnalysis.cpp:93-96`) |
-| Summary mode, other owner findings exist (e.g. 1 unresolved) | block with missing-profile count 3 | block with missing-profile count 0 |
-| Verbose | count 3 plus 3 "no local profile" entries | count 0, no list header or entries |
-| `-debug` | no "matching a local profile" lines for these rules | 3 x "Rule with a SID matching a local profile" blocks (`FirewallRules.cpp:537-550`) |
-| `-clean-rules` | 3 deletion prompts; Yes or All deletes the live user's rules | no prompts |
-| JSON | `missingLocalProfileRuleCount: 3` | `0`, plus one `local_profile_name_not_resolved` info diagnostic |
-
-### Not covered by this fix
-
-The separate **unresolved-owner** path (`CleanupReason::UnresolvedUserOwner`, `UserOwnerAnalysis.cpp:~185-200, 230-232`) still proposes deleting a rule whose own owner lookup failed for operational reasons. That is C3, which needs the section 4.3 classifier from 14.2.
-
-- **C3:** treat only `ERROR_NONE_MAPPED` / `ERROR_INVALID_SID` as unresolved; list other errors as not checked, and do not propose them for deletion. Console change: those rules leave the "unresolved SID" list and its prompts.
-- **C2** is the equivalent for applications: an operational `FindFirstFileExW` error moves the rule from "missing" to "unchecked", which is not deleted.
-
-Both are behavior changes for the user to decide (Q12).
+- `JSON-OUTPUT-PLAN.md` item 18 cites `NormalizedFirewallRule.cpp:1522`; the site is now `1596-1597`. Item 15 cites `ProfileJsonReport.cpp:1873`; it is now `1877`. Other plan and Revision 3 line numbers predate `ede704e` and `11be9db`.
+- The inbound store status is written at `ProfileJsonReport.cpp:2530-2532`, not `2489`.
+- Inbound `targetsLocalUser` is about `LocalUserAuthorizationList` (`NormalizedFirewallRule.cpp:1376-1379`), not the rule owner, so it is not owner evidence.
+- An empty rule result finalizes `completed` (`ProfileJsonReport.cpp:478-481`), against "failed = nothing collected" (section 1.1).
+- Item 18 needs `<wil/resource.h>` in `NormalizedFirewallRule.h`; today it compiles only through `WfpCounters.h` (`NormalizedFirewallRule.h:19`).

@@ -105,7 +105,9 @@
         "referenced_callout_not_found",
         "referenced_callout_not_collected",
         "firewall_admin_access_denied",
-        "local_profile_name_not_resolved"
+        "local_profile_name_not_resolved",
+        "package_id_not_derived",
+        "local_user_owner_not_resolved"
       ]
     },
     "diagnostic": {
@@ -371,10 +373,13 @@
             }
           },
           "then": {
-            "description": "A family-name failure is an error and a full-name failure is info. The package-inventory writer omits the name when it is empty.",
+            "description": "A family-name failure is an error and a full-name failure is info. The package-inventory writer omits the name when it is empty. operation is ConvertSidToStringSidW when the SID was derived but could not be converted to a string.",
             "properties": {
               "operation": {
-                "const": "derive_app_container_sid"
+                "enum": [
+                  "derive_app_container_sid",
+                  "ConvertSidToStringSidW"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/appContainerSidSubject"
@@ -877,6 +882,70 @@
               "error"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "package_id_not_derived"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed.",
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "DeriveAppContainerSidFromAppContainerName",
+                  "ConvertSidToStringSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/packageIdSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "local_user_owner_not_resolved"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the call that failed; written only for an operational failure, which left the rule owner unchecked.",
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "ConvertStringSidToSid",
+                  "LookupAccountSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/localUserOwnerSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
         }
       ]
     },
@@ -910,6 +979,41 @@
       "required": [
         "property",
         "localProfileSid"
+      ],
+      "additionalProperties": false
+    },
+    "packageIdSubject": {
+      "description": "The subject of a diagnostic about a rule's package ID that could not be derived from its package family name.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "packageId"
+        },
+        "packageFamilyName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "property",
+        "packageFamilyName"
+      ],
+      "additionalProperties": false
+    },
+    "localUserOwnerSubject": {
+      "description": "The subject of a diagnostic about a rule owner SID whose local account could not be resolved.",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "localUserOwner"
+        },
+        "localUserOwnerSid": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "property",
+        "localUserOwnerSid"
       ],
       "additionalProperties": false
     },
@@ -1353,8 +1457,24 @@
             "derived_from_family_name"
           ]
         },
-        "packageIdError": {
-          "$ref": "#/$defs/error"
+        "packageIdFailures": {
+          "description": "Written only when the package ID could not be derived from the package family name; packageId is then null.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/ruleTextResolution"
+            },
+            {
+              "properties": {
+                "diagnostic": {
+                  "properties": {
+                    "code": {
+                      "const": "package_id_not_derived"
+                    }
+                  }
+                }
+              }
+            }
+          ]
         },
         "packageFamilyName": {
           "$ref": "#/$defs/nullableString"
@@ -1372,10 +1492,26 @@
           "packageId",
           "packageFamilyName"
         ],
-        "packageIdError": [
+        "packageIdFailures": [
           "packageIdSource"
         ]
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "packageIdFailures"
+            ]
+          },
+          "then": {
+            "properties": {
+              "packageId": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     },
     "ruleEntry": {
       "description": "A firewall-rule entry with no keys beyond the shared ones.",
@@ -1408,6 +1544,88 @@
         "diagnostic"
       ],
       "additionalProperties": false
+    },
+    "propertyFailure": {
+      "description": "A rule property whose derivation failed.",
+      "type": "object",
+      "properties": {
+        "ruleId": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "property": {
+          "enum": [
+            "packageId",
+            "localUserOwner"
+          ]
+        },
+        "raw": {
+          "type": "string"
+        },
+        "diagnostic": {
+          "$ref": "#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "ruleId",
+        "property",
+        "raw",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "property": {
+            "const": "packageId"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "diagnostic": {
+            "properties": {
+              "code": {
+                "const": "package_id_not_derived"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "diagnostic": {
+            "properties": {
+              "code": {
+                "const": "local_user_owner_not_resolved"
+              }
+            }
+          }
+        }
+      }
+    },
+    "entryWithFailedDerivation": {
+      "description": "A firewall-rule entry with a failed derivation: its name or description did not resolve, or its package ID could not be derived. Each of these keys is written only for a failure.",
+      "$ref": "#/$defs/ruleReferenceBase",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "nameResolution"
+              ]
+            },
+            {
+              "required": [
+                "descriptionResolution"
+              ]
+            },
+            {
+              "required": [
+                "packageIdFailures"
+              ]
+            }
+          ]
+        }
+      ]
     }
   }
 }

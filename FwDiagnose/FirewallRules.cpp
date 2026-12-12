@@ -380,7 +380,7 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 		std::wstring localUserDomainName;
 
 		// process the local user owner string for string resources
-		wil::unique_sid localUserOwnerSid;
+		wil::unique_any_psid localUserOwnerSid;
 		if (!ConvertStringSidToSid(sid_string, localUserOwnerSid.addressof()))
 		{
 			const auto gle = GetLastError();
@@ -563,18 +563,21 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 // ReportRuleTextResolutionFailures
 //
 // Prints and writes to the JSON report the store's rule names and descriptions whose string resource could not
-// be resolved. Reported with and without -verbose; the console prints nothing when there are none.
+// be resolved, and writes to the JSON report the rule properties whose derivation failed. Reported with and
+// without -verbose; the console prints nothing when there are none, and does not print the property failures.
 //
 // Parameters:
 //   policy  [in] - the store, whose record in the JSON report must already be written
 //   command [in] - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//   scope   [in] - the property failures the command reports
 //
 static void
-ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, PCWSTR command)
+ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, PCWSTR command, PropertyFailureScope scope)
 {
 	const auto failures = GetRuleTextResolutionFailures(policy.normalizedRules);
 	std::printf("%ls", PrintRuleTextResolutionFailures(failures).c_str());
 	WriteRuleTextResolutionFailuresJson(policy, failures, command);
+	WritePropertyFailuresJson(policy, GetPropertyFailures(policy.normalizedRules, scope), command);
 }
 
 static void
@@ -1256,7 +1259,8 @@ ProcessFirewallRules()
 
 			details::ReportRuleTextResolutionFailures(
 			    policy,
-			    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+			    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules",
+			    PropertyFailureScope::PackageId);
 
 			if (VerboseOutputEnabled())
 			{
@@ -1302,6 +1306,11 @@ ProcessFirewallRules()
 
 			if (CleanBrokenRulesEnabled())
 			{
+				// the owner lookups that failed operationally on the rules the owner analysis marked deleted
+				WritePropertyFailuresJson(
+				    policy,
+				    GetPropertyFailures(policy.normalizedRules, PropertyFailureScope::DeletedRuleLocalUserOwner),
+				    L"clean_rules");
 				std::printf("\n");
 				step = L"delete_user_owner_rules";
 				DeleteUnresolvedUserAccountRules(
@@ -1431,7 +1440,10 @@ ProcessInboundRules()
 			timer.end();
 
 			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, L"analyze_inbound_rules");
-			details::ReportRuleTextResolutionFailures(policy, L"analyze_inbound_rules");
+			details::ReportRuleTextResolutionFailures(
+			    policy,
+			    L"analyze_inbound_rules",
+			    PropertyFailureScope::PackageIdAndLocalUserOwner);
 		}
 		catch (const wil::ResultException& ex)
 		{

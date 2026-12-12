@@ -62,11 +62,99 @@ GetJsonErrorObject(HRESULT error)
 	return details;
 }
 
+// Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
+JsonObject
+GetJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std::wstring_view message)
+{
+	JsonObject diagnostic;
+	diagnostic.SetNamedValue(L"severity", String(L"error"));
+	diagnostic.SetNamedValue(L"code", String(L"policy_property_read_failed"));
+	diagnostic.SetNamedValue(L"message", String(message));
+	diagnostic.SetNamedValue(L"operation", String(operation));
+
+	JsonObject subject;
+	subject.SetNamedValue(L"property", String(property));
+	diagnostic.SetNamedValue(L"subject", subject);
+
+	diagnostic.SetNamedValue(L"error", GetJsonErrorObject(error));
+
+	return diagnostic;
+}
+
+//
+// GetJsonPackageIdDiagnosticObject
+//
+// Builds the package_id_not_derived warning for a rule whose package ID could not be derived from its package
+// family name.
+//
+// Parameters:
+//   packageFamilyName [in] - the rule's package family name, for subject.packageFamilyName
+//   operation         [in] - the literal API name that failed
+//   error             [in] - the failure
+//
+JsonObject
+GetJsonPackageIdDiagnosticObject(std::wstring_view packageFamilyName, PCWSTR operation, HRESULT error)
+{
+	auto diagnostic = GetJsonDiagnosticObject(
+	    L"packageId",
+	    operation,
+	    error,
+	    L"The package ID (app-container SID) could not be derived from the rule's package family name.");
+	diagnostic.SetNamedValue(L"severity", String(L"warning"));
+	diagnostic.SetNamedValue(L"code", String(L"package_id_not_derived"));
+	diagnostic.GetNamedObject(L"subject").SetNamedValue(L"packageFamilyName", String(packageFamilyName));
+	return diagnostic;
+}
+
+//
+// GetJsonLocalUserOwnerDiagnosticObject
+//
+// Builds the local_user_owner_not_resolved warning for a rule whose owner lookup failed with an operational
+// error, which left the owner unchecked.
+//
+// Parameters:
+//   localUserOwnerSid [in] - the rule's owner SID string, for subject.localUserOwnerSid
+//   operation         [in] - the literal API name that failed
+//   error             [in] - the failure
+//
+JsonObject
+GetJsonLocalUserOwnerDiagnosticObject(std::wstring_view localUserOwnerSid, PCWSTR operation, HRESULT error)
+{
+	auto diagnostic = GetJsonDiagnosticObject(
+	    L"localUserOwner",
+	    operation,
+	    error,
+	    L"The rule owner's account name could not be looked up because of an error; the rule owner was not checked.");
+	diagnostic.SetNamedValue(L"severity", String(L"warning"));
+	diagnostic.SetNamedValue(L"code", String(L"local_user_owner_not_resolved"));
+	diagnostic.GetNamedObject(L"subject").SetNamedValue(L"localUserOwnerSid", String(localUserOwnerSid));
+	return diagnostic;
+}
+
+// the API whose failure left a package ID underived
+PCWSTR
+GetPackageIdOperation(AppContainerSidStep step) noexcept
+{
+	return step == AppContainerSidStep::ConvertSidToString ? L"ConvertSidToStringSidW"
+	                                                       : L"DeriveAppContainerSidFromAppContainerName";
+}
+
+// { "status": "failed", "diagnostic": {...} }
+JsonObject
+GetJsonFailedResolutionObject(const JsonObject& diagnostic)
+{
+	JsonObject resolution;
+	resolution.SetNamedValue(L"status", String(L"failed"));
+	resolution.SetNamedValue(L"diagnostic", diagnostic);
+	return resolution;
+}
+
 //
 // SetJsonPackageIdentity
 //
 // Adds the app package a rule applies to, to the rule's JSON entry: packageId, packageIdSource,
-// packageIdError (only when the package ID could not be derived), and packageFamilyName.
+// packageIdFailures (only when the package ID could not be derived: { "status": "failed", "diagnostic": {...} }
+// with a package_id_not_derived warning), and packageFamilyName.
 //
 // Parameters:
 //   entry    [in] - the rule's entry; JsonObject is ref-counted, so the caller's object is updated
@@ -86,32 +174,18 @@ SetJsonPackageIdentity(const JsonObject& entry, const std::optional<RulePackageI
 	entry.SetNamedValue(
 	    L"packageIdSource",
 	    String(identity->packageIdSource == PackageIdSource::Rule ? L"rule" : L"derived_from_family_name"));
-	if (FAILED(identity->packageIdError))
+	if (FAILED(identity->packageIdFailure))
 	{
-		entry.SetNamedValue(L"packageIdError", GetJsonErrorObject(identity->packageIdError));
+		entry.SetNamedValue(
+		    L"packageIdFailures",
+		    GetJsonFailedResolutionObject(GetJsonPackageIdDiagnosticObject(
+		        identity->packageFamilyName.has_value() ? identity->packageFamilyName.value() : std::wstring{},
+		        GetPackageIdOperation(identity->packageIdFailedStep),
+		        identity->packageIdFailure)));
 	}
 	entry.SetNamedValue(
 	    L"packageFamilyName",
 	    identity->packageFamilyName.has_value() ? String(*identity->packageFamilyName) : JsonValue::CreateNullValue());
-}
-
-// Windows::Data::Json::JsonObject is a ref-counted object - not a deep copy
-JsonObject
-GetJsonDiagnosticObject(PCWSTR property, PCWSTR operation, HRESULT error, std::wstring_view message)
-{
-	JsonObject diagnostic;
-	diagnostic.SetNamedValue(L"severity", String(L"error"));
-	diagnostic.SetNamedValue(L"code", String(L"policy_property_read_failed"));
-	diagnostic.SetNamedValue(L"message", String(message));
-	diagnostic.SetNamedValue(L"operation", String(operation));
-
-	JsonObject subject;
-	subject.SetNamedValue(L"property", String(property));
-	diagnostic.SetNamedValue(L"subject", subject);
-
-	diagnostic.SetNamedValue(L"error", GetJsonErrorObject(error));
-
-	return diagnostic;
 }
 
 //
@@ -389,6 +463,78 @@ GetJsonStoreObject(PCWSTR command, FW_STORE_TYPE storeType)
 }
 
 //
+// RollUpJsonStoreStatus
+//
+// Lowers a completed store to partial when a member section is partial or failed, or when a store failure list
+// (ruleTextResolutionFailures, propertyFailures) is not empty. It never raises a status, and changes no status
+// other than completed.
+//
+// Parameters:
+//   store [in] - the store record; JsonObject is ref-counted, so the caller's object is updated
+//
+void
+RollUpJsonStoreStatus(const JsonObject& store)
+{
+	if (!store.HasKey(L"status") || store.GetNamedString(L"status") != L"completed")
+	{
+		return;
+	}
+
+	bool lowered = false;
+	for (const auto& member : store)
+	{
+		const auto value = member.Value();
+		if (value.ValueType() == JsonValueType::Object)
+		{
+			const auto section = value.GetObject();
+			if (section.HasKey(L"status"))
+			{
+				const auto status = section.GetNamedString(L"status");
+				if (status == L"partial" || status == L"failed")
+				{
+					lowered = true;
+					break;
+				}
+			}
+		}
+	}
+
+	const auto nonEmptyList = [&store](PCWSTR key)
+	{
+		return store.HasKey(key) && store.GetNamedArray(key).Size() != 0;
+	};
+	if (nonEmptyList(L"ruleTextResolutionFailures") || nonEmptyList(L"propertyFailures"))
+	{
+		lowered = true;
+	}
+
+	if (lowered)
+	{
+		store.SetNamedValue(L"status", String(L"partial"));
+	}
+}
+
+//
+// SetJsonStoreSection
+//
+// Attaches a section, or a failure list, to the store record that WriteFirewallRuleStatusJson (or
+// WriteInboundProfileAnalysisJson) already wrote, then rolls up the store's status.
+//
+// Parameters:
+//   command   [in] - the JSON command the store record belongs to
+//   storeType [in] - the store
+//   key       [in] - the section's key, e.g. L"applicationAnalysis"
+//   value     [in] - the section
+//
+void
+SetJsonStoreSection(PCWSTR command, FW_STORE_TYPE storeType, PCWSTR key, const IJsonValue& value)
+{
+	const auto store = GetJsonStoreObject(command, storeType);
+	store.SetNamedValue(key, value);
+	RollUpJsonStoreStatus(store);
+}
+
+//
 // SetJsonStoreLoadFailure
 //
 // Records on a store record that the store's rules were not collected: status not_present, not_collected,
@@ -518,6 +664,48 @@ IsJsonResultComplete(const JsonObject& result)
 		}
 	}
 	return true;
+}
+
+//
+// JsonRuleResultCollectedData
+//
+// Decides whether a rule command's result collected any data. not_present, not_collected, failed and skipped
+// stores are not collected data; a completed store with ruleCount 0 is (its rules were read).
+//
+// Parameters:
+//   result [in] - one rule command's entry of the report's results
+//
+// Returns:
+//   true when data.firewallProfiles is not empty, or any store is completed or partial.
+//
+bool
+JsonRuleResultCollectedData(const JsonObject& result)
+{
+	const auto data = result.GetNamedObject(L"data");
+	if (data.HasKey(L"firewallProfiles") && data.GetNamedArray(L"firewallProfiles").Size() != 0)
+	{
+		return true;
+	}
+	if (data.HasKey(L"stores"))
+	{
+		for (const auto& value : data.GetNamedArray(L"stores"))
+		{
+			const auto store = value.GetObject();
+			const std::wstring_view status = store.GetNamedString(L"status");
+			if (status == L"completed" || status == L"partial")
+			{
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// the commands whose result and run statuses follow the collected-data rule
+bool
+IsJsonRuleCommand(std::wstring_view command) noexcept
+{
+	return command == L"analyze_rules" || command == L"clean_rules" || command == L"analyze_inbound_rules";
 }
 
 JsonObject
@@ -707,6 +895,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                         L"inboundRuleAnalysis",
 		                                         L"cleanup",
 		                                         L"ruleTextResolutionFailures",
+		                                         L"propertyFailures",
 		                                         L"ruleCount",
 		                                         L"status",
 		                                         L"reason",
@@ -790,7 +979,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                             L"application",
 		                                             L"packageId",
 		                                             L"packageIdSource",
-		                                             L"packageIdError",
+		                                             L"packageIdFailures",
 		                                             L"packageFamilyName",
 		                                             L"localUserOwnerSid",
 		                                             L"domain",
@@ -842,8 +1031,10 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                                    L"descriptionResolution",
 		                                                    L"packageId",
 		                                                    L"packageIdSource",
-		                                                    L"packageIdError",
+		                                                    L"packageIdFailures",
 		                                                    L"packageFamilyName",
+		                                                    L"localUserOwnerSid",
+		                                                    L"userResolution",
 		                                                    L"enabled",
 		                                                    L"action",
 		                                                    L"targetsLocalUser",
@@ -916,7 +1107,7 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                                 L"application",
 		                                                 L"packageId",
 		                                                 L"packageIdSource",
-		                                                 L"packageIdError",
+		                                                 L"packageIdFailures",
 		                                                 L"packageFamilyName",
 		                                                 L"localUserOwnerSid",
 		                                                 L"decision",
@@ -939,6 +1130,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 		                                                     L"field",
 		                                                     L"raw",
 		                                                     L"diagnostic"};
+
+		constexpr std::wstring_view propertyFailureOrder[]{L"ruleId",
+		                                                   L"property",
+		                                                   L"raw",
+		                                                   L"diagnostic"};
 
 		constexpr std::wstring_view ruleTextResolutionOrder[]{L"status",
 		                                                      L"diagnostic"};
@@ -1215,6 +1411,11 @@ PrettifyJson(const IJsonValue& value, size_t depth = 0)
 			// also orders a failed package analysis, which has only status and diagnostics
 			fieldOrder = packageAnalysisOrder;
 		}
+		else if (object.HasKey(L"ruleId") && object.HasKey(L"property") && object.HasKey(L"raw"))
+		{
+			// before the rule-entry order, whose ruleId a property failure also has
+			fieldOrder = propertyFailureOrder;
+		}
 		else if (object.HasKey(L"ruleId") && object.HasKey(L"field") && object.HasKey(L"raw"))
 		{
 			// before the rule-entry order, whose ruleId a resolution failure also has
@@ -1411,27 +1612,55 @@ FinishProfileJsonReport(int exitCode, ReportRunOutcome outcome)
 		    CloseProfileJsonReport();
 	    });
 
-	// a result RecordProfileJsonFailure marked failed stays failed
-	bool allCompleted = g_jsonReport.GetNamedArray(L"diagnostics").Size() == 0;
+	// a non-rule result RecordProfileJsonFailure marked failed stays failed; a rule result is failed only when it
+	// collected nothing
+	const bool noReportDiagnostics = g_jsonReport.GetNamedArray(L"diagnostics").Size() == 0;
+	bool allCompleted = noReportDiagnostics;
+	bool anyCollected = false;
+	bool allRuleCommands = g_jsonResults.Size() != 0;
 	for (const auto& value : g_jsonResults)
 	{
 		auto result = value.GetObject();
-		if (result.GetNamedString(L"status") != L"failed")
+		if (IsJsonRuleCommand(result.GetNamedString(L"command")))
 		{
-			result.SetNamedValue(L"status", String(IsJsonResultComplete(result) ? L"completed" : L"partial"));
+			result.SetNamedValue(
+			    L"status",
+			    String(
+			        !JsonRuleResultCollectedData(result)                                             ? L"failed"
+			        : result.GetNamedString(L"status") == L"failed" || !IsJsonResultComplete(result) ? L"partial"
+			                                                                                         : L"completed"));
 		}
-		allCompleted = allCompleted && result.GetNamedString(L"status") == L"completed";
+		else
+		{
+			allRuleCommands = false;
+			if (result.GetNamedString(L"status") != L"failed")
+			{
+				result.SetNamedValue(L"status", String(IsJsonResultComplete(result) ? L"completed" : L"partial"));
+			}
+		}
+		const std::wstring_view status = result.GetNamedString(L"status");
+		allCompleted = allCompleted && status == L"completed";
+		anyCollected = anyCollected || status == L"completed" || status == L"partial";
+	}
+
+	PCWSTR runStatus{};
+	if (allRuleCommands)
+	{
+		runStatus = outcome != ReportRunOutcome::StoppedEarly && exitCode == 0 && allCompleted ? L"completed"
+		            : anyCollected                                                             ? L"partial"
+		                                                                                       : L"failed";
+	}
+	else
+	{
+		runStatus = outcome == ReportRunOutcome::StoppedEarly ? L"failed"
+		            : exitCode == 0 && allCompleted           ? L"completed"
+		                                                      : L"partial";
 	}
 
 	auto run = g_jsonReport.GetNamedObject(L"run");
 	run.SetNamedValue(L"finishedAt", String(Timestamp()));
 	run.SetNamedValue(L"exitCode", JsonValue::CreateNumberValue(exitCode));
-	run.SetNamedValue(
-	    L"status",
-	    String(
-	        outcome == ReportRunOutcome::StoppedEarly ? L"failed"
-	        : exitCode == 0 && allCompleted           ? L"completed"
-	                                                  : L"partial"));
+	run.SetNamedValue(L"status", String(runStatus));
 
 	const auto bytes = winrt::to_string(PrettifyJson(g_jsonReport) + L"\n");
 	size_t offset = 0;
@@ -1613,16 +1842,15 @@ WriteFirewallRuleStatusJson(
 	store.SetNamedValue(L"store", String(storeName));
 	store.SetNamedValue(L"displayName", String(winrt::to_hstring(policy.store_type_string)));
 
-	JsonArray diagnostics;
-	store.SetNamedValue(L"diagnostics", diagnostics);
-
+	// diagnostics is written only where it can be filled: a store whose rules were not loaded, and an analyzed
+	// store, which an interruption can add a diagnostic to (WriteStoreInterruptedJson adds the key to the others)
 	if (policy.store_type == FW_STORE_TYPE_GP_RSOP && policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 	{
 		store.SetNamedValue(L"status", String(L"not_present"));
-		store.Remove(L"diagnostics");
 	}
 	else if (FAILED(policy.load_result))
 	{
+		store.SetNamedValue(L"diagnostics", JsonArray{});
 		SetJsonStoreLoadFailure(store, policy, L"status analysis");
 	}
 	else if (analysisMode == RuleStatusAnalysis::NotPerformed && !policy.normalizedRules.empty())
@@ -1639,6 +1867,7 @@ WriteFirewallRuleStatusJson(
 		}
 		else
 		{
+			store.SetNamedValue(L"diagnostics", JsonArray{});
 			JsonObject analysis;
 			const auto errorRuleCount = policy.normalizedRules.size() - noErrorCount;
 			analysis.SetNamedValue(
@@ -1747,6 +1976,7 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 			case ApplicationFindingReason::EnvironmentExpansionFailed:
 			{
 				entry.SetNamedValue(L"reason", String(L"environment_expansion_failed"));
+				entry.SetNamedValue(L"operation", String(L"ExpandEnvironmentStringsW"));
 				entry.SetNamedValue(L"error", GetJsonErrorObject(finding.error));
 				break;
 			}
@@ -1771,10 +2001,22 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 	}
 	else
 	{
-		// a rule whose file could not be checked leaves part of the analysis undone
-		section.SetNamedValue(
-		    L"status",
-		    String(analysis.uncheckedApplicationRules.empty() ? L"completed" : L"partial"));
+		// a rule whose file could not be checked leaves part of the analysis undone, and an entry whose
+		// derivation failed reports a property that is not known
+		const auto anyDerivationFailure = [](const std::vector<ApplicationRuleFinding>& findings)
+		{
+			return std::ranges::any_of(
+			    findings,
+			    [](const ApplicationRuleFinding& finding)
+			    {
+				    return EntryHasDerivationFailure(finding.packageIdentity, finding.ruleText);
+			    });
+		};
+		const bool partial = !analysis.uncheckedApplicationRules.empty() ||
+		                     anyDerivationFailure(analysis.serviceProfileVariableRules) ||
+		                     anyDerivationFailure(analysis.uncheckedApplicationRules) ||
+		                     anyDerivationFailure(analysis.missingApplicationRules);
+		section.SetNamedValue(L"status", String(partial ? L"partial" : L"completed"));
 	}
 
 	section.SetNamedValue(L"applicationRuleCount", count(analysis.applicationRuleCount));
@@ -1789,7 +2031,7 @@ WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const Applicat
 		section.SetNamedValue(L"missingApplicationRules", ruleEntries(analysis.missingApplicationRules));
 	}
 
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"applicationAnalysis", section);
+	SetJsonStoreSection(command, policy.store_type, L"applicationAnalysis", section);
 }
 
 void
@@ -1813,7 +2055,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		JsonArray diagnostics;
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
-		GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
+		SetJsonStoreSection(command, policy.store_type, L"packageAnalysis", section);
 		return;
 	}
 
@@ -1852,7 +2094,16 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 	    {
 		    return failure.kind == PackageNameKind::FamilyName;
 	    });
-	section.SetNamedValue(L"status", String(familyNameFailed ? L"partial" : L"completed"));
+	// an entry whose derivation failed reports a property that is not known
+	const bool entryFailed = std::ranges::any_of(
+	    analysis.missingPackageRules,
+	    [](const PackageRuleFinding& finding)
+	    {
+		    return EntryHasDerivationFailure(finding.packageIdentity, finding.ruleText);
+	    });
+	section.SetNamedValue(
+	    L"status",
+	    String(familyNameFailed || analysis.packageIdFailed || entryFailed ? L"partial" : L"completed"));
 	section.SetNamedValue(L"packageIdRuleCount", count(analysis.packageIdRuleCount));
 	section.SetNamedValue(L"missingPackageIdRuleCount", count(analysis.MissingCount(PackageReference::PackageId)));
 	section.SetNamedValue(L"packageFamilyNameRuleCount", count(analysis.packageFamilyNameRuleCount));
@@ -1874,7 +2125,8 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 			const bool familyName = failure.kind == PackageNameKind::FamilyName;
 			auto diagnostic = GetJsonDiagnosticObject(
 			    L"installedPackages",
-			    L"derive_app_container_sid",
+			    failure.step == AppContainerSidStep::ConvertSidToString ? L"ConvertSidToStringSidW"
+			                                                            : L"derive_app_container_sid",
 			    failure.error,
 			    familyName
 			        ? L"The app-container SID could not be derived from this installed package's family name, so "
@@ -1893,7 +2145,7 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		section.SetNamedValue(L"diagnostics", diagnostics);
 	}
 
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"packageAnalysis", section);
+	SetJsonStoreSection(command, policy.store_type, L"packageAnalysis", section);
 }
 
 //
@@ -2066,13 +2318,22 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 	};
 
 	JsonObject section;
-	// a failed local-profile check or an owner lookup that failed operationally leaves part of the analysis undone
-	section.SetNamedValue(
-	    L"status",
-	    String(
-	        analysis.localProfileCheck == LocalProfileCheck::Failed || !analysis.uncheckedSidRules.empty()
-	            ? L"partial"
-	            : L"completed"));
+	// a failed local-profile check or an owner lookup that failed operationally leaves part of the analysis undone,
+	// and an entry whose derivation failed reports a property that is not known
+	const auto anyDerivationFailure = [](const auto& findings)
+	{
+		return std::ranges::any_of(
+		    findings,
+		    [](const auto& finding)
+		    {
+			    return EntryHasDerivationFailure(finding.packageIdentity, finding.ruleText);
+		    });
+	};
+	const bool partial = analysis.localProfileCheck == LocalProfileCheck::Failed ||
+	                     !analysis.uncheckedSidRules.empty() || anyDerivationFailure(analysis.uncheckedSidRules) ||
+	                     anyDerivationFailure(analysis.unresolvedSidRules) ||
+	                     anyDerivationFailure(analysis.missingLocalProfileRules);
+	section.SetNamedValue(L"status", String(partial ? L"partial" : L"completed"));
 	section.SetNamedValue(L"localUserOwnerRuleCount", count(analysis.localUserOwnerRuleCount));
 	section.SetNamedValue(L"unresolvedSidRuleCount", count(analysis.unresolvedSidRules.size()));
 	section.SetNamedValue(L"uncheckedSidRuleCount", count(analysis.uncheckedSidRules.size()));
@@ -2182,7 +2443,7 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 		section.SetNamedValue(L"missingLocalProfileRules", missing);
 	}
 
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"userOwnerAnalysis", section);
+	SetJsonStoreSection(command, policy.store_type, L"userOwnerAnalysis", section);
 }
 
 //
@@ -2223,7 +2484,7 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 		JsonArray diagnostics;
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
-		GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
+		SetJsonStoreSection(command, policy.store_type, L"filterRankings", section);
 		return;
 	}
 
@@ -2258,7 +2519,7 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 	section.SetNamedValue(L"limit", JsonValue::CreateNumberValue(static_cast<double>(rankings.limit)));
 	section.SetNamedValue(L"byFilterCount", ranking(rankings.byFilterCount));
 	section.SetNamedValue(L"byFilterConditionCount", ranking(rankings.byFilterConditionCount));
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"filterRankings", section);
+	SetJsonStoreSection(command, policy.store_type, L"filterRankings", section);
 }
 
 //
@@ -2292,7 +2553,20 @@ WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateA
 	};
 
 	JsonObject section;
-	section.SetNamedValue(L"status", String(L"completed"));
+	// an entry whose derivation failed reports a property that is not known
+	const bool entryFailed = std::ranges::any_of(
+	    analysis.duplicateSets,
+	    [](const DuplicateRuleSet& set)
+	    {
+		    return std::any_of(
+		        set.duplicate_rule_begin,
+		        set.duplicate_rule_end,
+		        [](const NormalizedFirewallRule& rule)
+		        {
+			        return EntryHasDerivationFailure(rule.package_identity, rule.rule_text);
+		        });
+	    });
+	section.SetNamedValue(L"status", String(entryFailed ? L"partial" : L"completed"));
 	// the fields RuleDetailsComparison does not compare
 	JsonArray ignoredFields;
 	for (const auto* field : {L"ruleId", L"name", L"description", L"schemaVersion"})
@@ -2331,7 +2605,7 @@ WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateA
 		}
 		section.SetNamedValue(L"duplicateSets", sets);
 	}
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"duplicateAnalysis", section);
+	SetJsonStoreSection(command, policy.store_type, L"duplicateAnalysis", section);
 }
 
 //
@@ -2421,7 +2695,19 @@ WriteInboundProfileAnalysisJson(
 	comparisonPolicy.SetNamedValue(L"additionallyIgnored", additionallyIgnored);
 
 	JsonObject section;
-	section.SetNamedValue(L"status", String(L"completed"));
+	// an examined rule whose derivation failed reports a property that is not known
+	const bool entryFailed = std::ranges::any_of(
+	    analysis.groups,
+	    [](const InboundRuleGroup& group)
+	    {
+		    return std::ranges::any_of(
+		        group.rules,
+		        [](const InboundRuleEntry& entry)
+		        {
+			        return RuleHasDerivationFailure(*entry.rule);
+		        });
+	    });
+	section.SetNamedValue(L"status", String(entryFailed ? L"partial" : L"completed"));
 	section.SetNamedValue(L"comparisonPolicy", comparisonPolicy);
 	section.SetNamedValue(L"totalRuleCount", count(analysis.totalRuleCount));
 	section.SetNamedValue(L"excludedDeletedRuleCount", count(analysis.excludedDeletedRuleCount));
@@ -2482,6 +2768,24 @@ WriteInboundProfileAnalysisJson(
 				ruleEntry.SetNamedValue(L"name", nullableString(rule.fw_rule->wszName));
 				SetJsonPackageIdentity(ruleEntry, rule.package_identity);
 				SetJsonRuleText(ruleEntry, rule.rule_text);
+				const PCWSTR localUserOwner = rule.fw_rule->wszLocalUserOwner;
+				if (localUserOwner && localUserOwner[0] != L'\0')
+				{
+					ruleEntry.SetNamedValue(L"localUserOwnerSid", String(localUserOwner));
+					// an expected outcome is a finding, shown by contents.user; only an operational failure is
+					// a failed resolution
+					if (rule.resolve_name_failure != UserOwnerResolveFailure::None &&
+					    GetUserOwnerLookupFailureKind(rule.resolve_name_failure, rule.resolve_name_error) ==
+					        LookupFailureKind::OperationalError)
+					{
+						ruleEntry.SetNamedValue(
+						    L"userResolution",
+						    GetJsonFailedResolutionObject(GetJsonLocalUserOwnerDiagnosticObject(
+						        localUserOwner,
+						        GetUserOwnerLookupApiName(rule.resolve_name_failure),
+						        rule.resolve_name_error)));
+					}
+				}
 				ruleEntry.SetNamedValue(L"enabled", JsonValue::CreateBooleanValue(rule.is_rule_enabled));
 				ruleEntry.SetNamedValue(
 				    L"action",
@@ -2531,6 +2835,7 @@ WriteInboundProfileAnalysisJson(
 	    L"status",
 	    String(policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? L"not_present" : L"completed"));
 	store.SetNamedValue(L"diagnostics", JsonArray{});
+	RollUpJsonStoreStatus(store);
 	GetJsonResultObject(command).GetNamedObject(L"data").GetNamedArray(L"stores").Append(store);
 }
 
@@ -2551,7 +2856,8 @@ void
 WriteRuleTextResolutionFailuresJson(
     const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command)
 {
-	if (!ProfileJsonReportEnabled())
+	// a store that is not present has no rules, so the list would always be empty
+	if (!ProfileJsonReportEnabled() || policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 	{
 		return;
 	}
@@ -2570,7 +2876,49 @@ WriteRuleTextResolutionFailuresJson(
 		entry.SetNamedValue(L"diagnostic", GetJsonRuleTextDiagnosticObject(failure.field, failure.resolution));
 		entries.Append(entry);
 	}
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"ruleTextResolutionFailures", entries);
+	SetJsonStoreSection(command, policy.store_type, L"ruleTextResolutionFailures", entries);
+}
+
+//
+// WritePropertyFailuresJson
+//
+// Appends to the store record's propertyFailures, creating the list when it is missing: one entry, { ruleId,
+// property, raw, diagnostic }, for each rule property whose derivation failed. Written with and without -verbose.
+// The store's status rolls up after each call. Does nothing when JSON output is not enabled, or for a store that
+// is not present.
+//
+// Parameters:
+//   policy   [in] - the store the failures are for; selects the store record, which must already be written
+//   failures [in] - the result of GetPropertyFailures for the store's rules
+//   command  [in] - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//
+void
+WritePropertyFailuresJson(
+    const FirewallPolicyObjects& policy, const std::vector<PropertyFailure>& failures, PCWSTR command)
+{
+	if (!ProfileJsonReportEnabled() || policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+	{
+		return;
+	}
+
+	const auto store = GetJsonStoreObject(command, policy.store_type);
+	JsonArray entries = store.HasKey(L"propertyFailures") ? store.GetNamedArray(L"propertyFailures") : JsonArray{};
+	for (const auto& failure : failures)
+	{
+		const bool packageId = failure.property == DerivedProperty::PackageId;
+		JsonObject entry;
+		entry.SetNamedValue(
+		    L"ruleId",
+		    failure.ruleId.has_value() ? String(failure.ruleId.value()) : JsonValue::CreateNullValue());
+		entry.SetNamedValue(L"property", String(packageId ? L"packageId" : L"localUserOwner"));
+		entry.SetNamedValue(L"raw", String(failure.raw));
+		entry.SetNamedValue(
+		    L"diagnostic",
+		    packageId ? GetJsonPackageIdDiagnosticObject(failure.raw, failure.operation, failure.error)
+		              : GetJsonLocalUserOwnerDiagnosticObject(failure.raw, failure.operation, failure.error));
+		entries.Append(entry);
+	}
+	SetJsonStoreSection(command, policy.store_type, L"propertyFailures", entries);
 }
 
 //
@@ -2724,8 +3072,23 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 	}
 
 	const auto counts = CountCleanup(cleanup);
+	// an interruption or a failed deletion leaves the cleanup undone, and an entry whose derivation failed
+	// reports a property that is not known
+	const bool entryFailed = std::ranges::any_of(
+	    cleanup.actions,
+	    [](const CleanupAction& action)
+	    {
+		    return std::ranges::any_of(
+		        action.rules,
+		        [](const RuleDeletionRecord& record)
+		        {
+			        return EntryHasDerivationFailure(record.packageIdentity, record.ruleText);
+		        });
+	    });
 	JsonObject section;
-	section.SetNamedValue(L"status", String(FAILED(interruption) ? L"partial" : L"completed"));
+	section.SetNamedValue(
+	    L"status",
+	    String(FAILED(interruption) || counts.failed > 0 || entryFailed ? L"partial" : L"completed"));
 	section.SetNamedValue(L"counts", GetJsonCleanupCountsObject(counts));
 	section.SetNamedValue(L"actions", actions);
 	if (FAILED(interruption))
@@ -2740,7 +3103,7 @@ WriteCleanupJson(const FirewallPolicyObjects& policy, const StoreCleanup& cleanu
 		diagnostics.Append(diagnostic);
 		section.SetNamedValue(L"diagnostics", diagnostics);
 	}
-	GetJsonStoreObject(command, policy.store_type).SetNamedValue(L"cleanup", section);
+	SetJsonStoreSection(command, policy.store_type, L"cleanup", section);
 
 	auto summary = GetJsonCleanupSummaryObject(command);
 	summary.SetNamedValue(

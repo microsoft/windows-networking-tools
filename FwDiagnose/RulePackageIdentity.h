@@ -18,6 +18,15 @@ enum class PackageIdSource : uint8_t
 	DerivedFromFamilyName
 };
 
+// the call that failed when an app-container SID was not derived from a package name
+enum class AppContainerSidStep : uint8_t
+{
+	// DeriveAppContainerSidFromAppContainerName
+	DeriveAppContainerSid,
+	// ConvertSidToStringSidW
+	ConvertSidToString
+};
+
 // the app package a rule applies to; copied into findings so they stay correct when the rules are reordered
 struct RulePackageIdentity
 {
@@ -27,5 +36,7 @@ struct RulePackageIdentity
 	// nullopt when the rule has no package family name
 	std::optional<std::wstring> packageFamilyName;
 	// the failure deriving the package ID from the family name; S_OK otherwise
-	HRESULT packageIdError{S_OK};
+	HRESULT packageIdFailure{S_OK};
+	// the call that failed; meaningful only when packageIdFailure is a failure
+	AppContainerSidStep packageIdFailedStep{AppContainerSidStep::DeriveAppContainerSid};
 };

@@ -49,6 +49,10 @@ AnalyzePackageRules(
 		if (package_family_name && package_family_name[0] != L'\0')
 		{
 			++analysis.packageFamilyNameRuleCount;
+			if (rule.package_identity.has_value() && FAILED(rule.package_identity->packageIdFailure))
+			{
+				analysis.packageIdFailed = true;
+			}
 			if (!lookups.packageFamilyNameExists(rule.normalized_package_family_name))
 			{
 				rule.missing_package_family_name = true;

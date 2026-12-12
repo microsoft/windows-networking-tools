@@ -30,7 +30,31 @@
       "additionalProperties": false
     },
     "cleanRuleStore": {
-      "$ref": "analyze-rules.schema.json#/$defs/ruleStoreBase",
+      "allOf": [
+        {
+          "$ref": "analyze-rules.schema.json#/$defs/ruleStoreBase"
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "cleanup": {
+                "properties": {
+                  "status": {
+                    "const": "completed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "cleanup": {
           "$ref": "#/$defs/cleanup"
@@ -109,9 +133,7 @@
         }
       },
       "then": {
-        "required": [
-          "diagnostics"
-        ],
+        "description": "Partial for an interruption (a cleanup_interrupted diagnostic), a failed deletion, or an entry with a failed derivation.",
         "properties": {
           "diagnostics": {
             "minItems": 1,
@@ -123,15 +145,83 @@
               }
             }
           }
-        }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "diagnostics"
+            ]
+          },
+          {
+            "properties": {
+              "counts": {
+                "properties": {
+                  "failedCount": {
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "actions": {
+                "contains": {
+                  "$ref": "#/$defs/cleanupActionWithFailedDerivation"
+                }
+              }
+            }
+          }
+        ]
       },
       "else": {
         "not": {
           "required": [
             "diagnostics"
           ]
+        },
+        "properties": {
+          "counts": {
+            "properties": {
+              "failedCount": {
+                "const": 0
+              }
+            }
+          },
+          "actions": {
+            "not": {
+              "contains": {
+                "$ref": "#/$defs/cleanupActionWithFailedDerivation"
+              }
+            }
+          }
         }
       }
+    },
+    "cleanupActionWithFailedDerivation": {
+      "description": "A cleanup action with an entry whose derivation failed; a delete_duplicates action's kept rule is also in its rules.",
+      "$ref": "#/$defs/cleanupAction",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+            },
+            {
+              "required": [
+                "rules"
+              ],
+              "properties": {
+                "rules": {
+                  "contains": {
+                    "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
     },
     "cleanupDecision": {
       "enum": [

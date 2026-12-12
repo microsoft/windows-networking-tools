@@ -52,6 +52,8 @@ struct AppContainerSidFailure
 	std::wstring packageName;
 	PackageNameKind kind{PackageNameKind::FamilyName};
 	HRESULT error{S_OK};
+	// the call that failed
+	AppContainerSidStep step{AppContainerSidStep::DeriveAppContainerSid};
 };
 
 struct PackageAnalysis
@@ -60,6 +62,8 @@ struct PackageAnalysis
 	HRESULT packagesLoadResult{S_OK};
 	size_t packageIdRuleCount{};
 	size_t packageFamilyNameRuleCount{};
+	// true when a counted rule with a package family name has no package ID because its derivation failed
+	bool packageIdFailed{false};
 	// in rule order; a rule missing both its package ID and its package family name appears twice
 	std::vector<PackageRuleFinding> missingPackageRules;
 	// installed packages whose app-container SID could not be derived; empty when the packages were not loaded

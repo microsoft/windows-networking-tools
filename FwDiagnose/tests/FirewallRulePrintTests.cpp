@@ -3558,7 +3558,8 @@ SamePackageIdentity(const std::optional<RulePackageIdentity>& left, const std::o
 		return left.has_value() == right.has_value();
 	}
 	return left->packageId == right->packageId && left->packageIdSource == right->packageIdSource &&
-	       left->packageFamilyName == right->packageFamilyName && left->packageIdError == right->packageIdError;
+	       left->packageFamilyName == right->packageFamilyName && left->packageIdFailure == right->packageIdFailure &&
+	       left->packageIdFailedStep == right->packageIdFailedStep;
 }
 
 void
@@ -3575,7 +3576,7 @@ TestRulePackageIdentity()
 	    derived.package_identity.has_value() && derived.package_identity->packageId == expected_id &&
 	        derived.package_identity->packageIdSource == PackageIdSource::DerivedFromFamilyName &&
 	        derived.package_identity->packageFamilyName == g_package_family_name &&
-	        derived.package_identity->packageIdError == S_OK,
+	        derived.package_identity->packageIdFailure == S_OK,
 	    "a rule with only a package family name derives its package ID from it");
 	Check(
 	    SamePackageIdentity(
@@ -3598,7 +3599,7 @@ TestRulePackageIdentity()
 	    from_rule.package_identity.has_value() && from_rule.package_identity->packageId == g_package_id &&
 	        from_rule.package_identity->packageIdSource == PackageIdSource::Rule &&
 	        from_rule.package_identity->packageFamilyName == g_package_family_name &&
-	        from_rule.package_identity->packageIdError == S_OK,
+	        from_rule.package_identity->packageIdFailure == S_OK,
 	    "a rule's own package ID is used rather than derived");
 
 	auto id_only = both;
@@ -3619,7 +3620,8 @@ TestRulePackageIdentity()
 	    not_derived.package_identity.has_value() && !not_derived.package_identity->packageId.has_value() &&
 	        not_derived.package_identity->packageIdSource == PackageIdSource::DerivedFromFamilyName &&
 	        not_derived.package_identity->packageFamilyName == g_long_package_family_name &&
-	        not_derived.package_identity->packageIdError == expected_error,
+	        not_derived.package_identity->packageIdFailure == expected_error &&
+	        not_derived.package_identity->packageIdFailedStep == AppContainerSidStep::DeriveAppContainerSid,
 	    "a package ID that cannot be derived is absent and keeps the failure");
 
 	auto no_package = family_only;

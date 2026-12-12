@@ -85,11 +85,13 @@ GetAppPackageRecord(const AppContainerPackage& package)
 	record.architecture = package.architecture;
 	record.version = {package.version.major, package.version.minor, package.version.build, package.version.revision};
 	record.fullNameSidError = package.full_name_sid_error;
+	record.fullNameSidFailedStep = package.full_name_sid_failed_step;
 	if (SUCCEEDED(package.full_name_sid_error))
 	{
 		record.fullNameSid = package.full_name_sid;
 	}
 	record.familyNameSidError = package.family_name_sid_error;
+	record.familyNameSidFailedStep = package.family_name_sid_failed_step;
 	if (SUCCEEDED(package.family_name_sid_error))
 	{
 		record.familyNameSid = package.family_name_sid;
@@ -233,11 +235,16 @@ GetAppContainerSidFailures()
 	{
 		if (FAILED(package.familyNameSidError))
 		{
-			failures.push_back({package.familyName, PackageNameKind::FamilyName, package.familyNameSidError});
+			failures.push_back(
+			    {package.familyName,
+			     PackageNameKind::FamilyName,
+			     package.familyNameSidError,
+			     package.familyNameSidFailedStep});
 		}
 		if (FAILED(package.fullNameSidError))
 		{
-			failures.push_back({package.fullName, PackageNameKind::FullName, package.fullNameSidError});
+			failures.push_back(
+			    {package.fullName, PackageNameKind::FullName, package.fullNameSidError, package.fullNameSidFailedStep});
 		}
 	}
 	return failures;

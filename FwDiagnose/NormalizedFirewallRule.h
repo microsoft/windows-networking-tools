@@ -461,6 +461,65 @@ GetRuleTextResolutionFailures(const std::vector<NormalizedFirewallRule>& rules);
 std::wstring
 PrintRuleTextResolutionFailures(const std::vector<RuleTextResolutionFailure>& failures);
 
+// a rule property derived by an API call whose failure is reported in the store's propertyFailures
+enum class DerivedProperty : uint8_t
+{
+	// the app-container SID derived from the package family name
+	PackageId,
+	// the account name looked up from the local user owner SID
+	LocalUserOwner
+};
+
+// which property failures GetPropertyFailures collects
+enum class PropertyFailureScope : uint8_t
+{
+	// analyze_rules, clean_rules: the package ID of every rule
+	PackageId,
+	// analyze_inbound_rules: the package ID and the operational owner-lookup failure of every rule
+	PackageIdAndLocalUserOwner,
+	// clean_rules, after the owner analysis: the operational owner-lookup failures of rules with is_rule_deleted
+	DeletedRuleLocalUserOwner
+};
+
+// one rule property whose derivation failed; copied from the rule
+struct PropertyFailure
+{
+	// nullopt when the rule's ID is null
+	std::optional<std::wstring> ruleId;
+	DerivedProperty property{DerivedProperty::PackageId};
+	// the package family name (PackageId) or the owner SID string (LocalUserOwner)
+	std::wstring raw;
+	// the literal API name that failed
+	PCWSTR operation{};
+	HRESULT error{S_OK};
+};
+
+//
+// GetPropertyFailures
+//
+// Collects a store's rule properties whose derivation failed, for the scope.
+//
+// Parameters:
+//   rules [in] - the store's rules
+//   scope [in] - the properties and rules to collect
+//
+// Returns:
+//   The packageId entries, then the localUserOwner entries, each in rule order (IsOrderedByNameThenId).
+//   An owner lookup that failed with an expected outcome is not a failure.
+//
+std::vector<PropertyFailure>
+GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFailureScope scope);
+
+// true when an entry's name or description failed to resolve, or its package ID could not be derived:
+// exactly the entries SetJsonRuleText/SetJsonPackageIdentity write nameResolution, descriptionResolution or
+// packageIdFailures for
+bool
+EntryHasDerivationFailure(const std::optional<RulePackageIdentity>& packageIdentity, const RuleText& ruleText) noexcept;
+
+// EntryHasDerivationFailure for the rule, or an operational (not expected) owner-lookup failure
+bool
+RuleHasDerivationFailure(const NormalizedFirewallRule& rule) noexcept;
+
 //
 // IsOrderedByNameThenId
 //

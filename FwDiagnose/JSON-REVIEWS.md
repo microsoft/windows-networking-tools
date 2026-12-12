@@ -553,3 +553,93 @@ Done. One combined review (correctness, contract and security) of `ede704e..11be
 
 - Not tested: a real operational `FindFirstFileExW` or `LookupAccountSidW` failure on a live machine, and live `-clean-rules`, which needs a dedicated VM and the user's approval.
 - `clang-format --dry-run` with the Visual Studio 18 LLVM reports existing violations in `tests\FirewallRulePrintTests.cpp` (from line 4145 on, in code from earlier commits, including 14.3's). They are not reformatted here; check whether this clang-format version differs from the one used before.
+
+## Review 14d: Batch A, status rollup, failed derivations, items 17 and 18
+
+Status: implemented on top of `a2fdee0`, reviewed and validated 2026-12-11; uncommitted, awaiting the user's commit. This is Batch A of [JSON-OUTPUT-PLAN.md](JSON-OUTPUT-PLAN.md): items 14.1 and 14.2, item 18, item 17 for the rule commands, and the deferred capture fixes. The design is [ITEM14-DESIGN.md](ITEM14-DESIGN.md) Revision 4, approved by the user on 2026-12-10 with the renames and the wider section rule, and run scope option B.
+
+- 14.1 status rollup: at every level `completed` means nothing failed, `partial` means something failed but some data was collected, and `failed` means nothing was collected. A `completed` store becomes `partial` when a member section is `partial` or `failed`, or when `ruleTextResolutionFailures` or `propertyFailures` is not empty. A rule result with no profile and no collected store is `failed`. The run-level rule applies only to runs that contain only rule-command results (option B); other commands wait for Batch C.
+- 14.2 failed derivations keep the raw value, the API and the error:
+  - Each entry with a failed package-ID derivation writes `packageIdFailures`; `packageIdError` is removed, and `schemaVersion` stays `1.0`.
+  - Each store writes `propertyFailures`, one record per rule and failed property (`packageId`, `localUserOwner`), so failures in rules no section lists are still reported.
+  - Inbound entries write `localUserOwnerSid` and, after an operational owner-lookup failure, `userResolution`.
+  - Row 10: the installed-package SID convert step writes `operation ConvertSidToStringSidW`. Row 2a: an environment expansion failure writes `operation ExpandEnvironmentStringsW`.
+- The section rule: every section that writes an entry with a failed derivation is `partial`, including `duplicateAnalysis`, the inbound section and the cleanup.
+- Item 18: `ConvertStringSidToSid` SIDs are held in WIL's `wil::unique_any_psid`, which frees with `LocalFree`, at `FirewallRules.cpp:383`, `NormalizedFirewallRule.cpp:1598` and the test at `tests\ProfileJsonReportTests.cpp:5065`.
+- Item 17 (rule commands): a `skipped` store or a store with `ruleCount` writes no `diagnostics`; a `not_present` inbound store writes neither failure list. The other commands are Batch C.
+- The deferred capture fixes: the G1/G2 captures write all ten stores, and the G2 backing rules are repaired, so no capture breaks the classification rule.
+
+### Agreed decisions
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Rollup (Q1-Q3) | Expected outcomes are findings, not failures; `not_present` is not collected data; every rule-text failure is a failure. |
+| D2 | Names (approval, 2026-12-10) | Per-entry `packageIdFailures` (was `packageIdDerivation`); store list `propertyFailures` (was `propertyDerivationFailures`); `PropertyFailure`, `PropertyFailureScope`, `GetPropertyFailures`, `WritePropertyFailuresJson`, the common def `propertyFailure`. |
+| D3 | Section rule (approval, 2026-12-10) | Every section that writes an entry with a failed derivation is `partial` (`EntryHasDerivationFailure`, `RuleHasDerivationFailure`). |
+| D4 | `packageIdError` (Q9) | Removed; `packageIdFailures` (`{status, diagnostic}`, code `package_id_not_derived`) replaces it. `schemaVersion` stays `1.0`, because `-json` has not been released. |
+| D5 | Run scope | Option B: only rule-only runs use the new run rule. |
+| D6 | API names (Q1) | Every new `operation` is the literal API. Existing step names (for example `derive_app_container_sid`) stay until item 15 (Batch B). |
+
+### Deviations from the design
+
+- `ReportRuleTextResolutionFailures` has a third parameter, `PropertyFailureScope`.
+- `GetPropertyFailures` sorts by rule name, then rule ID.
+- The API-name constants are in `NormalizedFirewallRule.cpp`, not `UserOwnerAnalysis.cpp`, because `WfpEventPrintTests` does not link `UserOwnerAnalysis.cpp`.
+- A package `sidFailures` diagnostic's `operation` names the step that failed (`ConvertSidToStringSidW` or `derive_app_container_sid`).
+- The schemas write "a failed entry makes the section `partial`" as "a `completed` section has no failed entry", because the validator lint allows only `properties`, `const`, `enum` and `required` in an `if`.
+- New common defs: `packageIdSubject`, `localUserOwnerSubject`, `entryWithFailedDerivation` and its inbound and cleanup variants.
+- A store with `ruleCount` may not have `diagnostics`; inbound `userResolution` requires `localUserOwnerSid`.
+- `applicationAnalysis.then` and `.else` moved into `allOf.0`; the coverage predicates are renamed to match.
+
+### Defect found during integration
+
+The `userOwnerAnalysis` `allOf` in `analyze-rules.schema.json` (`localProfileCheck` `completed` or `not_applicable` with `uncheckedSidRuleCount 0`) required `status: completed`, which rejected the section rule's `partial`. It now also allows `partial` when an entry in `unresolvedSidRules` or `missingLocalProfileRules` has a failed derivation, or in summary output, which omits `unresolvedSidRules` and keeps the evidence in the store's failure lists ([ITEM14-DESIGN.md](ITEM14-DESIGN.md) section 3.8.2).
+
+The design also said in section 2.6 that `analyze-rules-empty-access-denied` becomes `failed`; the table, the code and the test keep `partial`, because a run with no results keeps today's logic. The design text is corrected.
+
+### JSON
+
+The inbound store of the `inbound-user-resolution-summary` capture (`TestInboundUserResolutionJson`), one of two failures shown. The owner SID could not be converted, so the section and the store are `partial`:
+
+```json
+"propertyFailures": [
+  { "ruleId": "{u-convert}", "property": "localUserOwner", "raw": "S-1-5-21-1-2-3-3002",
+    "diagnostic": {
+      "code": "local_user_owner_not_resolved",
+      "message": "The rule owner's account name could not be looked up because of an error; the rule owner was not checked.",
+      "subject": { "property": "localUserOwner", "localUserOwnerSid": "S-1-5-21-1-2-3-3002" },
+      "operation": "ConvertStringSidToSid",
+      "severity": "warning",
+      "error": { "domain": "hresult", "code": 2147942414, "hex": "0x8007000E" } } },
+  ...
+],
+"status": "partial"
+```
+
+In `section-rule-analyze-summary` (`TestDerivationFailureSectionsProductionOrderJson`), two duplicate rules in the AppContainer store fail their package ID, one at `DeriveAppContainerSidFromAppContainerName` and one at `ConvertSidToStringSidW`. `applicationAnalysis`, `packageAnalysis`, `userOwnerAnalysis` and `duplicateAnalysis` are `partial`, the store, result and run are `partial`, and `filterRankings` stays `completed`.
+
+### Console
+
+No change. Batch A changes only the JSON. Item 15 (Batch B) is the next console change.
+
+### On the development machine
+
+Run 2026-12-11 (Debug x64 unless stated):
+
+- Builds: the full solution is warning-clean; `FwDiagnose` Release x64 and Debug ARM64 are warning-clean.
+- Tests: `FirewallRulePrintTests` 1988 checks, `WfpEventPrintTests` 8 checks, `NormalizedStringTests` 0 failures, `ProfileJsonReportTests` passed. New tests: `TestRollUpJsonStoreStatus`, `TestDerivationFailureHelpers`, `TestDerivationFailureSectionsProductionOrderJson`, `TestInboundUserResolutionJson`; new cases for a package-ID failure at the convert step, an inbound owner failure at `ConvertStringSidToSid`, and a convert-step SID failure in the degraded capture.
+- The validator with 4 real `-ReportPath` reports: no failures. 116 `conformance` and 35 helper captures (was 103 and 32), 1338 mutations (was 1209), 245 of 271 coverage predicates met (was 210 of 236), and the 26 known gaps. The self-test passed.
+- Console: a base binary of `a2fdee0` was built in a temporary worktree. Base and head were run back to back with `-analyze-rules` and `-analyze-inbound-rules`, each with and without `-verbose`: all 4 outputs are byte-identical (`fc /b`). A first comparison taken hours apart differed only because the machine's firewall rules changed in between (an Edge mDNS rule was added). `-?` with `-json` differs only in the WIL source path, line and address of the parameter-error message. `-clean-rules` was not run, because it changes firewall state. The artifacts are in `x64\Debug\compare-a2fdee0\`.
+- `clang-format` was applied only to changed lines.
+
+### Review round
+
+Done. The design had a rubber-duck review (1 blocking, 3 important and 1 minor finding), all fixed before the user's approval. Two agents implemented it in parallel with disjoint file ownership: production code and schemas, and tests, coverage and mutations. One combined review (correctness, contract and security) found no issues.
+
+### Limitations and follow-ups
+
+- One mutation did not run: no capture has a cleanup duplicate `rules[]` record with `packageIdFailures`. Add one.
+- Batch B is item 15: literal API names for the existing step names, across all commands. It changes the console.
+- Batch C: the 14.1 rollup and item 17 for the other commands.
+- Not tested: a real derivation failure on a live machine, and live `-clean-rules`.
+- The existing `clang-format` violations in `tests\FirewallRulePrintTests.cpp` (from line 4145 on, Review 14c) remain.

@@ -61,11 +61,15 @@ struct AppContainerPackage
 	std::wstring full_name_sid;
 	// S_OK unless full_name_sid could not be derived
 	HRESULT full_name_sid_error{S_OK};
+	// the call that failed; meaningful only when full_name_sid_error is a failure
+	AppContainerSidStep full_name_sid_failed_step{AppContainerSidStep::DeriveAppContainerSid};
 
 	NormalizedString family_name;
 	std::wstring family_name_sid;
 	// S_OK unless family_name_sid could not be derived
 	HRESULT family_name_sid_error{S_OK};
+	// the call that failed; meaningful only when family_name_sid_error is a failure
+	AppContainerSidStep family_name_sid_failed_step{AppContainerSidStep::DeriveAppContainerSid};
 
 	NormalizedString publisher;
 	NormalizedString publisher_id;
@@ -83,15 +87,17 @@ struct AppContainerPackage
 
   private:
 	void
-	RecordSidError(AppContainerName container_name_type, HRESULT error) noexcept
+	RecordSidError(AppContainerName container_name_type, HRESULT error, AppContainerSidStep step) noexcept
 	{
 		if (container_name_type == AppContainerName::FullName)
 		{
 			full_name_sid_error = error;
+			full_name_sid_failed_step = step;
 		}
 		else
 		{
 			family_name_sid_error = error;
+			family_name_sid_failed_step = step;
 		}
 	}
 
@@ -107,7 +113,7 @@ struct AppContainerPackage
 			{
 				std::printf("  -- Failed to derive AppContainer SID from FullName : 0x%lx\n", hr);
 			}
-			RecordSidError(container_name_type, hr);
+			RecordSidError(container_name_type, hr, AppContainerSidStep::DeriveAppContainerSid);
 			return;
 		}
 
@@ -122,7 +128,10 @@ struct AppContainerPackage
 				    "  -- Failed to convert AppContainer SID to string. Error: 0x%lx\n",
 				    HRESULT_FROM_WIN32(gle));
 			}
-			RecordSidError(container_name_type, gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle));
+			RecordSidError(
+			    container_name_type,
+			    gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle),
+			    AppContainerSidStep::ConvertSidToString);
 			return;
 		}
 

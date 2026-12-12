@@ -143,6 +143,12 @@ void
 WriteRuleTextResolutionFailuresJson(
     const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command);
 
+// appends to the store record's propertyFailures every rule property whose derivation failed (GetPropertyFailures),
+// creating the list when it is missing; written for every analyzed store, empty when there are none
+void
+WritePropertyFailuresJson(
+    const FirewallPolicyObjects& policy, const std::vector<PropertyFailure>& failures, PCWSTR command);
+
 // registers the analyze_wfp result (partial, with empty data) so an exception before WriteWfpAnalysisJson leaves a
 // partial result; does nothing without -json
 void

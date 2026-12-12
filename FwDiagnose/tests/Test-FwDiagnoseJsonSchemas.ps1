@@ -1426,6 +1426,34 @@ function Get-ResultIndex($Doc, [string]$Command)
     return -1
 }
 
+# The first node, across the captures, that matches a template and the optional filter ($Where gets the node).
+function Find-FirstNode($Captures, [string[]]$Template, [scriptblock]$Where)
+{
+    foreach ($capture in $Captures)
+    {
+        foreach ($found in (Find-JsonNodes $capture.Doc $Template))
+        {
+            if (-not $Where -or (& $Where $found.Node)) { return @{ Capture = $capture; Found = $found } }
+        }
+    }
+    return $null
+}
+
+# Whether any node under $Node (at any depth) is an object with one of $Keys: an entry with a failed derivation.
+function Test-HasFailedEntry($Node, [string[]]$Keys = @('nameResolution', 'descriptionResolution', 'packageIdFailures'))
+{
+    if ($Node -is [System.Text.Json.Nodes.JsonObject])
+    {
+        foreach ($key in $Keys) { if ($Node.ContainsKey($key)) { return $true } }
+        foreach ($member in $Node) { if (Test-HasFailedEntry $member.Value $Keys) { return $true } }
+    }
+    elseif ($Node -is [System.Text.Json.Nodes.JsonArray])
+    {
+        foreach ($item in $Node) { if (Test-HasFailedEntry $item $Keys) { return $true } }
+    }
+    return $false
+}
+
 function Get-Diagnostics($Docs)
 {
     $samples = [ordered]@{}
@@ -1600,6 +1628,96 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
         }
         else { Write-Note "no conformance capture has a $reason application entry; its operation mutation did not run" }
     }
+    $expansionEntry = $applicationEntries | Where-Object { $_.Reason -ceq 'environment_expansion_failed' } | Select-Object -First 1
+    if ($expansionEntry)
+    {
+        Test-Mutation $expansionEntry.Capture 'environment_expansion_failed entry without operation' @(, @('remove', [string[]]($expansionEntry.Found.Segs + 'operation'), $null))
+    }
+    $lookupEntry = $applicationEntries | Where-Object { $_.Reason -ceq 'file_lookup_failed' } | Select-Object -First 1
+    if ($lookupEntry)
+    {
+        Test-Mutation $lookupEntry.Capture 'file_lookup_failed entry with operation ExpandEnvironmentStringsW' @(, @('set', [string[]]($lookupEntry.Found.Segs + 'operation'), '"ExpandEnvironmentStringsW"'))
+    }
+
+    # Batch A section rule (ITEM14-DESIGN.md section 3.8.2): a section that writes an entry with a failed derivation is partial
+    $storesTemplate = @('results', '*', 'data', 'stores', '*')
+    $sectionMutations = @(
+        @{ Section = 'duplicateAnalysis'; Label = 'duplicateAnalysis status failed'; Status = 'failed'; Where = { param($n) $true } },
+        @{ Section = 'duplicateAnalysis'; Label = 'verbose duplicateAnalysis completed with a failed rule'; Status = 'completed'; Where = { param($n) $n.ContainsKey('duplicateSets') -and (Test-HasFailedEntry $n['duplicateSets']) } },
+        @{ Section = 'duplicateAnalysis'; Label = 'verbose duplicateAnalysis partial with no failed rule'; Status = 'partial'; Where = { param($n) $n.ContainsKey('duplicateSets') -and $n['duplicateSets'].Count -gt 0 -and -not (Test-HasFailedEntry $n['duplicateSets']) } },
+        @{ Section = 'applicationAnalysis'; Label = 'applicationAnalysis completed with a failed missingApplicationRules entry'; Status = 'completed'; Where = { param($n) $n.ContainsKey('missingApplicationRules') -and (Test-HasFailedEntry $n['missingApplicationRules']) -and (Get-NodeScalar $n['uncheckedApplicationRuleCount']) -eq 0 } },
+        @{ Section = 'packageAnalysis'; Label = 'packageAnalysis completed with a failed missingPackageFamilyNameRules entry'; Status = 'completed'; Where = { param($n) -not $n.ContainsKey('diagnostics') -and $n.ContainsKey('missingPackageFamilyNameRules') -and (Test-HasFailedEntry $n['missingPackageFamilyNameRules']) } },
+        @{ Section = 'userOwnerAnalysis'; Label = 'userOwnerAnalysis completed with a failed unresolvedSidRules entry'; Status = 'completed'; Where = { param($n) $n.ContainsKey('unresolvedSidRules') -and (Test-HasFailedEntry $n['unresolvedSidRules']) -and (Get-NodeScalar $n['uncheckedSidRuleCount']) -eq 0 } },
+        @{ Section = 'cleanup'; Label = 'cleanup completed with a delete_rule action carrying nameResolution'; Status = 'completed'; Where = { param($n) (Get-NodeScalar $n['counts']['failedCount']) -eq 0 -and -not $n.ContainsKey('diagnostics') -and @($n['actions'] | Where-Object { (Get-NodeScalar $_['action']) -ceq 'delete_rule' -and $_.ContainsKey('nameResolution') }).Count -gt 0 } },
+        @{ Section = 'cleanup'; Label = 'cleanup completed with a duplicate rules[] record carrying packageIdFailures'; Status = 'completed'; Where = { param($n) (Get-NodeScalar $n['counts']['failedCount']) -eq 0 -and -not $n.ContainsKey('diagnostics') -and @($n['actions'] | Where-Object { $_.ContainsKey('rules') -and (Test-HasFailedEntry $_['rules'] @('packageIdFailures')) }).Count -gt 0 } },
+        @{ Section = 'cleanup'; Label = 'cleanup partial with failedCount 0, no diagnostics and no failed entry'; Status = 'partial'; Where = { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' -and (Get-NodeScalar $n['counts']['failedCount']) -eq 0 -and -not $n.ContainsKey('diagnostics') -and -not (Test-HasFailedEntry $n['actions']) } },
+        @{ Section = 'inboundRuleAnalysis'; Label = 'inboundRuleAnalysis completed with a rule carrying userResolution'; Status = 'completed'; Where = { param($n) Test-HasFailedEntry $n @('userResolution') } }
+    )
+    foreach ($mutation in $sectionMutations)
+    {
+        $target = Find-FirstNode $conformance ([string[]]($storesTemplate + $mutation.Section)) $mutation.Where
+        if ($target) { Test-Mutation $target.Capture $mutation.Label @(, @('set', [string[]]($target.Found.Segs + 'status'), "`"$($mutation.Status)`"")) }
+        else { Write-Note "no conformance capture fits '$($mutation.Label)'; the mutation did not run" }
+    }
+
+    # Batch A packageIdFailures (section 3.9) and the derivation-failure diagnostics (section 7)
+    $packageIdFailed = Find-FirstNode $conformance @('results', '*', 'data', 'stores', '*', 'duplicateAnalysis', 'duplicateSets', '*', 'rules', '*') { param($n) $n.ContainsKey('packageIdFailures') }
+    if ($packageIdFailed)
+    {
+        $segs = $packageIdFailed.Found.Segs
+        Test-Mutation $packageIdFailed.Capture 'packageIdFailures without packageIdSource' @(, @('remove', [string[]]($segs + 'packageIdSource'), $null))
+        Test-Mutation $packageIdFailed.Capture 'packageIdFailures with a packageId string' @(, @('set', [string[]]($segs + 'packageId'), '"S-1-15-2-1-2-3-4-5-6-7"'))
+        Test-Mutation $packageIdFailed.Capture 'package_id_not_derived without error' @(, @('remove', [string[]]($segs + 'packageIdFailures', 'diagnostic', 'error'), $null))
+    }
+    else { Write-Note 'no conformance capture has a rule entry with packageIdFailures; its mutations did not run' }
+    $ownerFailure = Find-FirstNode $conformance @('results', '*', 'data', 'stores', '*', 'propertyFailures', '*') { param($n) (Get-NodeScalar $n['property']) -ceq 'localUserOwner' }
+    if ($ownerFailure)
+    {
+        Test-Mutation $ownerFailure.Capture 'local_user_owner_not_resolved with operation derive_app_container_sid' @(, @('set', [string[]]($ownerFailure.Found.Segs + 'diagnostic', 'operation'), '"derive_app_container_sid"'))
+        Test-Mutation $ownerFailure.Capture 'localUserOwner property failure with a package_id_not_derived code' @(, @('set', [string[]]($ownerFailure.Found.Segs + 'diagnostic', 'code'), '"package_id_not_derived"'))
+    }
+    else { Write-Note 'no conformance capture has a localUserOwner property failure; its mutations did not run' }
+
+    # Batch A store rollup (section 7) and item 17 (section 5)
+    $completedStore = Find-FirstNode $conformance $storesTemplate { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' -and $n.ContainsKey('applicationAnalysis') -and (Get-NodeScalar $n['applicationAnalysis']['status']) -ceq 'completed' }
+    $failureSample = Find-FirstNode $conformance @('results', '*', 'data', 'stores', '*', 'ruleTextResolutionFailures', '*')
+    if ($completedStore)
+    {
+        $segs = $completedStore.Found.Segs
+        Test-Mutation $completedStore.Capture 'completed store with a partial section' @(, @('set', [string[]]($segs + 'applicationAnalysis', 'status'), '"partial"'))
+        Test-Mutation $completedStore.Capture 'completed analyzed store without diagnostics' @(, @('remove', [string[]]($segs + 'diagnostics'), $null))
+        if ($failureSample)
+        {
+            Test-Mutation $completedStore.Capture 'completed store with a non-empty failure list' @(, @('append', [string[]]($segs + 'ruleTextResolutionFailures'), $failureSample.Found.Node.ToJsonString()))
+        }
+    }
+    else { Write-Note 'no conformance capture has a completed store with a completed applicationAnalysis; its rollup mutations did not run' }
+    $completedCleanup = Find-FirstNode $conformance ([string[]]($storesTemplate + 'cleanup')) { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' }
+    if ($completedCleanup)
+    {
+        Test-Mutation $completedCleanup.Capture 'completed cleanup with failedCount 1' @(, @('set', [string[]]($completedCleanup.Found.Segs + 'counts', 'failedCount'), '1'))
+    }
+    $completedInbound = Find-FirstNode $conformance $storesTemplate { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' -and $n.ContainsKey('inboundRuleAnalysis') }
+    if ($completedInbound)
+    {
+        Test-Mutation $completedInbound.Capture 'completed inbound store with a partial analysis' @(, @('set', [string[]]($completedInbound.Found.Segs + 'inboundRuleAnalysis', 'status'), '"partial"'))
+    }
+    else { Write-Note 'no conformance capture has a completed inbound store; its rollup mutation did not run' }
+    $skippedStore = Find-FirstNode $conformance $storesTemplate { param($n) (Get-NodeScalar $n['status']) -ceq 'skipped' }
+    if ($skippedStore) { Test-Mutation $skippedStore.Capture 'skipped store with diagnostics' @(, @('set', [string[]]($skippedStore.Found.Segs + 'diagnostics'), '[]')) }
+    else { Write-Note 'no conformance capture has a skipped store; its item 17 mutation did not run' }
+    $countedStore = Find-FirstNode $conformance $storesTemplate { param($n) $n.ContainsKey('ruleCount') }
+    if ($countedStore) { Test-Mutation $countedStore.Capture 'ruleCount store with diagnostics' @(, @('set', [string[]]($countedStore.Found.Segs + 'diagnostics'), '[]')) }
+    else { Write-Note 'no conformance capture has a store with ruleCount; its item 17 mutation did not run' }
+    $absentInbound = Find-FirstNode $conformance $storesTemplate { param($n) (Get-NodeScalar $n['status']) -ceq 'not_present' -and $n.ContainsKey('inboundRuleAnalysis') }
+    if ($absentInbound)
+    {
+        foreach ($list in 'ruleTextResolutionFailures', 'propertyFailures')
+        {
+            Test-Mutation $absentInbound.Capture "not_present inbound store with $list []" @(, @('set', [string[]]($absentInbound.Found.Segs + $list), '[]'))
+        }
+    }
+    else { Write-Note 'no conformance capture has a not_present inbound store; its item 17 mutations did not run' }
 
     # structural mutations, per fully validated command: each object, status, count and typed field at its first occurrence
     foreach ($command in @($Manifest['fullyValidated']))
@@ -1647,7 +1765,9 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
                     {
                         Test-Mutation $capture "number localUserOwnerSid at $($entry.Template)" @(, @('set', $segs, '5'))
                         Test-Mutation $capture "free-text localUserOwnerSid at $($entry.Template)" @(, @('set', $segs, '"not-a-sid"')) $true
-                        Test-Mutation $capture "null localUserOwnerSid at $($entry.Template)" @(, @('set', $segs, 'null')) $true
+                        # a diagnostic subject names the SID that failed, and an inbound rule writes the SID only when it has one
+                        $nullAccepted = $entry.Template -notmatch '/diagnostic/subject/localUserOwnerSid$|/inboundRuleAnalysis/'
+                        Test-Mutation $capture "null localUserOwnerSid at $($entry.Template)" @(, @('set', $segs, 'null')) $nullAccepted
                     }
                     if ($entry.Template -match '/ruleIds/\*$')
                     {

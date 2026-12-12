@@ -10,6 +10,7 @@
 #include <netfw.h>
 #include <sddl.h>
 #include <userenv.h>
+#include <wil/resource.h>
 #include "FwDiagnose.h"
 
 #include "NormalizedFirewallRule.h"
@@ -895,9 +896,9 @@ NormalizedFirewallRule::ProcessPackageIdentity()
 	{
 		identity.packageIdSource = PackageIdSource::DerivedFromFamilyName;
 		wil::unique_sid app_container_sid;
-		identity.packageIdError =
+		identity.packageIdFailure =
 		    DeriveAppContainerSidFromAppContainerName(package_family_name, app_container_sid.addressof());
-		if (SUCCEEDED(identity.packageIdError))
+		if (SUCCEEDED(identity.packageIdFailure))
 		{
 			wil::unique_hlocal_string sid_string;
 			if (ConvertSidToStringSidW(app_container_sid.get(), sid_string.addressof()))
@@ -907,7 +908,8 @@ NormalizedFirewallRule::ProcessPackageIdentity()
 			else
 			{
 				const auto gle = GetLastError();
-				identity.packageIdError = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+				identity.packageIdFailure = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+				identity.packageIdFailedStep = AppContainerSidStep::ConvertSidToString;
 			}
 		}
 	}
@@ -1593,7 +1595,7 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 	}
 
 	// process the local user owner string for string resources
-	wil::unique_sid localUserOwnerSid;
+	wil::unique_any_psid localUserOwnerSid;
 	if (!ConvertStringSidToSid(fw_rule->wszLocalUserOwner, localUserOwnerSid.addressof()))
 	{
 		const auto gle = GetLastError();
@@ -2553,6 +2555,117 @@ GetRuleTextResolutionFailures(const std::vector<NormalizedFirewallRule>& rules)
 		    }
 		    return lhs.field < rhs.field;
 	    });
+	return failures;
+}
+
+//
+// HasOperationalOwnerLookupFailure
+//
+// Parameters:
+//   rule [in] - the rule
+//
+// Returns:
+//   True when the lookup of the rule's local user owner failed with an operational error, which left the
+//   owner unchecked; false when it succeeded, was not attempted, or failed with an expected outcome.
+//
+static bool
+HasOperationalOwnerLookupFailure(const NormalizedFirewallRule& rule) noexcept
+{
+	return rule.resolve_name_failure != UserOwnerResolveFailure::None &&
+	       GetUserOwnerLookupFailureKind(rule.resolve_name_failure, rule.resolve_name_error) ==
+	           LookupFailureKind::OperationalError;
+}
+
+bool
+EntryHasDerivationFailure(const std::optional<RulePackageIdentity>& packageIdentity, const RuleText& ruleText) noexcept
+{
+	return ruleText.name.status == RuleTextStatus::Failed || ruleText.description.status == RuleTextStatus::Failed ||
+	       (packageIdentity.has_value() && FAILED(packageIdentity->packageIdFailure));
+}
+
+bool
+RuleHasDerivationFailure(const NormalizedFirewallRule& rule) noexcept
+{
+	return EntryHasDerivationFailure(rule.package_identity, rule.rule_text) || HasOperationalOwnerLookupFailure(rule);
+}
+
+//
+// GetPropertyFailures
+//
+// Collects a store's rule properties whose derivation failed. The rules are visited by name and then by rule
+// ID, so the order does not depend on the order the store enumerated them in (the -analyze-inbound-rules
+// store is not sorted).
+//
+// Parameters:
+//   rules [in] - the store's rules
+//   scope [in] - the properties and rules to collect
+//
+// Returns:
+//   The packageId entries, then the localUserOwner entries, each in rule order.
+//
+std::vector<PropertyFailure>
+GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFailureScope scope)
+{
+	std::vector<const NormalizedFirewallRule*> ordered;
+	ordered.reserve(rules.size());
+	for (const auto& rule : rules)
+	{
+		ordered.push_back(&rule);
+	}
+	std::ranges::stable_sort(
+	    ordered,
+	    [](const NormalizedFirewallRule* lhs, const NormalizedFirewallRule* rhs)
+	    {
+		    return IsOrderedByNameThenId(*lhs, *rhs);
+	    });
+
+	const auto rule_id = [](const NormalizedFirewallRule& rule)
+	{
+		return rule.fw_rule->wszRuleId ? std::optional<std::wstring>{rule.fw_rule->wszRuleId} : std::nullopt;
+	};
+
+	std::vector<PropertyFailure> failures;
+	if (scope == PropertyFailureScope::PackageId || scope == PropertyFailureScope::PackageIdAndLocalUserOwner)
+	{
+		for (const auto* rule : ordered)
+		{
+			const auto& identity = rule->package_identity;
+			if (identity.has_value() && FAILED(identity->packageIdFailure))
+			{
+				failures.push_back(
+				    {.ruleId = rule_id(*rule),
+				     .property = DerivedProperty::PackageId,
+				     .raw = identity->packageFamilyName.has_value() ? identity->packageFamilyName.value() : L"",
+				     .operation = identity->packageIdFailedStep == AppContainerSidStep::ConvertSidToString
+				                      ? L"ConvertSidToStringSidW"
+				                      : L"DeriveAppContainerSidFromAppContainerName",
+				     .error = identity->packageIdFailure});
+			}
+		}
+	}
+
+	if (scope == PropertyFailureScope::PackageIdAndLocalUserOwner ||
+	    scope == PropertyFailureScope::DeletedRuleLocalUserOwner)
+	{
+		for (const auto* rule : ordered)
+		{
+			if (scope == PropertyFailureScope::DeletedRuleLocalUserOwner && !rule->is_rule_deleted)
+			{
+				continue;
+			}
+			if (HasOperationalOwnerLookupFailure(*rule))
+			{
+				failures.push_back(
+				    {.ruleId = rule_id(*rule),
+				     .property = DerivedProperty::LocalUserOwner,
+				     .raw = rule->fw_rule->wszLocalUserOwner ? rule->fw_rule->wszLocalUserOwner : L"",
+				     .operation = rule->resolve_name_failure == UserOwnerResolveFailure::InvalidSidString
+				                      ? L"ConvertStringSidToSid"
+				                      : L"LookupAccountSidW",
+				     .error = rule->resolve_name_error});
+			}
+		}
+	}
 	return failures;
 }
 

@@ -11,6 +11,8 @@
 
 #include <Windows.h>
 
+#include "RulePackageIdentity.h"
+
 enum class AppPackageEnumerationStatus : uint8_t
 {
 	Completed,
@@ -50,8 +52,12 @@ struct AppPackageRecord
 
 	std::optional<std::wstring> fullNameSid;
 	HRESULT fullNameSidError{S_OK};
+	// the call that failed; meaningful only when fullNameSidError is a failure
+	AppContainerSidStep fullNameSidFailedStep{AppContainerSidStep::DeriveAppContainerSid};
 	std::optional<std::wstring> familyNameSid;
 	HRESULT familyNameSidError{S_OK};
+	// the call that failed; meaningful only when familyNameSidError is a failure
+	AppContainerSidStep familyNameSidFailedStep{AppContainerSidStep::DeriveAppContainerSid};
 };
 
 struct AppPackageInventoryDiagnostic

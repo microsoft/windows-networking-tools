@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <objbase.h>
 #include <sddl.h>
+#include <wil/resource.h>
 
 // set to make InitializeProfileJsonReport fail after it has opened the output and built the report
 static bool g_failCreateGuid = false;
@@ -944,6 +945,16 @@ TestInboundStoreRecords(PCWSTR outputPath)
 		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
 		WriteInboundProfileAnalysisJson(local, analysis, L"analyze_inbound_rules");
 		WriteInboundProfileAnalysisJson(absentRsop, emptyAnalysis, L"analyze_inbound_rules");
+		// ReportRuleTextResolutionFailures writes the failure lists for every inbound store; an absent store has no
+		// rules to fill them, so they are left out
+		WriteRuleTextResolutionFailuresJson(
+		    absentRsop,
+		    GetRuleTextResolutionFailures(noRules),
+		    L"analyze_inbound_rules");
+		WritePropertyFailuresJson(
+		    absentRsop,
+		    GetPropertyFailures(noRules, PropertyFailureScope::PackageIdAndLocalUserOwner),
+		    L"analyze_inbound_rules");
 		FinishTestReport(0, ReportRunOutcome::RanToEnd, std::format(L"inbound-store-not-present-{}", verbose ? L"verbose" : L"summary"), CaptureClass::Conformance);
 		const auto report = readReport();
 		const auto results = report.GetNamedArray(L"results");
@@ -961,12 +972,13 @@ TestInboundStoreRecords(PCWSTR outputPath)
 		Check(
 		    absent.GetNamedString(L"store") == L"group_policy_rsop" &&
 		        absent.GetNamedString(L"status") == L"not_present" &&
-		        absent.GetNamedArray(L"diagnostics").Size() == 0 &&
-		        absentSection.GetNamedString(L"status") == L"completed" &&
+		        absent.GetNamedArray(L"diagnostics").Size() == 0 && !absent.HasKey(L"ruleTextResolutionFailures") &&
+		        !absent.HasKey(L"propertyFailures") && absentSection.GetNamedString(L"status") == L"completed" &&
 		        absentSection.GetNamedNumber(L"totalRuleCount") == 0 &&
 		        absentSection.GetNamedNumber(L"excludedDeletedRuleCount") == 0 &&
 		        absentSection.GetNamedArray(L"groups").Size() == 4,
-		    "An absent store is not not_present with a zero-count inbound analysis.");
+		    "An absent store is not not_present with a zero-count inbound analysis, its diagnostics, and no failure "
+		    "lists.");
 		for (const auto& value : absentSection.GetNamedArray(L"groups"))
 		{
 			const auto group = value.GetObject();
@@ -1489,6 +1501,15 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	Check(
 	    record.GetNamedArray(L"ruleTextResolutionFailures").Size() == 4,
 	    "The store does not list the four failed texts.");
+	for (const auto* section :
+	     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"duplicateAnalysis", L"cleanup"})
+	{
+		const auto sectionJson = record.GetNamedObject(section);
+		Check(
+		    sectionJson.GetNamedString(L"status") == L"partial" && !sectionJson.HasKey(L"diagnostics"),
+		    "A section that writes an entry whose rule text failed is not partial without a diagnostic.");
+	}
+	Check(record.GetNamedString(L"status") == L"partial", "A store with failed rule texts is not partial.");
 	const auto storeText = PrettifyJson(record);
 	const auto cleanupAt = storeText.find(L"\n  \"cleanup\":");
 	const auto failuresAt = storeText.find(L"\n  \"ruleTextResolutionFailures\":");
@@ -1882,6 +1903,35 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	        serializedNullAndEmpty.GetNamedArray(L"diagnostics").Size() == 2,
 	    "failed and empty SID values serialize as JSON null, never as an empty string");
 	FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, L"list-app-packages-null-and-empty-sid", CaptureClass::Conformance);
+
+	// a family-name SID that was derived but could not be converted to a string names ConvertSidToStringSidW
+	auto convertFailure = valid;
+	convertFailure.familyNameSid.reset();
+	convertFailure.familyNameSidError = E_OUTOFMEMORY;
+	convertFailure.familyNameSidFailedStep = AppContainerSidStep::ConvertSidToString;
+	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+	WriteAppPackageInventoryJson(
+	    GetAppPackageInventoryResult({convertFailure}, AppPackageEnumerationStatus::Completed, S_OK),
+	    L"list_app_packages",
+	    L"inventory");
+	const auto serializedConvertFailure =
+	    g_jsonResults.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedObject(L"inventory");
+	const auto convertDiagnostics = serializedConvertFailure.GetNamedArray(L"diagnostics");
+	Check(
+	    convertDiagnostics.Size() == 1 && serializedConvertFailure.GetNamedString(L"status") == L"partial",
+	    "A family-name SID conversion failure does not leave the inventory partial with one diagnostic.");
+	const auto convertDiagnostic = convertDiagnostics.GetAt(0).GetObject();
+	Check(
+	    convertDiagnostic.GetNamedString(L"code") == L"app_container_sid_not_derived" &&
+	        convertDiagnostic.GetNamedString(L"operation") == L"ConvertSidToStringSidW" &&
+	        convertDiagnostic.GetNamedString(L"severity") == L"error" &&
+	        convertDiagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x8007000E",
+	    "A family-name SID conversion failure does not name ConvertSidToStringSidW.");
+	FinishTestReport(
+	    S_OK,
+	    ReportRunOutcome::RanToEnd,
+	    L"list-app-packages-family-sid-conversion-failure",
+	    CaptureClass::Conformance);
 }
 
 static void
@@ -3493,8 +3543,9 @@ struct ProductionOrderCleanup
 // Analyzes one store and writes it to the open report as ProcessFirewallRules does (FirewallRules.cpp:1140-1365),
 // with the analysis modules production calls producing every section. A store -clean-rules cannot modify gets its
 // record and its skipped entry; a store that is not loaded or has no rules gets only its record. Otherwise the
-// rules are sorted, and the rule status, rule text, application, package, owner, filter ranking and duplicate
-// sections are written in production order; with cleanup, the deletion functions run between them and the cleanup
+// rules are sorted, and the rule status, rule text, property failure, application, package, owner, filter ranking and
+// duplicate sections are written in production order; with cleanup, the deletion functions run between them, the
+// owner failures of rules deleted for a missing application are appended after the owner analysis, and the cleanup
 // section is written last. Every package is installed but the one named, and no owner has a local profile unless
 // isolationProfiles lists it.
 //
@@ -3545,6 +3596,7 @@ WriteProductionOrderStoreJson(
 	const auto status = AnalyzeRuleStatus(rules);
 	WriteFirewallRuleStatusJson(policy, status.noErrorCount, status.categories, command, RuleStatusAnalysis::Performed);
 	WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
+	WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
 	WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules, fileCheck), command);
 	const PackageLookups lookups{
 	    [](PCWSTR)
@@ -3576,6 +3628,11 @@ WriteProductionOrderStoreJson(
 	WriteUserOwnerAnalysisJson(policy, AnalyzeUserOwnerRules(rules, localProfiles), command);
 	if (cleanup)
 	{
+		// the owners of rules DeleteMissingAppRules deleted, which AnalyzeUserOwnerRules skipped
+		WritePropertyFailuresJson(
+		    policy,
+		    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner),
+		    command);
 		DeleteUnresolvedUserAccountRules(rules, cleanup->input, cleanup->deleteRule, storeCleanup);
 	}
 
@@ -3606,6 +3663,49 @@ WithProtocol(UINT16 protocol)
 	{
 		rule.wIpProtocol = protocol;
 	};
+}
+
+//
+// SetApplicationLookupFailure
+//
+// Gives a rule of the store an application after it was normalized, so no file is looked up, and records the
+// FindFirstFileExW error as CheckIfLocalApplicationExists records it.
+//
+static void
+SetApplicationLookupFailure(ProductionOrderStore& store, size_t index, PCWSTR application, HRESULT error)
+{
+	store.fwRules[index].wszLocalApplication = store.Own(application);
+	RecordFileLookupFailure(store.policy.normalizedRules[index], error);
+}
+
+//
+// SetOwnerLookupFailure
+//
+// Gives a rule of the store an owner after it was normalized, so no account is looked up, and records the failed
+// step and error as ProcessLocalUserSid records them.
+//
+static void
+SetOwnerLookupFailure(
+    ProductionOrderStore& store, size_t index, PCWSTR sid, UserOwnerResolveFailure step, HRESULT error)
+{
+	store.fwRules[index].wszLocalUserOwner = store.Own(sid);
+	RecordUserOwnerLookupFailure(store.policy.normalizedRules[index], step, error);
+}
+
+//
+// SetResolvedOwner
+//
+// Gives a rule of the store an owner after it was normalized, so no account is looked up, resolved to CONTOSO\user
+// as ProcessLocalUserSid records a resolved account.
+//
+static void
+SetResolvedOwner(ProductionOrderStore& store, size_t index, PCWSTR sid, PCWSTR user)
+{
+	store.fwRules[index].wszLocalUserOwner = store.Own(sid);
+	auto& rule = store.policy.normalizedRules[index];
+	rule.successfully_resolved_user_name = true;
+	rule.local_user_domain_name = L"CONTOSO";
+	rule.local_user_owner_name = user;
 }
 
 //
@@ -3643,12 +3743,76 @@ GetDiagnosticCodes(const winrt::Windows::Data::Json::JsonObject& owner)
 }
 
 //
+// GetProductionOrderStoreNames
+//
+// Returns:
+//   The store names of the stores array, in order.
+//
+static std::vector<std::wstring>
+GetProductionOrderStoreNames(const winrt::Windows::Data::Json::JsonArray& stores)
+{
+	std::vector<std::wstring> names;
+	for (const auto& store : stores)
+	{
+		names.emplace_back(store.GetObject().GetNamedString(L"store"));
+	}
+	return names;
+}
+
+// the stores array of a report that wrote every store, in production order
+static const std::vector<std::wstring> AllProductionOrderStoreNames{
+    L"local",
+    L"group_policy",
+    L"group_policy_rsop",
+    L"service_hardening_static",
+    L"service_hardening_configurable",
+    L"interface_isolation",
+    L"interface_isolation_dynamic",
+    L"application_isolation",
+    L"mdm",
+    L"tenant_restrictions"};
+
+//
+// WriteProductionOrderStoresJson
+//
+// Writes the ten stores in production order: a store writeByHand writes (it returns true) keeps the sections it
+// wrote; every other store is written by WriteProductionOrderStoreJson with no WFP filters, the application file
+// check completed, and every package installed.
+//
+// Parameters:
+//   stores      [in, out] - the stores from AddProductionOrderStores
+//   verbose     [in] - whether the report was started with -verbose
+//   cleanup     [in] - nullptr for -analyze-rules
+//   writeByHand [in] - called with each store's index; writes that store and returns true, or returns false
+//
+static void
+WriteProductionOrderStoresJson(
+    std::deque<ProductionOrderStore>& stores,
+    bool verbose,
+    const ProductionOrderCleanup* cleanup,
+    const std::function<bool(size_t index)>& writeByHand)
+{
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	for (size_t index = 0; index < stores.size(); ++index)
+	{
+		if (!writeByHand(index))
+		{
+			WriteProductionOrderStoreJson(stores[index], verbose, ApplicationFileCheck::Completed, noFilters, cleanup);
+		}
+	}
+}
+
+//
 // TestAnalyzeRulesProductionOrderJson
 //
-// Gap fill G1: -analyze-rules reports written in the order ProcessFirewallPolicy and ProcessFirewallRules write
-// them (FirewallRules.cpp:999-1365), each in summary and verbose, so the schemas see production-shaped
-// analyze_rules stores: (a) a store with every finding kind, (b) degraded sections and interrupted stores, and
-// (c) a profile failure before the stores.
+// Gap fill G1: -analyze-rules reports of all ten stores, written in the order ProcessFirewallPolicy and
+// ProcessFirewallRules write them (FirewallRules.cpp:999-1365), each in summary and verbose, so the schemas see
+// production-shaped analyze_rules stores: (a) a store with every finding kind and no failure, (b) degraded sections
+// and interrupted stores, (c) a profile failure before the stores, (d) a profile failure and no store collected,
+// and a store whose only failure is a rule name that could not be resolved, on a rule of a duplicate set.
 //
 static void
 TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
@@ -3664,23 +3828,60 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		return std::wstring(object.GetNamedString(L"status"));
 	};
 
-	// (a) every finding kind in an Application-Isolation store, then an RSOP store that is not present
-	ProductionOrderStore rsop(FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
-	ProductionOrderStore complete(FW_STORE_TYPE_APP_ISO, "Application-Isolation");
-	complete.Add(L"{g1-app}", L"Missing app rule", FW_RULE_STATUS_OK, L"C:\\missing\\app.exe");
-	complete.Add(L"{g1-per-user}", L"Per-user rule", FW_RULE_STATUS_PARTIALLY_IGNORED, L"%LOCALUSERPROFILE%\\app.exe");
-	complete.Add(L"{g1-service}", L"Service rule", FW_RULE_STATUS_PARSING_ERROR, L"%APPDATA%\\app.exe");
-	complete.Add(nullptr, L"@bad", FW_RULE_STATUS_OK);
-	complete.Add(L"{g1-dup-a}", L"Dup", FW_RULE_STATUS_OK);
-	complete.Add(L"{g1-dup-b}", L"Dup", FW_RULE_STATUS_OK);
-	complete.Add(L"{g1-dup-c}", L"Other", FW_RULE_STATUS_OK);
-	complete.Add(L"{g1-dup-d}", L"Other", FW_RULE_STATUS_OK);
+	// (a) every finding kind in an Application-Isolation store, each on a rule that has it; RSOP is not present
+	std::deque<ProductionOrderStore> completeStores;
+	AddProductionOrderStores(completeStores);
+	completeStores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	auto& complete = completeStores[AppIsoStoreIndex];
+	complete.Add(L"{g1-app}", L"Missing app rule", FW_RULE_STATUS_OK, L"C:\\missing\\app.exe", WithProtocol(1));
+	complete.Add(
+	    L"{g1-per-user}",
+	    L"Per-user rule",
+	    FW_RULE_STATUS_PARTIALLY_IGNORED,
+	    L"%HOMEPATH%\\app.exe",
+	    WithProtocol(2));
+	complete.Add(nullptr, L"Service rule", FW_RULE_STATUS_PARSING_ERROR, L"%APPDATA%\\app.exe", WithProtocol(3));
+	complete.Add(
+	    L"{g1-package-id}",
+	    L"Package ID rule",
+	    FW_RULE_STATUS_OK,
+	    nullptr,
+	    [&complete](FW_RULE& rule)
+	    {
+		    rule.wIpProtocol = 4;
+		    rule.wszPackageId = complete.Own(L"S-1-15-2-1");
+	    });
+	complete.Add(
+	    L"{g1-family}",
+	    L"Family rule",
+	    FW_RULE_STATUS_OK,
+	    nullptr,
+	    [&complete](FW_RULE& rule)
+	    {
+		    rule.wIpProtocol = 5;
+		    rule.wszPackageFamilyName = complete.Own(L"Missing.App_8wekyb3d8bbwe");
+	    });
+	complete.Add(L"{g1-owner}", L"Owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(6));
+	complete.Add(L"{g1-profile}", L"Profile rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(7));
+	complete.Add(L"{g1-dup-a}", L"Dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(8));
+	complete.Add(L"{g1-dup-b}", L"Dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(8));
+	SetApplicationLookupFailure(complete, 0, L"C:\\missing\\app.exe", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	SetOwnerLookupFailure(
+	    complete,
+	    5,
+	    L"S-1-5-21-1-2-3-1001",
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+	SetResolvedOwner(complete, 6, L"S-1-5-21-1-2-3-1002", L"alice");
 	auto& completeRules = complete.policy.normalizedRules;
 	RuleStatusCategories completeCategories;
 	completeCategories.partiallyIgnored.rules.push_back(&completeRules[1]);
 	completeCategories.parsingError.rules.push_back(&completeRules[2]);
 	const auto completeFailures = GetRuleTextResolutionFailures(completeRules);
-	Check(completeFailures.size() == 1, "The rule named @bad does not have one rule-text failure.");
+	const auto completePropertyFailures = GetPropertyFailures(completeRules, PropertyFailureScope::PackageId);
+	Check(
+	    completeFailures.empty() && completePropertyFailures.empty(),
+	    "G1(a): a rule of the complete store has a rule-text or property failure.");
 	ApplicationAnalysis completeApplications;
 	completeApplications.applicationRuleCount = 3;
 	completeApplications.perUserVariableRuleCount = 1;
@@ -3694,7 +3895,7 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	completeApplications.missingApplicationRules.push_back(
 	    {.ruleId = complete.Id(1),
 	     .name = complete.Name(1),
-	     .application = L"%LOCALUSERPROFILE%\\app.exe",
+	     .application = L"%HOMEPATH%\\app.exe",
 	     .reason = ApplicationFindingReason::PerUserEnvironmentVariable,
 	     .ruleText = complete.Text(1)});
 	completeApplications.serviceProfileVariableRules.push_back(
@@ -3707,64 +3908,89 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	completePackages.packageIdRuleCount = 1;
 	completePackages.packageFamilyNameRuleCount = 1;
 	completePackages.missingPackageRules.push_back(
-	    {.ruleId = complete.Id(4),
-	     .name = complete.Name(4),
+	    {.ruleId = complete.Id(3),
+	     .name = complete.Name(3),
 	     .reference = PackageReference::PackageId,
 	     .package = L"S-1-15-2-1",
-	     .ruleText = complete.Text(4)});
+	     .packageIdentity = completeRules[3].package_identity,
+	     .ruleText = complete.Text(3)});
 	completePackages.missingPackageRules.push_back(
-	    {.ruleId = complete.Id(5),
-	     .name = complete.Name(5),
+	    {.ruleId = complete.Id(4),
+	     .name = complete.Name(4),
 	     .reference = PackageReference::PackageFamilyName,
 	     .package = L"Missing.App_8wekyb3d8bbwe",
-	     .ruleText = complete.Text(5)});
+	     .packageIdentity = completeRules[4].package_identity,
+	     .ruleText = complete.Text(4)});
 	UserOwnerAnalysis completeOwners;
 	completeOwners.localProfileCheck = LocalProfileCheck::Completed;
 	completeOwners.localUserOwnerRuleCount = 2;
 	completeOwners.unresolvedSidRules.push_back(
-	    {.ruleId = complete.Id(6),
-	     .name = complete.Name(6),
+	    {.ruleId = complete.Id(5),
+	     .name = complete.Name(5),
 	     .localUserOwnerSid = L"S-1-5-21-1-2-3-1001",
 	     .reason = UserOwnerResolveFailure::AccountLookupFailed,
 	     .error = HRESULT_FROM_WIN32(ERROR_NONE_MAPPED),
-	     .ruleText = complete.Text(6)});
+	     .ruleText = complete.Text(5)});
 	completeOwners.missingLocalProfileRules.push_back(
-	    {.ruleId = complete.Id(7),
-	     .name = complete.Name(7),
+	    {.ruleId = complete.Id(6),
+	     .name = complete.Name(6),
 	     .localUserOwnerSid = L"S-1-5-21-1-2-3-1002",
 	     .domain = L"CONTOSO",
 	     .user = L"alice",
-	     .ruleText = complete.Text(7)});
+	     .ruleText = complete.Text(6)});
 	// the rule with no ID is ranked with a null ID
-	FilterRankings completeRankings;
-	completeRankings.limit = 10;
 	const RankedRuleName sharedName{
-	    .ruleName = L"dup", .ruleCount = 2, .filterCount = 4, .filterConditionCount = 8, .ruleIds = {complete.Id(4), complete.Id(5)}};
+	    .ruleName = L"dup",
+	    .ruleCount = 2,
+	    .filterCount = 4,
+	    .filterConditionCount = 8,
+	    .ruleIds = {complete.Id(7), complete.Id(8)}};
 	const RankedRuleName noIdName{
-	    .ruleName = L"@bad", .ruleCount = 1, .filterCount = 2, .filterConditionCount = 0, .ruleIds = {nullptr}};
-	completeRankings.byFilterCount = {sharedName, noIdName};
-	completeRankings.byFilterConditionCount = {sharedName};
+	    .ruleName = L"service rule",
+	    .ruleCount = 1,
+	    .filterCount = 2,
+	    .filterConditionCount = 0,
+	    .ruleIds = {nullptr}};
 	DuplicateAnalysis completeDuplicates;
 	completeDuplicates.duplicateSets.push_back(
-	    {.duplicate_rule_begin = completeRules.begin() + 4, .duplicate_rule_end = completeRules.begin() + 6, .nameCount = 1});
-	completeDuplicates.duplicateSets.push_back(
-	    {.duplicate_rule_begin = completeRules.begin() + 6, .duplicate_rule_end = completeRules.end(), .nameCount = 1});
-	completeDuplicates.duplicateRuleCount = 4;
+	    {.duplicate_rule_begin = completeRules.begin() + 7, .duplicate_rule_end = completeRules.end(), .nameCount = 1});
+	completeDuplicates.duplicateRuleCount = 2;
 	for (const bool verbose : {false, true})
 	{
+		FilterRankings completeRankings;
+		completeRankings.limit = verbose ? 10 : 3;
+		completeRankings.byFilterCount = {sharedName, noIdName};
+		completeRankings.byFilterConditionCount = {sharedName};
 		InitializeProfileJsonReport(outputPath, arguments(verbose));
 		for (const auto* name : {L"Domain", L"Private", L"Public"})
 		{
 			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
 		}
-		WriteFirewallRuleStatusJson(rsop.policy, 0, {}, command, RuleStatusAnalysis::NotPerformed);
-		WriteFirewallRuleStatusJson(complete.policy, 6, completeCategories, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(complete.policy, completeFailures, command);
-		WriteApplicationAnalysisJson(complete.policy, completeApplications, command);
-		WritePackageAnalysisJson(complete.policy, completePackages, command);
-		WriteUserOwnerAnalysisJson(complete.policy, completeOwners, command);
-		WriteFilterRankingsJson(complete.policy, completeRankings, command);
-		WriteDuplicateAnalysisJson(complete.policy, completeDuplicates, command);
+		WriteProductionOrderStoresJson(
+		    completeStores,
+		    verbose,
+		    nullptr,
+		    [&](size_t index)
+		    {
+			    if (index != AppIsoStoreIndex)
+			    {
+				    return false;
+			    }
+			    WriteFirewallRuleStatusJson(
+			        complete.policy,
+			        7,
+			        completeCategories,
+			        command,
+			        RuleStatusAnalysis::Performed);
+			    WriteRuleTextResolutionFailuresJson(complete.policy, completeFailures, command);
+			    WritePropertyFailuresJson(complete.policy, completePropertyFailures, command);
+			    WriteApplicationAnalysisJson(complete.policy, completeApplications, command);
+			    WritePackageAnalysisJson(complete.policy, completePackages, command);
+			    WriteUserOwnerAnalysisJson(complete.policy, completeOwners, command);
+			    WriteFilterRankingsJson(complete.policy, completeRankings, command);
+			    WriteDuplicateAnalysisJson(complete.policy, completeDuplicates, command);
+			    return true;
+		    });
 		FinishTestReport(
 		    0,
 		    ReportRunOutcome::RanToEnd,
@@ -3772,26 +3998,38 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadPackageJsonReport(outputPath);
 		const auto stores = GetProductionOrderStores(report);
-		const auto store = stores.GetAt(1).GetObject();
+		Check(
+		    GetProductionOrderStoreNames(stores) == AllProductionOrderStoreNames,
+		    "G1(a): the report does not have the ten stores in production order.");
+		const auto store = stores.GetAt(AppIsoStoreIndex).GetObject();
 		const auto rankingIds = store.GetNamedObject(L"filterRankings").GetNamedArray(L"byFilterCount");
 		Check(
 		    statusOf(report.GetNamedObject(L"run")) == L"completed" &&
 		        statusOf(report.GetNamedArray(L"results").GetAt(0).GetObject()) == L"completed" &&
-		        stores.Size() == 2 && statusOf(stores.GetAt(0).GetObject()) == L"not_present" &&
+		        statusOf(stores.GetAt(RsopStoreIndex).GetObject()) == L"not_present" &&
 		        statusOf(store) == L"completed" && store.GetNamedArray(L"diagnostics").Size() == 0,
 		    "G1(a): a production-order report with every finding kind is not completed.");
+		for (uint32_t index = 0; index < stores.Size(); ++index)
+		{
+			const auto emptyStore = stores.GetAt(index).GetObject();
+			Check(
+			    index == RsopStoreIndex || index == AppIsoStoreIndex ||
+			        (statusOf(emptyStore) == L"completed" && emptyStore.GetNamedNumber(L"ruleCount") == 0 &&
+			         !emptyStore.HasKey(L"diagnostics")),
+			    "G1(a): a store with no rules is not completed with a ruleCount of 0 and no diagnostics.");
+		}
 		for (const auto* section :
 		     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"filterRankings", L"duplicateAnalysis"})
 		{
 			Check(statusOf(store.GetNamedObject(section)) == L"completed", "G1(a): a store section is not completed.");
 		}
 		Check(
-		    store.GetNamedArray(L"ruleTextResolutionFailures").Size() == 1 &&
-		        store.GetNamedArray(L"ruleTextResolutionFailures").GetAt(0).GetObject().GetNamedValue(L"ruleId").ValueType() ==
-		            JsonValueType::Null &&
-		        store.GetNamedObject(L"duplicateAnalysis").GetNamedNumber(L"duplicateRuleCount") == 4 &&
-		        store.GetNamedObject(L"userOwnerAnalysis").GetNamedString(L"localProfileCheck") == L"completed",
-		    "G1(a): the rule-text failure, duplicates or local profile check is not the one written.");
+		    store.GetNamedArray(L"ruleTextResolutionFailures").Size() == 0 &&
+		        store.GetNamedArray(L"propertyFailures").Size() == 0 &&
+		        store.GetNamedObject(L"duplicateAnalysis").GetNamedNumber(L"duplicateRuleCount") == 2 &&
+		        store.GetNamedObject(L"userOwnerAnalysis").GetNamedString(L"localProfileCheck") == L"completed" &&
+		        store.GetNamedObject(L"filterRankings").GetNamedNumber(L"limit") == (verbose ? 10 : 3),
+		    "G1(a): the failure lists, duplicates, local profile check or ranking limit is not the one written.");
 		if (verbose)
 		{
 			Check(
@@ -3801,11 +4039,77 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		}
 	}
 
+	// a rule name that could not be resolved is the store's only failure; the rule is one of a duplicate set, so the
+	// duplicate analysis writes an entry for it
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> textStores;
+		AddProductionOrderStores(textStores);
+		textStores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		textStores[AppIsoStoreIndex].Add(L"{g1-text-bad}", L"@bad", FW_RULE_STATUS_OK);
+		textStores[AppIsoStoreIndex].Add(L"{g1-text-good}", L"Good rule", FW_RULE_STATUS_OK);
+		InitializeProfileJsonReport(outputPath, arguments(verbose));
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		WriteProductionOrderStoresJson(
+		    textStores,
+		    verbose,
+		    nullptr,
+		    [](size_t)
+		    {
+			    return false;
+		    });
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-production-rule-text-verbose" : L"analyze-rules-production-rule-text-summary",
+		    CaptureClass::Conformance);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto store = GetProductionOrderStores(report).GetAt(AppIsoStoreIndex).GetObject();
+		const auto failures = store.GetNamedArray(L"ruleTextResolutionFailures");
+		const auto duplicates = store.GetNamedObject(L"duplicateAnalysis");
+		Check(
+		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
+		        GetDiagnosticCodes(result).empty() && statusOf(store) == L"partial" &&
+		        GetDiagnosticCodes(store).empty() && failures.Size() == 1 &&
+		        failures.GetAt(0).GetObject().GetNamedString(L"ruleId") == L"{g1-text-bad}" &&
+		        store.GetNamedArray(L"propertyFailures").Size() == 0,
+		    "G1: a store whose only failure is a rule name is not partial through its failure list, with the "
+		    "result and run partial and no new diagnostic.");
+		Check(
+		    statusOf(duplicates) == L"partial" && GetDiagnosticCodes(duplicates).empty() &&
+		        duplicates.GetNamedNumber(L"duplicateRuleCount") == 2,
+		    "G1: a duplicate set with a rule whose name failed is not partial, with no diagnostic.");
+		for (const auto* section :
+		     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"filterRankings"})
+		{
+			Check(
+			    statusOf(store.GetNamedObject(section)) == L"completed",
+			    "G1: a section with no entry for the rule whose name failed is not completed.");
+		}
+		if (verbose)
+		{
+			const auto rules = duplicates.GetNamedArray(L"duplicateSets").GetAt(0).GetObject().GetNamedArray(L"rules");
+			bool hasNameResolution = false;
+			for (const auto& rule : rules)
+			{
+				hasNameResolution = hasNameResolution || rule.GetObject().HasKey(L"nameResolution");
+			}
+			Check(hasNameResolution, "G1: the verbose duplicate set does not have the entry with nameResolution.");
+		}
+	}
+
 	// (b) a Group Policy store stopped before its record, then a degraded Application-Isolation store stopped at
 	// check_duplicates; the Public profile has a diagnostic
-	ProductionOrderStore stoppedGpo(FW_STORE_TYPE_GPO, "Group Policy");
+	std::deque<ProductionOrderStore> degradedStores;
+	AddProductionOrderStores(degradedStores);
+	degradedStores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	auto& stoppedGpo = degradedStores[GroupPolicyStoreIndex];
 	stoppedGpo.Add(L"{g1-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
-	ProductionOrderStore degraded(FW_STORE_TYPE_APP_ISO, "Application-Isolation");
+	auto& degraded = degradedStores[AppIsoStoreIndex];
 	degraded.Add(L"{g1-unchecked}", L"Unchecked rule", FW_RULE_STATUS_OK, L"%TEST%\\app.exe");
 	degraded.Add(L"{g1-family}", L"Family rule", FW_RULE_STATUS_OK);
 	ApplicationAnalysis degradedApplications;
@@ -3821,13 +4125,11 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	degradedPackages.packageFamilyNameRuleCount = 1;
 	degradedPackages.sidFailures = {
 	    {L"Bad.Family_x", PackageNameKind::FamilyName, E_INVALIDARG},
-	    {L"Bad.Full_1.0.0.0_x64__x", PackageNameKind::FullName, E_INVALIDARG}};
+	    {L"Bad.Full_1.0.0.0_x64__x", PackageNameKind::FullName, E_INVALIDARG},
+	    {L"Bad.Convert_x", PackageNameKind::FamilyName, E_OUTOFMEMORY, AppContainerSidStep::ConvertSidToString}};
 	UserOwnerAnalysis degradedOwners;
 	degradedOwners.localProfileCheck = LocalProfileCheck::Failed;
 	degradedOwners.localProfilesReadResult = E_ACCESSDENIED;
-	FilterRankings degradedRankings;
-	degradedRankings.filtersLoadResult = E_ACCESSDENIED;
-	degradedRankings.limit = 10;
 	FirewallProfileData unreadPublic = MakeCollectedProfile(L"Public");
 	unreadPublic.blockAllInboundTraffic.reset();
 	unreadPublic.diagnostics.push_back(
@@ -3837,21 +4139,49 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	     .error = E_ACCESSDENIED});
 	for (const bool verbose : {false, true})
 	{
+		FilterRankings degradedRankings;
+		degradedRankings.filtersLoadResult = E_ACCESSDENIED;
+		degradedRankings.limit = verbose ? 10 : 3;
 		InitializeProfileJsonReport(outputPath, arguments(verbose));
 		WriteFirewallProfileJson(MakeCollectedProfile(L"Domain"), command);
 		WriteFirewallProfileJson(MakeCollectedProfile(L"Private"), command);
 		WriteFirewallProfileJson(unreadPublic, command);
-		WriteStoreInterruptedJson(stoppedGpo.policy, command, L"check_rule_status", E_OUTOFMEMORY, "bad allocation");
-		WriteFirewallRuleStatusJson(degraded.policy, 2, {}, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(
-		    degraded.policy,
-		    GetRuleTextResolutionFailures(degraded.policy.normalizedRules),
-		    command);
-		WriteApplicationAnalysisJson(degraded.policy, degradedApplications, command);
-		WritePackageAnalysisJson(degraded.policy, degradedPackages, command);
-		WriteUserOwnerAnalysisJson(degraded.policy, degradedOwners, command);
-		WriteFilterRankingsJson(degraded.policy, degradedRankings, command);
-		WriteStoreInterruptedJson(degraded.policy, command, L"check_duplicates", E_OUTOFMEMORY, nullptr);
+		WriteProductionOrderStoresJson(
+		    degradedStores,
+		    verbose,
+		    nullptr,
+		    [&](size_t index)
+		    {
+			    if (index == GroupPolicyStoreIndex)
+			    {
+				    WriteStoreInterruptedJson(
+				        stoppedGpo.policy,
+				        command,
+				        L"check_rule_status",
+				        E_OUTOFMEMORY,
+				        "bad allocation");
+				    return true;
+			    }
+			    if (index != AppIsoStoreIndex)
+			    {
+				    return false;
+			    }
+			    WriteFirewallRuleStatusJson(degraded.policy, 2, {}, command, RuleStatusAnalysis::Performed);
+			    WriteRuleTextResolutionFailuresJson(
+			        degraded.policy,
+			        GetRuleTextResolutionFailures(degraded.policy.normalizedRules),
+			        command);
+			    WritePropertyFailuresJson(
+			        degraded.policy,
+			        GetPropertyFailures(degraded.policy.normalizedRules, PropertyFailureScope::PackageId),
+			        command);
+			    WriteApplicationAnalysisJson(degraded.policy, degradedApplications, command);
+			    WritePackageAnalysisJson(degraded.policy, degradedPackages, command);
+			    WriteUserOwnerAnalysisJson(degraded.policy, degradedOwners, command);
+			    WriteFilterRankingsJson(degraded.policy, degradedRankings, command);
+			    WriteStoreInterruptedJson(degraded.policy, command, L"check_duplicates", E_OUTOFMEMORY, nullptr);
+			    return true;
+		    });
 		FinishTestReport(
 		    E_OUTOFMEMORY,
 		    ReportRunOutcome::RanToEnd,
@@ -3859,10 +4189,13 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadPackageJsonReport(outputPath);
 		const auto stores = GetProductionOrderStores(report);
-		const auto gpo = stores.GetAt(0).GetObject();
-		const auto store = stores.GetAt(1).GetObject();
+		const auto gpo = stores.GetAt(GroupPolicyStoreIndex).GetObject();
+		const auto store = stores.GetAt(AppIsoStoreIndex).GetObject();
 		const auto profiles =
 		    report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"firewallProfiles");
+		Check(
+		    GetProductionOrderStoreNames(stores) == AllProductionOrderStoreNames,
+		    "G1(b): the report does not have the ten stores in production order.");
 		Check(
 		    statusOf(report.GetNamedObject(L"run")) == L"partial" &&
 		        statusOf(report.GetNamedArray(L"results").GetAt(0).GetObject()) == L"partial" &&
@@ -3882,7 +4215,10 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		        statusOf(store.GetNamedObject(L"packageAnalysis")) == L"partial" &&
 		        statusOf(store.GetNamedObject(L"filterRankings")) == L"failed" &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"packageAnalysis")) ==
-		            std::vector<std::wstring>{L"app_container_sid_not_derived", L"app_container_sid_not_derived"} &&
+		            std::vector<std::wstring>{
+		                L"app_container_sid_not_derived",
+		                L"app_container_sid_not_derived",
+		                L"app_container_sid_not_derived"} &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"userOwnerAnalysis")) ==
 		            std::vector<std::wstring>{L"local_profiles_not_read"} &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"filterRankings")) ==
@@ -3891,7 +4227,10 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	}
 
 	// (c) the profile query failed after one profile, then a Local store whose packages were not loaded
-	ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
+	std::deque<ProductionOrderStore> profileFailureStores;
+	AddProductionOrderStores(profileFailureStores);
+	profileFailureStores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+	auto& local = profileFailureStores[LocalStoreIndex];
 	local.Add(L"{g1-local}", L"Local rule", FW_RULE_STATUS_OK);
 	PackageAnalysis packagesNotLoaded;
 	packagesNotLoaded.packagesLoadResult = E_ACCESSDENIED;
@@ -3900,13 +4239,32 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		InitializeProfileJsonReport(outputPath, arguments(verbose));
 		WriteFirewallProfileJson(MakeCollectedProfile(L"Domain"), command);
 		RecordProfileJsonFailure(command, E_ACCESSDENIED, "Profiles could not be read.");
-		WriteFirewallRuleStatusJson(local.policy, 1, {}, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(local.policy, GetRuleTextResolutionFailures(local.policy.normalizedRules), command);
-		WriteApplicationAnalysisJson(local.policy, ApplicationAnalysis{}, command);
-		WritePackageAnalysisJson(local.policy, packagesNotLoaded, command);
-		WriteUserOwnerAnalysisJson(local.policy, UserOwnerAnalysis{}, command);
-		WriteFilterRankingsJson(local.policy, FilterRankings{.limit = 10}, command);
-		WriteDuplicateAnalysisJson(local.policy, DuplicateAnalysis{}, command);
+		WriteProductionOrderStoresJson(
+		    profileFailureStores,
+		    verbose,
+		    nullptr,
+		    [&](size_t index)
+		    {
+			    if (index != LocalStoreIndex)
+			    {
+				    return false;
+			    }
+			    WriteFirewallRuleStatusJson(local.policy, 1, {}, command, RuleStatusAnalysis::Performed);
+			    WriteRuleTextResolutionFailuresJson(
+			        local.policy,
+			        GetRuleTextResolutionFailures(local.policy.normalizedRules),
+			        command);
+			    WritePropertyFailuresJson(
+			        local.policy,
+			        GetPropertyFailures(local.policy.normalizedRules, PropertyFailureScope::PackageId),
+			        command);
+			    WriteApplicationAnalysisJson(local.policy, ApplicationAnalysis{}, command);
+			    WritePackageAnalysisJson(local.policy, packagesNotLoaded, command);
+			    WriteUserOwnerAnalysisJson(local.policy, UserOwnerAnalysis{}, command);
+			    WriteFilterRankingsJson(local.policy, FilterRankings{.limit = verbose ? 10u : 3u}, command);
+			    WriteDuplicateAnalysisJson(local.policy, DuplicateAnalysis{}, command);
+			    return true;
+		    });
 		FinishTestReport(
 		    E_ACCESSDENIED,
 		    ReportRunOutcome::RanToEnd,
@@ -3915,33 +4273,83 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadPackageJsonReport(outputPath);
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
-		const auto store = GetProductionOrderStores(report).GetAt(0).GetObject();
+		const auto store = GetProductionOrderStores(report).GetAt(LocalStoreIndex).GetObject();
 		Check(
-		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"failed" &&
+		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
 		        GetDiagnosticCodes(result) == std::vector<std::wstring>{L"firewall_profile_collection_failed"} &&
 		        result.GetNamedObject(L"data").GetNamedArray(L"firewallProfiles").Size() == 1,
-		    "G1(c): a profile failure after one profile does not make the result failed.");
+		    "G1(c): a profile failure after one profile, with stores collected, does not make the result partial.");
 		Check(
-		    statusOf(store.GetNamedObject(L"packageAnalysis")) == L"failed" &&
+		    statusOf(store) == L"partial" && statusOf(store.GetNamedObject(L"packageAnalysis")) == L"failed" &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"packageAnalysis")) ==
 		            std::vector<std::wstring>{L"app_packages_not_loaded"},
-		    "G1(c): a store whose packages were not loaded does not have a failed packageAnalysis.");
+		    "G1(c): a store whose packages were not loaded does not have a failed packageAnalysis, rolled up to a "
+		    "partial store.");
+	}
+
+	// (d) the profile query failed before any profile, and no store was loaded: RSOP is not present and every other
+	// store failed to load
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> unloadedStores;
+		AddProductionOrderStores(unloadedStores);
+		for (auto& store : unloadedStores)
+		{
+			store.policy.load_result = E_ACCESSDENIED;
+		}
+		unloadedStores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(outputPath, arguments(verbose));
+		RecordProfileJsonFailure(command, E_ACCESSDENIED, "Profiles could not be read.");
+		WriteProductionOrderStoresJson(
+		    unloadedStores,
+		    verbose,
+		    nullptr,
+		    [](size_t)
+		    {
+			    return false;
+		    });
+		FinishTestReport(
+		    E_ACCESSDENIED,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-production-no-store-collected-verbose"
+		            : L"analyze-rules-production-no-store-collected-summary",
+		    CaptureClass::Conformance);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto stores = GetProductionOrderStores(report);
+		for (uint32_t index = 0; index < stores.Size(); ++index)
+		{
+			Check(
+			    statusOf(stores.GetAt(index).GetObject()) == (index == RsopStoreIndex ? L"not_present" : L"failed"),
+			    "G1(d): a store that was not loaded is not failed, or RSOP is not not_present.");
+		}
+		Check(
+		    statusOf(report.GetNamedObject(L"run")) == L"failed" && statusOf(result) == L"failed" &&
+		        GetDiagnosticCodes(result) == std::vector<std::wstring>{L"firewall_profile_collection_failed"},
+		    "G1(d): a profile failure with no profile and no store collected does not make the result and run failed.");
 	}
 }
 
 //
 // TestCleanRulesProductionOrderJson
 //
-// Gap fill G2: -clean-rules reports written in the order ProcessFirewallRules writes them
-// (FirewallRules.cpp:1140-1365), in summary and verbose: a cleaned Local store with each deletion kind, a Group
-// Policy store skipped because it cannot be modified locally, and an Application-Isolation store whose cleanup
-// was interrupted at delete_duplicates.
+// Gap fill G2: -clean-rules reports of all ten stores, written in the order ProcessFirewallRules writes them
+// (FirewallRules.cpp:1140-1365), in summary and verbose: a cleaned Local store with each deletion kind and one failed
+// deletion, a Group Policy store skipped because it cannot be modified locally, and an Application-Isolation store
+// whose cleanup was interrupted at delete_duplicates. Every finding and action follows from its rule: the missing
+// application was not found and the rule deleted, the owner is not a SID string, and the owner with no local profile
+// resolved to an account and the rule deleted. A second pair has one failed deletion and no other failure.
 //
 static void
 TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
 	constexpr PCWSTR command = L"clean_rules";
+	const auto arguments = [](bool verbose)
+	{
+		return verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"};
+	};
 	const auto statusOf = [](const JsonObject& object)
 	{
 		return std::wstring(object.GetNamedString(L"status"));
@@ -3953,13 +4361,32 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		record.error = error;
 		return record;
 	};
+	// the stores written by WriteProductionOrderStoreJson have no rules, or cannot be modified, so nothing is read
+	// or deleted
+	std::wistringstream noInput;
+	const ProductionOrderCleanup noCleanup{
+	    .input = noInput,
+	    .deleteRule = [](PCWSTR) -> DWORD
+	    {
+		    return ERROR_SUCCESS;
+	    }};
 
-	ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
-	local.Add(L"{g2-app}", L"Missing app rule", FW_RULE_STATUS_OK, L"C:\\missing\\app.exe");
-	local.Add(L"{g2-owner}", L"Owner rule", FW_RULE_STATUS_OK);
+	std::deque<ProductionOrderStore> stores;
+	AddProductionOrderStores(stores);
+	auto& local = stores[LocalStoreIndex];
+	local.Add(L"{g2-app}", L"Missing app rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(1));
+	local.Add(L"{g2-owner}", L"Owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
 	local.Add(L"{g2-dup-a}", L"Dup", FW_RULE_STATUS_OK);
 	local.Add(L"{g2-dup-b}", L"Dup", FW_RULE_STATUS_OK);
-	const auto& localRules = local.policy.normalizedRules;
+	SetApplicationLookupFailure(local, 0, L"C:\\missing\\app.exe", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+	SetOwnerLookupFailure(
+	    local,
+	    1,
+	    L"not-a-sid",
+	    UserOwnerResolveFailure::InvalidSidString,
+	    HRESULT_FROM_WIN32(ERROR_INVALID_SID));
+	auto& localRules = local.policy.normalizedRules;
+	localRules[0].is_rule_deleted = true;
 	ApplicationAnalysis localApplications;
 	localApplications.applicationRuleCount = 1;
 	localApplications.missingApplicationRules.push_back(
@@ -3980,9 +4407,7 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	     .ruleText = local.Text(1)});
 	DuplicateAnalysis localDuplicates;
 	localDuplicates.duplicateSets.push_back(
-	    {.duplicate_rule_begin = local.policy.normalizedRules.begin() + 2,
-	     .duplicate_rule_end = local.policy.normalizedRules.end(),
-	     .nameCount = 1});
+	    {.duplicate_rule_begin = localRules.begin() + 2, .duplicate_rule_end = localRules.end(), .nameCount = 1});
 	localDuplicates.duplicateRuleCount = 2;
 	StoreCleanup localCleanup;
 	localCleanup.actions.push_back(
@@ -4003,13 +4428,15 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	          recordOf(localRules[3], DeletionOutcome::Failed, HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))},
 	     .keptRuleIndex = 0});
 
-	ProductionOrderStore gpo(FW_STORE_TYPE_GPO, "Group Policy");
-	gpo.Add(L"{g2-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
+	stores[GroupPolicyStoreIndex].Add(L"{g2-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
 
-	ProductionOrderStore appIso(FW_STORE_TYPE_APP_ISO, "Application-Isolation");
-	appIso.Add(L"{g2-profile}", L"Profile rule", FW_RULE_STATUS_OK);
+	auto& appIso = stores[AppIsoStoreIndex];
+	appIso.Add(L"{g2-profile}", L"Profile rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(1));
 	appIso.Add(L"{g2-iso-dup-a}", L"Iso dup", FW_RULE_STATUS_OK);
 	appIso.Add(L"{g2-iso-dup-b}", L"Iso dup", FW_RULE_STATUS_OK);
+	SetResolvedOwner(appIso, 0, L"S-1-5-21-1-2-3-1002", L"alice");
+	auto& appIsoRules = appIso.policy.normalizedRules;
+	appIsoRules[0].is_rule_deleted = true;
 	UserOwnerAnalysis appIsoOwners;
 	appIsoOwners.localProfileCheck = LocalProfileCheck::Completed;
 	appIsoOwners.localUserOwnerRuleCount = 1;
@@ -4022,9 +4449,7 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	     .ruleText = appIso.Text(0)});
 	DuplicateAnalysis appIsoDuplicates;
 	appIsoDuplicates.duplicateSets.push_back(
-	    {.duplicate_rule_begin = appIso.policy.normalizedRules.begin() + 1,
-	     .duplicate_rule_end = appIso.policy.normalizedRules.end(),
-	     .nameCount = 1});
+	    {.duplicate_rule_begin = appIsoRules.begin() + 1, .duplicate_rule_end = appIsoRules.end(), .nameCount = 1});
 	appIsoDuplicates.duplicateRuleCount = 2;
 	// the error stopped DeleteDuplicateRules before it recorded the duplicate action
 	StoreCleanup appIsoCleanup;
@@ -4032,42 +4457,59 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	    {.reason = CleanupReason::MissingLocalProfile,
 	     .decision = CleanupDecision::Yes,
 	     .approvalSource = ApprovalSource::Prompt,
-	     .rules = {recordOf(appIso.policy.normalizedRules[0], DeletionOutcome::Succeeded)}});
+	     .rules = {recordOf(appIsoRules[0], DeletionOutcome::Succeeded)}});
+
+	// writes the sections of an analyzed store by hand, as WriteProductionOrderStoreJson writes them
+	const auto writeAnalyzedStore = [&](ProductionOrderStore& store,
+	                                    size_t ruleCount,
+	                                    const ApplicationAnalysis& applications,
+	                                    const UserOwnerAnalysis& owners,
+	                                    const DuplicateAnalysis& duplicates,
+	                                    bool verbose)
+	{
+		auto& rules = store.policy.normalizedRules;
+		WriteFirewallRuleStatusJson(store.policy, ruleCount, {}, command, RuleStatusAnalysis::Performed);
+		WriteRuleTextResolutionFailuresJson(store.policy, GetRuleTextResolutionFailures(rules), command);
+		WritePropertyFailuresJson(store.policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
+		WriteApplicationAnalysisJson(store.policy, applications, command);
+		WritePackageAnalysisJson(store.policy, PackageAnalysis{}, command);
+		WriteUserOwnerAnalysisJson(store.policy, owners, command);
+		WritePropertyFailuresJson(
+		    store.policy,
+		    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner),
+		    command);
+		WriteFilterRankingsJson(store.policy, FilterRankings{.limit = verbose ? 10u : 3u}, command);
+		WriteDuplicateAnalysisJson(store.policy, duplicates, command);
+	};
 
 	for (const bool verbose : {false, true})
 	{
-		InitializeProfileJsonReport(
-		    outputPath,
-		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		InitializeProfileJsonReport(outputPath, arguments(verbose));
 		for (const auto* name : {L"Domain", L"Private", L"Public"})
 		{
 			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
 		}
-
-		WriteFirewallRuleStatusJson(local.policy, 4, {}, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(local.policy, GetRuleTextResolutionFailures(localRules), command);
-		WriteApplicationAnalysisJson(local.policy, localApplications, command);
-		WritePackageAnalysisJson(local.policy, PackageAnalysis{}, command);
-		WriteUserOwnerAnalysisJson(local.policy, localOwners, command);
-		WriteFilterRankingsJson(local.policy, FilterRankings{.limit = 10}, command);
-		WriteDuplicateAnalysisJson(local.policy, localDuplicates, command);
-		WriteCleanupJson(local.policy, localCleanup, command, S_OK);
-
-		WriteFirewallRuleStatusJson(gpo.policy, 0, {}, command, RuleStatusAnalysis::NotPerformed);
-		WriteCleanupSkippedStoreJson(gpo.policy, command);
-
-		WriteFirewallRuleStatusJson(appIso.policy, 3, {}, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(
-		    appIso.policy,
-		    GetRuleTextResolutionFailures(appIso.policy.normalizedRules),
-		    command);
-		WriteApplicationAnalysisJson(appIso.policy, ApplicationAnalysis{}, command);
-		WritePackageAnalysisJson(appIso.policy, PackageAnalysis{}, command);
-		WriteUserOwnerAnalysisJson(appIso.policy, appIsoOwners, command);
-		WriteFilterRankingsJson(appIso.policy, FilterRankings{.limit = 10}, command);
-		WriteDuplicateAnalysisJson(appIso.policy, appIsoDuplicates, command);
-		WriteCleanupJson(appIso.policy, appIsoCleanup, command, E_ACCESSDENIED);
-		WriteStoreInterruptedJson(appIso.policy, command, L"delete_duplicates", E_ACCESSDENIED, nullptr);
+		WriteProductionOrderStoresJson(
+		    stores,
+		    verbose,
+		    &noCleanup,
+		    [&](size_t index)
+		    {
+			    if (index == LocalStoreIndex)
+			    {
+				    writeAnalyzedStore(local, 4, localApplications, localOwners, localDuplicates, verbose);
+				    WriteCleanupJson(local.policy, localCleanup, command, S_OK);
+				    return true;
+			    }
+			    if (index == AppIsoStoreIndex)
+			    {
+				    writeAnalyzedStore(appIso, 3, ApplicationAnalysis{}, appIsoOwners, appIsoDuplicates, verbose);
+				    WriteCleanupJson(appIso.policy, appIsoCleanup, command, E_ACCESSDENIED);
+				    WriteStoreInterruptedJson(appIso.policy, command, L"delete_duplicates", E_ACCESSDENIED, nullptr);
+				    return true;
+			    }
+			    return false;
+		    });
 
 		FinishTestReport(
 		    E_ACCESSDENIED,
@@ -4076,13 +4518,13 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadPackageJsonReport(outputPath);
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
-		const auto stores = GetProductionOrderStores(report);
+		const auto storesJson = GetProductionOrderStores(report);
 		Check(
 		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
-		        stores.Size() == 3,
-		    "G2: a -clean-rules report with an interrupted cleanup is not partial.");
+		        GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
+		    "G2: a -clean-rules report of the ten stores with an interrupted cleanup is not partial.");
 
-		const auto cleaned = stores.GetAt(0).GetObject();
+		const auto cleaned = storesJson.GetAt(LocalStoreIndex).GetObject();
 		const auto cleanedSection = cleaned.GetNamedObject(L"cleanup");
 		const auto actions = cleanedSection.GetNamedArray(L"actions");
 		std::vector<std::wstring> kinds;
@@ -4091,17 +4533,27 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 			kinds.emplace_back(action.GetObject().GetNamedString(L"action"));
 		}
 		Check(
-		    statusOf(cleaned) == L"completed" && statusOf(cleanedSection) == L"completed" &&
-		        kinds == std::vector<std::wstring>{L"delete_rule", L"delete_rule", L"delete_duplicates"},
-		    "G2: the cleaned store does not have a delete_rule action for each finding and a delete_duplicates action.");
-
-		const auto skipped = stores.GetAt(1).GetObject();
+		    kinds == std::vector<std::wstring>{L"delete_rule", L"delete_rule", L"delete_duplicates"},
+		    "G2: the cleaned store does not have a delete_rule action for each finding and a delete_duplicates "
+		    "action.");
 		Check(
-		    statusOf(skipped) == L"skipped" && skipped.GetNamedString(L"reason") == L"store_cannot_be_modified_locally" &&
-		        !skipped.HasKey(L"cleanup"),
-		    "G2: the Group Policy store is not skipped with its reason.");
+		    statusOf(cleaned) == L"partial" && statusOf(cleanedSection) == L"partial" &&
+		        !cleanedSection.HasKey(L"diagnostics") && GetDiagnosticCodes(cleaned).empty() &&
+		        cleanedSection.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1,
+		    "G2: the cleanup with a failed deletion is not partial without a diagnostic, rolled up to its store.");
+		Check(
+		    cleaned.GetNamedArray(L"propertyFailures").Size() == 0 &&
+		        statusOf(cleaned.GetNamedObject(L"userOwnerAnalysis")) == L"completed",
+		    "G2: an owner that is not a SID string is not an expected outcome, with no property failure.");
 
-		const auto interrupted = stores.GetAt(2).GetObject();
+		const auto skipped = storesJson.GetAt(GroupPolicyStoreIndex).GetObject();
+		Check(
+		    statusOf(skipped) == L"skipped" &&
+		        skipped.GetNamedString(L"reason") == L"store_cannot_be_modified_locally" &&
+		        !skipped.HasKey(L"cleanup") && !skipped.HasKey(L"diagnostics"),
+		    "G2: the Group Policy store is not skipped with its reason and no diagnostics.");
+
+		const auto interrupted = storesJson.GetAt(AppIsoStoreIndex).GetObject();
 		const auto interruptedSection = interrupted.GetNamedObject(L"cleanup");
 		Check(
 		    statusOf(interrupted) == L"partial" && statusOf(interruptedSection) == L"partial" &&
@@ -4116,6 +4568,67 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    summary.GetNamedNumber(L"cleanedStoreCount") == 2 && skippedStores.Size() == 1 &&
 		        skippedStores.GetAt(0).GetObject().GetNamedString(L"store") == L"group_policy",
 		    "G2: cleanupSummary does not count the two cleaned stores and list the skipped one.");
+	}
+
+	// one failed deletion of a duplicate is the only failure: the cleanup, store, result and run are partial
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> failedStores;
+		AddProductionOrderStores(failedStores);
+		failedStores[LocalStoreIndex].Add(L"{g2f-dup-a}", L"Dup", FW_RULE_STATUS_OK);
+		failedStores[LocalStoreIndex].Add(L"{g2f-dup-b}", L"Dup", FW_RULE_STATUS_OK);
+		std::wistringstream input(L"y\n");
+		std::vector<std::wstring> deleted;
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [&deleted](PCWSTR ruleId) -> DWORD
+		    {
+			    deleted.emplace_back(ruleId);
+			    return ERROR_ACCESS_DENIED;
+		    }};
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(outputPath, arguments(verbose));
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		WriteProductionOrderStoresJson(
+		    failedStores,
+		    verbose,
+		    &cleanup,
+		    [](size_t)
+		    {
+			    return false;
+		    });
+		Check(deleted.size() == 1, "The cleanup did not try to delete the one duplicate the answer approves.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-production-failed-deletion-verbose"
+		            : L"clean-rules-production-failed-deletion-summary",
+		    CaptureClass::Conformance);
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto localJson = GetProductionOrderStores(report).GetAt(LocalStoreIndex).GetObject();
+		const auto section = localJson.GetNamedObject(L"cleanup");
+		Check(
+		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
+		        statusOf(localJson) == L"partial" && GetDiagnosticCodes(localJson).empty() &&
+		        statusOf(section) == L"partial" && !section.HasKey(L"diagnostics") &&
+		        section.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1,
+		    "A cleanup whose only failure is a failed deletion is not partial without a diagnostic, rolled up to the "
+		    "store, result and run.");
+		for (const auto* name :
+		     {L"applicationAnalysis",
+		      L"packageAnalysis",
+		      L"userOwnerAnalysis",
+		      L"filterRankings",
+		      L"duplicateAnalysis"})
+		{
+			Check(
+			    statusOf(localJson.GetNamedObject(name)) == L"completed",
+			    "A section of the store with only a failed deletion is not completed.");
+		}
 	}
 }
 
@@ -4260,36 +4773,6 @@ TestProfileDiagnosticsProductionOrderJson(PCWSTR outputPath)
 		    "A profile's off, unrecognized or unconfigured setting does not have its state.");
 	}
 }
-
-//
-// GetProductionOrderStoreNames
-//
-// Returns:
-//   The store names of the stores array, in order.
-//
-static std::vector<std::wstring>
-GetProductionOrderStoreNames(const winrt::Windows::Data::Json::JsonArray& stores)
-{
-	std::vector<std::wstring> names;
-	for (const auto& store : stores)
-	{
-		names.emplace_back(store.GetObject().GetNamedString(L"store"));
-	}
-	return names;
-}
-
-// the stores array of a report that wrote every store, in production order
-static const std::vector<std::wstring> AllProductionOrderStoreNames{
-    L"local",
-    L"group_policy",
-    L"group_policy_rsop",
-    L"service_hardening_static",
-    L"service_hardening_configurable",
-    L"interface_isolation",
-    L"interface_isolation_dynamic",
-    L"application_isolation",
-    L"mdm",
-    L"tenant_restrictions"};
 
 //
 // TestAnalyzeRulesAllStoresProductionOrderJson
@@ -4579,7 +5062,7 @@ TestLocalProfileBakKeyProductionOrderJson(PCWSTR outputPath)
 	    [&resolved](PCWSTR sid) -> std::optional<LocalProfileNameError>
 	    {
 		    resolved.emplace_back(sid);
-		    wil::unique_sid binarySid;
+		    wil::unique_any_psid binarySid;
 		    if (!ConvertStringSidToSidW(sid, binarySid.addressof()))
 		    {
 			    return LocalProfileNameError{
@@ -4825,6 +5308,10 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 		Check(
 		    localActions.GetAt(1).GetObject().GetNamedValue(L"error").ValueType() == JsonValueType::Object,
 		    "A failed delete_rule action has no error.");
+		Check(
+		    statusOf(localJson.GetNamedObject(L"cleanup")) == L"partial" && statusOf(localJson) == L"partial" &&
+		        !localJson.GetNamedObject(L"cleanup").HasKey(L"diagnostics"),
+		    "A cleanup with failed deletions is not partial without a diagnostic, rolled up to its store.");
 		const auto chosen = localActions.GetAt(3).GetObject().GetNamedObject(L"keepChoice");
 		Check(
 		    chosen.GetNamedString(L"result") == L"chosen" && chosen.GetNamedNumber(L"answer") == 2 &&
@@ -4876,37 +5363,6 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 			    "The verbose Local store does not have its categorized rule and ranked rule IDs.");
 		}
 	}
-}
-
-//
-// SetUncheckedApplication
-//
-// Gives a rule of the store an application after it was normalized, so no file is looked up, and records the
-// FindFirstFileExW error as CheckIfLocalApplicationExists records it.
-//
-static void
-SetApplicationLookupFailure(ProductionOrderStore& store, size_t index, PCWSTR application, HRESULT error)
-{
-	store.fwRules[index].wszLocalApplication = store.Own(application);
-	RecordFileLookupFailure(store.policy.normalizedRules[index], error);
-}
-
-//
-// SetOwnerLookupFailure
-//
-// Gives a rule of the store an owner after it was normalized, so no account is looked up, and records the failed
-// step and error as ProcessLocalUserSid records them.
-//
-static void
-SetOwnerLookupFailure(
-    ProductionOrderStore& store,
-    size_t index,
-    PCWSTR sid,
-    UserOwnerResolveFailure step,
-    HRESULT error)
-{
-	store.fwRules[index].wszLocalUserOwner = store.Own(sid);
-	RecordUserOwnerLookupFailure(store.policy.normalizedRules[index], step, error);
 }
 
 // a rule entry of a findings list: its rule ID, operation (empty when there is none) and error hex (empty when
@@ -5006,9 +5462,9 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		        GetLookupEntries(uncheckedApplications) ==
 		            std::vector<LookupEntry>{
 		                {L"{u-app-net}", L"FindFirstFileExW", L"0x80070035"},
-		                {L"{u-app-expand}", L"", L"0x80070008"}},
+		                {L"{u-app-expand}", L"ExpandEnvironmentStringsW", L"0x80070008"}},
 		    "The unchecked application entries are not the failed lookup, naming FindFirstFileExW, and the expansion "
-		    "failure, naming no operation.");
+		    "failure, naming ExpandEnvironmentStringsW.");
 		const auto lookupText = PrettifyJson(uncheckedApplications.GetAt(0).GetObject());
 		Check(
 		    uncheckedApplications.GetAt(0).GetObject().GetNamedString(L"reason") == L"file_lookup_failed" &&
@@ -5016,8 +5472,9 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		        lookupText.find(L"\"operation\"") < lookupText.find(L"\"error\""),
 		    "The unchecked file_lookup_failed entry does not have its reason, operation and error in order.");
 		Check(
-		    uncheckedApplications.GetAt(1).GetObject().GetNamedString(L"reason") == L"environment_expansion_failed",
-		    "The expansion failure is not an environment_expansion_failed entry.");
+		    uncheckedApplications.GetAt(1).GetObject().GetNamedString(L"reason") == L"environment_expansion_failed" &&
+		        uncheckedApplications.GetAt(1).GetObject().GetNamedString(L"operation") == L"ExpandEnvironmentStringsW",
+		    "The expansion failure is not an environment_expansion_failed entry naming ExpandEnvironmentStringsW.");
 		Check(
 		    !verbose || GetLookupEntries(applications.GetNamedArray(L"missingApplicationRules")) ==
 		                    std::vector<LookupEntry>{{L"{u-app-absent}", L"FindFirstFileExW", L"0x80070003"}},
@@ -5069,8 +5526,9 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		const auto record = result.GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
 		Check(
 		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
-		        result.GetNamedString(L"status") == L"partial" && record.GetNamedString(L"status") == L"completed",
-		    "Rules that could not be checked do not leave the result and run partial, with the store completed.");
+		        result.GetNamedString(L"status") == L"partial" && record.GetNamedString(L"status") == L"partial",
+		    "Rules that could not be checked do not leave the store, its partial sections rolled up, and the result "
+		    "and run partial.");
 	}
 }
 
@@ -5399,6 +5857,605 @@ TestCleanRulesUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
 		        GetLookupEntries(appIsoJson.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"uncheckedSidRules")) ==
 		            std::vector<LookupEntry>{{L"{k-iso-own-lookup}", L"LookupAccountSidW", L"0x800706BA"}},
 		    "The rules that could not be checked are not reported as unchecked in the -clean-rules report.");
+	}
+}
+
+//
+// TestDerivationFailureHelpers
+//
+// Batch A: EntryHasDerivationFailure, RuleHasDerivationFailure and GetPropertyFailures decide which entries and
+// stores are partial and what a store's propertyFailures lists. A rule text or package ID that could not be derived
+// is a derivation failure; an owner lookup is one only when it failed operationally. Each scope collects only its
+// properties and rules, the packageId entries first.
+//
+static void
+TestDerivationFailureHelpers()
+{
+	const auto textWith = [](RuleTextStatus nameStatus, RuleTextStatus descriptionStatus)
+	{
+		RuleText text;
+		text.name.status = nameStatus;
+		text.description.status = descriptionStatus;
+		return text;
+	};
+	const auto plainText = textWith(RuleTextStatus::NotIndirect, RuleTextStatus::Absent);
+	const RulePackageIdentity derived{
+	    .packageId = L"S-1-15-2-1",
+	    .packageIdSource = PackageIdSource::DerivedFromFamilyName,
+	    .packageFamilyName = L"Contoso.App_8wekyb3d8bbwe",
+	    .packageIdFailure = S_OK,
+	    .packageIdFailedStep = AppContainerSidStep::DeriveAppContainerSid};
+	auto notDerived = derived;
+	notDerived.packageId.reset();
+	notDerived.packageIdFailure = E_INVALIDARG;
+	Check(
+	    !EntryHasDerivationFailure(std::nullopt, plainText) &&
+	        !EntryHasDerivationFailure(
+	            std::nullopt,
+	            textWith(RuleTextStatus::AppxResource, RuleTextStatus::Resolved)) &&
+	        !EntryHasDerivationFailure(derived, plainText),
+	    "An entry whose text and package ID were derived has a derivation failure.");
+	Check(
+	    EntryHasDerivationFailure(std::nullopt, textWith(RuleTextStatus::Failed, RuleTextStatus::Absent)) &&
+	        EntryHasDerivationFailure(std::nullopt, textWith(RuleTextStatus::NotIndirect, RuleTextStatus::Failed)) &&
+	        EntryHasDerivationFailure(notDerived, plainText),
+	    "An entry whose name, description or package ID failed has no derivation failure.");
+
+	static constexpr PCWSTR underivableFamily =
+	    L"Contoso.ThisPackageFamilyNameIsLongerThanAnAppContainerNameCanBe_8wekyb3d8bbwe";
+	ProductionOrderStore store(FW_STORE_TYPE_LOCAL, "Local");
+	store.Add(L"{d-text}", L"@bad", FW_RULE_STATUS_OK);
+	store.Add(L"{d-plain}", L"Plain rule", FW_RULE_STATUS_OK);
+	store.Add(L"{d-owner-operational}", L"Operational owner rule", FW_RULE_STATUS_OK);
+	store.Add(L"{d-owner-unmapped}", L"Unmapped owner rule", FW_RULE_STATUS_OK);
+	store.Add(L"{d-owner-invalid}", L"Invalid owner rule", FW_RULE_STATUS_OK);
+	store.Add(
+	    L"{d-family}",
+	    L"Family rule",
+	    FW_RULE_STATUS_OK,
+	    nullptr,
+	    [&store](FW_RULE& rule)
+	    {
+		    rule.wszPackageFamilyName = store.Own(underivableFamily);
+	    });
+	SetOwnerLookupFailure(
+	    store,
+	    2,
+	    L"S-1-5-21-1-2-3-3001",
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+	SetOwnerLookupFailure(
+	    store,
+	    3,
+	    L"S-1-5-21-1-2-3-1001",
+	    UserOwnerResolveFailure::AccountLookupFailed,
+	    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+	SetOwnerLookupFailure(
+	    store,
+	    4,
+	    L"not-a-sid",
+	    UserOwnerResolveFailure::InvalidSidString,
+	    HRESULT_FROM_WIN32(ERROR_INVALID_SID));
+	auto& rules = store.policy.normalizedRules;
+	const auto& familyIdentity = rules[5].package_identity;
+	Check(
+	    familyIdentity.has_value() && !familyIdentity->packageId.has_value() &&
+	        FAILED(familyIdentity->packageIdFailure),
+	    "A package family name longer than an app-container name was derived to a package ID.");
+	Check(
+	    RuleHasDerivationFailure(rules[0]) && !RuleHasDerivationFailure(rules[1]) &&
+	        RuleHasDerivationFailure(rules[2]) && !RuleHasDerivationFailure(rules[3]) &&
+	        !RuleHasDerivationFailure(rules[4]) && RuleHasDerivationFailure(rules[5]),
+	    "RuleHasDerivationFailure does not report exactly the failed text, the operational owner failure and the "
+	    "underived package ID.");
+
+	const auto isPackageIdFailure = [&](const PropertyFailure& failure)
+	{
+		return failure.ruleId == std::optional<std::wstring>{L"{d-family}"} &&
+		       failure.property == DerivedProperty::PackageId && failure.raw == underivableFamily &&
+		       std::wstring_view{failure.operation} == L"DeriveAppContainerSidFromAppContainerName" &&
+		       failure.error == familyIdentity->packageIdFailure;
+	};
+	const auto isOwnerFailure = [](const PropertyFailure& failure)
+	{
+		return failure.ruleId == std::optional<std::wstring>{L"{d-owner-operational}"} &&
+		       failure.property == DerivedProperty::LocalUserOwner && failure.raw == L"S-1-5-21-1-2-3-3001" &&
+		       std::wstring_view{failure.operation} == L"LookupAccountSidW" &&
+		       failure.error == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
+	};
+	const auto packageOnly = GetPropertyFailures(rules, PropertyFailureScope::PackageId);
+	Check(
+	    packageOnly.size() == 1 && isPackageIdFailure(packageOnly[0]),
+	    "The PackageId scope does not collect only the underived package ID.");
+	const auto inbound = GetPropertyFailures(rules, PropertyFailureScope::PackageIdAndLocalUserOwner);
+	Check(
+	    inbound.size() == 2 && isPackageIdFailure(inbound[0]) && isOwnerFailure(inbound[1]),
+	    "The PackageIdAndLocalUserOwner scope does not collect the package ID and then the operational owner "
+	    "failure, leaving out the expected owner outcomes.");
+	Check(
+	    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner).empty(),
+	    "The DeletedRuleLocalUserOwner scope collects a rule that was not deleted.");
+	rules[3].is_rule_deleted = true;
+	rules[4].is_rule_deleted = true;
+	rules[5].is_rule_deleted = true;
+	Check(
+	    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner).empty(),
+	    "The DeletedRuleLocalUserOwner scope collects an expected owner outcome or a package ID.");
+	rules[2].is_rule_deleted = true;
+	const auto deleted = GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner);
+	Check(
+	    deleted.size() == 1 && isOwnerFailure(deleted[0]),
+	    "The DeletedRuleLocalUserOwner scope does not collect the deleted rule's operational owner failure.");
+}
+
+//
+// TestRollUpJsonStoreStatus
+//
+// Batch A 14.1: a completed store becomes partial when a section is partial or failed, or a failure list is not
+// empty; a completed section or an empty list leaves it completed. A store that is skipped, not_present,
+// not_collected, failed or already partial never changes.
+//
+static void
+TestRollUpJsonStoreStatus()
+{
+	using namespace winrt::Windows::Data::Json;
+	const auto rolledUp = [](PCWSTR storeStatus, const std::function<void(JsonObject&)>& fill)
+	{
+		JsonObject store;
+		store.SetNamedValue(L"status", JsonValue::CreateStringValue(storeStatus));
+		fill(store);
+		RollUpJsonStoreStatus(store);
+		return std::wstring(store.GetNamedString(L"status"));
+	};
+	const auto withSection = [](PCWSTR sectionStatus)
+	{
+		return [sectionStatus](JsonObject& store)
+		{
+			JsonObject section;
+			section.SetNamedValue(L"status", JsonValue::CreateStringValue(sectionStatus));
+			store.SetNamedValue(L"applicationAnalysis", section);
+			store.SetNamedValue(L"ruleTextResolutionFailures", JsonArray{});
+			store.SetNamedValue(L"propertyFailures", JsonArray{});
+		};
+	};
+	const auto withList = [](PCWSTR key)
+	{
+		return [key](JsonObject& store)
+		{
+			JsonArray list;
+			list.Append(JsonObject{});
+			store.SetNamedValue(key, list);
+		};
+	};
+	Check(
+	    rolledUp(L"completed", withSection(L"completed")) == L"completed",
+	    "A completed store with only completed sections and empty failure lists was lowered.");
+	Check(
+	    rolledUp(L"completed", withSection(L"partial")) == L"partial" &&
+	        rolledUp(L"completed", withSection(L"failed")) == L"partial",
+	    "A completed store with a partial or failed section is not partial.");
+	Check(
+	    rolledUp(L"completed", withList(L"ruleTextResolutionFailures")) == L"partial" &&
+	        rolledUp(L"completed", withList(L"propertyFailures")) == L"partial",
+	    "A completed store with a failure list that is not empty is not partial.");
+	for (const auto* status : {L"skipped", L"not_present", L"not_collected", L"failed", L"partial"})
+	{
+		Check(
+		    rolledUp(status, withSection(L"failed")) == status &&
+		        rolledUp(status, withList(L"propertyFailures")) == status,
+		    "The roll-up changed a store that was not completed.");
+	}
+}
+
+//
+// TestDerivationFailureSectionsProductionOrderJson
+//
+// Batch A section rules, through the production order: a section that writes an entry whose name, description or
+// package ID could not be derived is partial with no new diagnostic, and so is its store; the result and run follow.
+// A cleanup that deleted such a rule is partial with no failed deletion. A rule deleted for its missing application
+// whose owner lookup failed operationally is reported once, in the store's propertyFailures, and not in
+// uncheckedSidRules. A store that was skipped or has no rules keeps its status and has no diagnostics array.
+//
+static void
+TestDerivationFailureSectionsProductionOrderJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	static constexpr PCWSTR underivableFamily =
+	    L"Contoso.ThisPackageFamilyNameIsLongerThanAnAppContainerNameCanBe_8wekyb3d8bbwe";
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	const auto statusOf = [](const JsonObject& object)
+	{
+		return std::wstring(object.GetNamedString(L"status"));
+	};
+
+	// -analyze-rules: an Application-Isolation store whose every finding section has an entry with a failed
+	// derivation
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{s-app}", L"@bad", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		appIso.Add(
+		    L"{s-package}",
+		    L"@bad",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [&appIso](FW_RULE& rule)
+		    {
+			    rule.wIpProtocol = 3;
+			    rule.wszPackageFamilyName = appIso.Own(L"Missing.App_8wekyb3d8bbwe");
+		    });
+		appIso.Add(L"{s-owner}", L"@bad", FW_RULE_STATUS_OK, nullptr, WithProtocol(4));
+		for (const auto* ruleId : {L"{s-dup-1}", L"{s-dup-2}"})
+		{
+			appIso.Add(
+			    ruleId,
+			    L"Dup rule",
+			    FW_RULE_STATUS_OK,
+			    nullptr,
+			    [&appIso](FW_RULE& rule)
+			    {
+				    rule.wIpProtocol = 5;
+				    rule.wszPackageFamilyName = appIso.Own(underivableFamily);
+			    });
+		}
+		SetApplicationLookupFailure(
+		    appIso,
+		    0,
+		    L"C:\\FwDiagnoseTest-missing\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		SetOwnerLookupFailure(
+		    appIso,
+		    2,
+		    L"not-a-sid",
+		    UserOwnerResolveFailure::InvalidSidString,
+		    HRESULT_FROM_WIN32(ERROR_INVALID_SID));
+		// the second duplicate's package ID failed at the convert step, so packageIdFailures names that call
+		auto& convertedIdentity = appIso.policy.normalizedRules[4].package_identity;
+		Check(
+		    convertedIdentity.has_value() && FAILED(convertedIdentity->packageIdFailure),
+		    "The underivable family name did not record a package ID failure.");
+		convertedIdentity->packageIdFailure = E_OUTOFMEMORY;
+		convertedIdentity->packageIdFailedStep = AppContainerSidStep::ConvertSidToString;
+
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), L"analyze_rules");
+		}
+		WriteProductionOrderStoresJson(
+		    stores,
+		    verbose,
+		    nullptr,
+		    [&](size_t index)
+		    {
+			    if (index != AppIsoStoreIndex)
+			    {
+				    return false;
+			    }
+			    WriteProductionOrderStoreJson(
+			        appIso,
+			        verbose,
+			        ApplicationFileCheck::Completed,
+			        noFilters,
+			        nullptr,
+			        L"missing.app_8wekyb3d8bbwe");
+			    return true;
+		    });
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"section-rule-analyze-verbose" : L"section-rule-analyze-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		const auto store = storesJson.GetAt(AppIsoStoreIndex).GetObject();
+		Check(
+		    statusOf(report.GetNamedObject(L"run")) == L"partial" &&
+		        statusOf(report.GetNamedArray(L"results").GetAt(0).GetObject()) == L"partial",
+		    "Sections with entries whose derivation failed do not leave the result and run partial.");
+		Check(
+		    statusOf(store) == L"partial" && store.GetNamedArray(L"diagnostics").Size() == 0,
+		    "A store with sections partial from derivation failures is not partial with an empty diagnostics array.");
+		for (const auto* section :
+		     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"duplicateAnalysis"})
+		{
+			Check(
+			    statusOf(store.GetNamedObject(section)) == L"partial",
+			    "A section that writes an entry whose derivation failed is not partial.");
+		}
+		for (const auto* section : {L"applicationAnalysis", L"userOwnerAnalysis", L"duplicateAnalysis"})
+		{
+			Check(
+			    GetDiagnosticCodes(store.GetNamedObject(section)).empty(),
+			    "A section partial only from a derivation failure has a diagnostic.");
+		}
+		const auto propertyFailures = store.GetNamedArray(L"propertyFailures");
+		Check(
+		    store.GetNamedArray(L"ruleTextResolutionFailures").Size() == 3 && propertyFailures.Size() == 2,
+		    "The store does not list the three failed names and the two underived package IDs.");
+		// sorted by name, then ID: {s-dup-1} failed deriving, {s-dup-2} failed converting
+		uint32_t failureIndex = 0;
+		for (const auto& value : propertyFailures)
+		{
+			const auto failure = value.GetObject();
+			const auto diagnostic = failure.GetNamedObject(L"diagnostic");
+			const bool converted = failureIndex++ == 1;
+			Check(
+			    failure.GetNamedString(L"property") == L"packageId" &&
+			        failure.GetNamedString(L"raw") == underivableFamily &&
+			        failure.GetNamedString(L"ruleId") == (converted ? L"{s-dup-2}" : L"{s-dup-1}") &&
+			        diagnostic.GetNamedString(L"code") == L"package_id_not_derived" &&
+			        diagnostic.GetNamedString(L"operation") ==
+			            (converted ? L"ConvertSidToStringSidW" : L"DeriveAppContainerSidFromAppContainerName") &&
+			        (!converted || diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x8007000E"),
+			    "A propertyFailures entry is not the underived package ID of a duplicate, naming the call that "
+			    "failed.");
+		}
+		Check(
+		    statusOf(storesJson.GetAt(RsopStoreIndex).GetObject()) == L"not_present",
+		    "A store that is not present does not keep its status.");
+		const auto empty = storesJson.GetAt(LocalStoreIndex).GetObject();
+		Check(
+		    statusOf(empty) == L"completed" && !empty.HasKey(L"diagnostics"),
+		    "A store with no rules is not completed with no diagnostics array.");
+	}
+
+	// -clean-rules: two rules deleted for a missing application, one with a name that failed and one whose owner
+	// lookup failed operationally, and a kept rule with the same owner failure
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& local = stores[LocalStoreIndex];
+		local.Add(L"{c-app}", L"@bad", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		local.Add(L"{c-owner-deleted}", L"Deleted owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(3));
+		local.Add(L"{c-owner-kept}", L"Kept owner rule", FW_RULE_STATUS_OK, nullptr, WithProtocol(4));
+		SetApplicationLookupFailure(
+		    local,
+		    0,
+		    L"C:\\FwDiagnoseTest-missing\\app.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		SetApplicationLookupFailure(
+		    local,
+		    1,
+		    L"C:\\FwDiagnoseTest-missing\\other.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		SetOwnerLookupFailure(
+		    local,
+		    1,
+		    L"S-1-5-21-1-2-3-3001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+		SetOwnerLookupFailure(
+		    local,
+		    2,
+		    L"S-1-5-21-1-2-3-3002",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+
+		// 'a' for the missing applications; nothing else is asked
+		std::wistringstream input(L"a\n");
+		std::vector<std::wstring> deleted;
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [&deleted](PCWSTR ruleId) -> DWORD
+		    {
+			    deleted.emplace_back(ruleId);
+			    return ERROR_SUCCESS;
+		    }};
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), L"clean_rules");
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+		}
+		Check(
+		    deleted == std::vector<std::wstring>{L"{c-app}", L"{c-owner-deleted}"},
+		    "The cleanup did not delete only the two rules with a missing application.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"section-rule-clean-verbose" : L"section-rule-clean-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		const auto localCleanup = localJson.GetNamedObject(L"cleanup");
+		const auto counts = localCleanup.GetNamedObject(L"counts");
+		Check(
+		    statusOf(report.GetNamedObject(L"run")) == L"partial" &&
+		        statusOf(report.GetNamedArray(L"results").GetAt(0).GetObject()) == L"partial" &&
+		        statusOf(localJson) == L"partial" && localJson.GetNamedArray(L"diagnostics").Size() == 0,
+		    "A -clean-rules store with derivation failures does not leave the store, result and run partial.");
+		Check(
+		    statusOf(localCleanup) == L"partial" && !localCleanup.HasKey(L"diagnostics") &&
+		        counts.GetNamedNumber(L"succeededCount") == 2 && counts.GetNamedNumber(L"failedCount") == 0,
+		    "A cleanup that deleted a rule whose name failed is not partial with no failed deletion or diagnostic.");
+		Check(
+		    GetLookupEntries(localJson.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"uncheckedSidRules")) ==
+		        std::vector<LookupEntry>{{L"{c-owner-kept}", L"LookupAccountSidW", L"0x800706BA"}},
+		    "The owner analysis does not list only the kept rule whose owner lookup failed.");
+		const auto propertyFailures = localJson.GetNamedArray(L"propertyFailures");
+		Check(
+		    propertyFailures.Size() == 1,
+		    "The deleted rule's owner failure is not the store's one property failure.");
+		const auto failure = propertyFailures.GetAt(0).GetObject();
+		const auto diagnostic = failure.GetNamedObject(L"diagnostic");
+		Check(
+		    failure.GetNamedString(L"ruleId") == L"{c-owner-deleted}" &&
+		        failure.GetNamedString(L"property") == L"localUserOwner" &&
+		        failure.GetNamedString(L"raw") == L"S-1-5-21-1-2-3-3001" &&
+		        diagnostic.GetNamedString(L"code") == L"local_user_owner_not_resolved" &&
+		        diagnostic.GetNamedString(L"operation") == L"LookupAccountSidW" &&
+		        diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x800706BA",
+		    "The deleted rule's owner failure is not a localUserOwner property failure naming LookupAccountSidW.");
+		for (uint32_t index = 0; index < storesJson.Size(); ++index)
+		{
+			const auto other = storesJson.GetAt(index).GetObject();
+			if (index == LocalStoreIndex || index == RsopStoreIndex)
+			{
+				continue;
+			}
+			Check(
+			    (statusOf(other) == L"skipped" || statusOf(other) == L"completed") && !other.HasKey(L"diagnostics"),
+			    "A skipped store or a store with no rules has a status change or a diagnostics array.");
+		}
+	}
+}
+
+//
+// TestInboundUserResolutionJson
+//
+// Batch A: an examined inbound rule whose owner lookup failed operationally leaves inboundRuleAnalysis and the store
+// partial with no new diagnostic, is listed in the store's propertyFailures, and its verbose entry has a failed
+// userResolution after localUserOwnerSid; an owner with an expected outcome has localUserOwnerSid only.
+//
+static void
+TestInboundUserResolutionJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr PCWSTR command = L"analyze_inbound_rules";
+	const auto publicActive = [](UINT16 protocol)
+	{
+		return [protocol](FW_RULE& rule)
+		{
+			rule.wIpProtocol = protocol;
+			rule.dwProfiles = FW_PROFILE_TYPE_PUBLIC;
+			rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+		};
+	};
+	for (const bool verbose : {false, true})
+	{
+		ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
+		local.Add(L"{u-operational}", L"Operational owner rule", FW_RULE_STATUS_OK, nullptr, publicActive(6));
+		local.Add(L"{u-expected}", L"Expected owner rule", FW_RULE_STATUS_OK, nullptr, publicActive(17));
+		local.Add(L"{u-convert}", L"Convert owner rule", FW_RULE_STATUS_OK, nullptr, publicActive(47));
+		SetOwnerLookupFailure(
+		    local,
+		    0,
+		    L"S-1-5-21-1-2-3-3001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
+		SetOwnerLookupFailure(
+		    local,
+		    1,
+		    L"S-1-5-21-1-2-3-1001",
+		    UserOwnerResolveFailure::AccountLookupFailed,
+		    HRESULT_FROM_WIN32(ERROR_NONE_MAPPED));
+		SetOwnerLookupFailure(
+		    local,
+		    2,
+		    L"S-1-5-21-1-2-3-3002",
+		    UserOwnerResolveFailure::InvalidSidString,
+		    E_OUTOFMEMORY);
+		const auto& rules = local.policy.normalizedRules;
+
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-inbound-rules", L"-verbose"}
+		            : std::vector<PCWSTR>{L"-analyze-inbound-rules"});
+		g_jsonReport.GetNamedObject(L"run").SetNamedValue(L"verbose", JsonValue::CreateBooleanValue(verbose));
+		WriteInboundProfileAnalysisJson(local.policy, AnalyzeInboundProfiles(rules), command);
+		WriteRuleTextResolutionFailuresJson(local.policy, GetRuleTextResolutionFailures(rules), command);
+		WritePropertyFailuresJson(
+		    local.policy,
+		    GetPropertyFailures(rules, PropertyFailureScope::PackageIdAndLocalUserOwner),
+		    command);
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"inbound-user-resolution-verbose" : L"inbound-user-resolution-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadPackageJsonReport(outputPath);
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto store = result.GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
+		const auto section = store.GetNamedObject(L"inboundRuleAnalysis");
+		Check(
+		    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        result.GetNamedString(L"status") == L"partial" && store.GetNamedString(L"status") == L"partial" &&
+		        store.GetNamedArray(L"diagnostics").Size() == 0 && section.GetNamedString(L"status") == L"partial" &&
+		        GetDiagnosticCodes(section).empty(),
+		    "An examined rule whose owner lookup failed does not leave the inbound section, store, result and run "
+		    "partial with no new diagnostic.");
+		const auto propertyFailures = store.GetNamedArray(L"propertyFailures");
+		const auto failureIs = [&](uint32_t index, PCWSTR ruleId, PCWSTR operation)
+		{
+			const auto failure = propertyFailures.GetAt(index).GetObject();
+			return failure.GetNamedString(L"ruleId") == ruleId &&
+			       failure.GetNamedString(L"property") == L"localUserOwner" &&
+			       failure.GetNamedObject(L"diagnostic").GetNamedString(L"operation") == operation;
+		};
+		Check(
+		    propertyFailures.Size() == 2 && failureIs(0, L"{u-convert}", L"ConvertStringSidToSid") &&
+		        failureIs(1, L"{u-operational}", L"LookupAccountSidW"),
+		    "The inbound store does not list only the two operational owner failures, by name, naming the call "
+		    "that failed.");
+		if (!verbose)
+		{
+			continue;
+		}
+
+		std::map<std::wstring, JsonObject> entries;
+		for (const auto& group : section.GetNamedArray(L"groups"))
+		{
+			for (const auto& ruleList : group.GetObject().GetNamedArray(L"ruleLists"))
+			{
+				for (const auto& rule : ruleList.GetObject().GetNamedArray(L"rules"))
+				{
+					entries.insert_or_assign(
+					    std::wstring(rule.GetObject().GetNamedString(L"ruleId")),
+					    rule.GetObject());
+				}
+			}
+		}
+		Check(
+		    entries.contains(L"{u-operational}") && entries.contains(L"{u-expected}"),
+		    "The verbose inbound groups do not list both owner rules.");
+		const auto& operational = entries.at(L"{u-operational}");
+		const auto& expected = entries.at(L"{u-expected}");
+		Check(
+		    operational.GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-3001" &&
+		        operational.HasKey(L"userResolution"),
+		    "The operational owner's verbose entry has no userResolution.");
+		const auto resolution = operational.GetNamedObject(L"userResolution");
+		const auto diagnostic = resolution.GetNamedObject(L"diagnostic");
+		Check(
+		    resolution.GetNamedString(L"status") == L"failed" &&
+		        diagnostic.GetNamedString(L"code") == L"local_user_owner_not_resolved" &&
+		        diagnostic.GetNamedString(L"operation") == L"LookupAccountSidW" &&
+		        diagnostic.GetNamedObject(L"subject").GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-3001",
+		    "The operational owner's userResolution is not a failed local_user_owner_not_resolved naming "
+		    "LookupAccountSidW.");
+		const std::wstring text(PrettifyJson(operational));
+		Check(
+		    text.find(L"\"localUserOwnerSid\"") < text.find(L"\"userResolution\"") &&
+		        text.find(L"\"userResolution\"") < text.find(L"\"enabled\""),
+		    "userResolution is not between localUserOwnerSid and enabled.");
+		Check(
+		    expected.GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-1001" &&
+		        !expected.HasKey(L"userResolution"),
+		    "An owner with an expected outcome has a userResolution.");
 	}
 }
 
@@ -6599,6 +7656,7 @@ try
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::RanToEnd, L"analyze-rules-empty-access-denied", CaptureClass::Conformance);
+	// a run with no results keeps the pre-Batch A rule (ITEM14-DESIGN.md section 2.6)
 	Check(readRunStatus() == L"partial", "A recorded failure that did not stop the run was reported as failed.");
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
@@ -6717,10 +7775,11 @@ try
 	    "The cleanup section is not after the analyses and before the store status.");
 	const auto section = cleanedStoreRecord.GetNamedObject(L"cleanup");
 	Check(
-	    section.GetNamedString(L"status") == L"completed" && !section.HasKey(L"diagnostics") &&
+	    section.GetNamedString(L"status") == L"partial" && !section.HasKey(L"diagnostics") &&
 	        keysInOrder(cleanupText[0], {L"status", L"counts", L"actions"}) &&
 	        JsonObject::Parse(cleanupText[0]).Size() == section.Size(),
-	    "Completed cleanup section fields incorrect or out of order.");
+	    "A cleanup section with failed deletions is not partial without a diagnostic, or its fields are out of "
+	    "order.");
 	const auto counts = section.GetNamedObject(L"counts");
 	Check(
 	    counts.GetNamedNumber(L"candidateRuleCount") == 7 && counts.GetNamedNumber(L"attemptedCount") == 4 &&
@@ -7062,9 +8121,14 @@ try
 	    reportStatus(L"status-analyze-exit-nonzero", CaptureClass::Conformance, {L"-analyze-rules"}, analyzeCompleted, 1) == runPartial,
 	    "A nonzero exit code must make only the run partial.");
 	Check(
-	    reportStatus(L"status-analyze-stopped-early", CaptureClass::Conformance, {L"-analyze-rules"}, analyzeCompleted, 1, ReportRunOutcome::StoppedEarly) ==
-	        StatusPair{L"completed", L"failed"},
-	    "A run that stopped early must be failed.");
+	    reportStatus(
+	        L"status-analyze-stopped-early",
+	        CaptureClass::Conformance,
+	        {L"-analyze-rules"},
+	        analyzeCompleted,
+	        1,
+	        ReportRunOutcome::StoppedEarly) == StatusPair{L"completed", L"partial"},
+	    "A run that stopped early after collecting data must be partial.");
 	// helper: writes RuleStatusAnalysis::NotPerformed under analyze_rules, which production writes only for clean_rules, and a second RSOP store
 	Check(
 	    reportStatus(
@@ -7152,14 +8216,29 @@ try
 	    "A failed store section must make the result partial.");
 	const AppContainerSidFailure familySidFailure{L"Bad.Family_x", PackageNameKind::FamilyName, E_INVALIDARG};
 	const AppContainerSidFailure fullSidFailure{L"Bad.Full_1.0.0.0_x64__x", PackageNameKind::FullName, E_INVALIDARG};
-	for (const auto& sidFailure : {familySidFailure, fullSidFailure})
+	const AppContainerSidFailure convertSidFailure{
+	    L"Bad.Convert_x",
+	    PackageNameKind::FamilyName,
+	    E_OUTOFMEMORY,
+	    AppContainerSidStep::ConvertSidToString};
+	for (const auto& sidFailure : {familySidFailure, fullSidFailure, convertSidFailure})
 	{
+		const bool converted = sidFailure.step == AppContainerSidStep::ConvertSidToString;
+		PCWSTR scenarioId = L"status-analyze-sid-failure-full";
+		if (converted)
+		{
+			scenarioId = L"status-analyze-sid-failure-convert";
+		}
+		else if (sidFailure.kind == PackageNameKind::FamilyName)
+		{
+			scenarioId = L"status-analyze-sid-failure-family";
+		}
 		PackageAnalysis withSidFailure;
 		withSidFailure.sidFailures = {sidFailure};
 		// helper: writes packageAnalysis a second time for the store
 		Check(
 		    reportStatus(
-		        sidFailure.kind == PackageNameKind::FamilyName ? L"status-analyze-sid-failure-family" : L"status-analyze-sid-failure-full",
+		        scenarioId,
 		        CaptureClass::Helper,
 		        {L"-analyze-rules"},
 		        [&]()
@@ -7168,6 +8247,24 @@ try
 			        WritePackageAnalysisJson(statusStore, withSidFailure, L"analyze_rules");
 		        }) == (sidFailure.kind == PackageNameKind::FamilyName ? resultPartial : allCompleted),
 		    "Only a family-name SID failure may make the result partial.");
+		// the diagnostic names the call that failed: ConvertSidToStringSidW, or the derivation as a whole
+		bool namesOperation = false;
+		const auto sidResult = readReport().GetNamedArray(L"results").GetAt(0).GetObject();
+		for (const auto& value : sidResult.GetNamedObject(L"data").GetNamedArray(L"stores"))
+		{
+			const auto sidStore = value.GetObject();
+			if (sidStore.GetNamedString(L"store") != L"local" ||
+			    !sidStore.GetNamedObject(L"packageAnalysis").HasKey(L"diagnostics"))
+			{
+				continue;
+			}
+			for (const auto& diagnostic : sidStore.GetNamedObject(L"packageAnalysis").GetNamedArray(L"diagnostics"))
+			{
+				const PCWSTR operation = converted ? L"ConvertSidToStringSidW" : L"derive_app_container_sid";
+				namesOperation = namesOperation || diagnostic.GetObject().GetNamedString(L"operation") == operation;
+			}
+		}
+		Check(namesOperation, "A package SID failure's diagnostic does not name the call that failed.");
 	}
 	// helper: marks the store interrupted after every section completed, at a step production does not name
 	Check(
@@ -7203,8 +8300,8 @@ try
 	        {
 		        analyzeCompleted();
 		        RecordProfileJsonFailure(L"analyze_rules", E_ACCESSDENIED, "Profiles could not be read.");
-	        }) == StatusPair{L"failed", L"partial"},
-	    "A result RecordProfileJsonFailure marked failed must stay failed.");
+	        }) == resultPartial,
+	    "A result RecordProfileJsonFailure marked failed must become partial when stores were collected.");
 	Check(
 	    reportStatus(
 	        L"status-analyze-run-diagnostic",
@@ -7392,26 +8489,42 @@ try
 	    .packageId = std::nullopt,
 	    .packageIdSource = PackageIdSource::DerivedFromFamilyName,
 	    .packageFamilyName = L"Not.Derived_x",
-	    .packageIdError = E_INVALIDARG};
+	    .packageIdFailure = E_INVALIDARG,
+	    .packageIdFailedStep = AppContainerSidStep::DeriveAppContainerSid};
 	const RulePackageIdentity idOnlyIdentity{.packageId = L"S-1-15-2-3", .packageFamilyName = std::nullopt};
 	const auto optionalStringIs = [&](const JsonObject& entry, PCWSTR key, const std::optional<std::wstring>& value)
 	{
 		return value.has_value() ? entry.HasKey(key) && std::wstring_view(entry.GetNamedString(key)) == *value
 		                         : isNull(entry, key);
 	};
+	// a failed derivation is a {status, diagnostic} object like nameResolution, with package_id_not_derived
+	const auto packageIdFailuresAre = [](const JsonObject& entry, HRESULT error)
+	{
+		if (!entry.HasKey(L"packageIdFailures"))
+		{
+			return false;
+		}
+		const auto failures = entry.GetNamedObject(L"packageIdFailures");
+		const auto diagnostic = failures.GetNamedObject(L"diagnostic");
+		return failures.Size() == 2 && failures.GetNamedString(L"status") == L"failed" &&
+		       diagnostic.GetNamedString(L"code") == L"package_id_not_derived" &&
+		       diagnostic.GetNamedString(L"severity") == L"warning" &&
+		       diagnostic.GetNamedString(L"operation") == L"DeriveAppContainerSidFromAppContainerName" &&
+		       diagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == L"packageId" &&
+		       diagnostic.GetNamedObject(L"error").GetNamedNumber(L"code") == static_cast<uint32_t>(error);
+	};
 	const auto hasIdentity = [&](const JsonObject& entry, const std::optional<RulePackageIdentity>& identity)
 	{
 		if (!identity.has_value())
 		{
 			return !entry.HasKey(L"packageId") && !entry.HasKey(L"packageIdSource") &&
-			       !entry.HasKey(L"packageIdError") && !entry.HasKey(L"packageFamilyName");
+			       !entry.HasKey(L"packageIdFailures") && !entry.HasKey(L"packageFamilyName");
 		}
 		return optionalStringIs(entry, L"packageId", identity->packageId) &&
 		       entry.GetNamedString(L"packageIdSource") ==
 		           (identity->packageIdSource == PackageIdSource::Rule ? L"rule" : L"derived_from_family_name") &&
-		       (FAILED(identity->packageIdError) ? entry.GetNamedObject(L"packageIdError").GetNamedNumber(L"code") ==
-		                                               static_cast<uint32_t>(identity->packageIdError)
-		                                         : !entry.HasKey(L"packageIdError")) &&
+		       (FAILED(identity->packageIdFailure) ? packageIdFailuresAre(entry, identity->packageIdFailure)
+		                                           : !entry.HasKey(L"packageIdFailures")) &&
 		       optionalStringIs(entry, L"packageFamilyName", identity->packageFamilyName);
 	};
 
@@ -7558,7 +8671,7 @@ try
 	         L"application",
 	         L"packageId",
 	         L"packageIdSource",
-	         L"packageIdError",
+	         L"packageIdFailures",
 	         L"packageFamilyName",
 	         L"reason",
 	         L"error"}),
@@ -7587,7 +8700,7 @@ try
 	         L"name",
 	         L"packageId",
 	         L"packageIdSource",
-	         L"packageIdError",
+	         L"packageIdFailures",
 	         L"packageFamilyName",
 	         L"localUserOwnerSid",
 	         L"reason",
@@ -7626,7 +8739,7 @@ try
 	         L"name",
 	         L"packageId",
 	         L"packageIdSource",
-	         L"packageIdError",
+	         L"packageIdFailures",
 	         L"packageFamilyName",
 	         L"localUserOwnerSid",
 	         L"decision",
@@ -7654,6 +8767,7 @@ try
 	Check(
 	    uncheckedEntry.GetNamedString(L"ruleId") == L"unchecked-rule" &&
 	        uncheckedEntry.GetNamedString(L"reason") == L"environment_expansion_failed" &&
+	        uncheckedEntry.GetNamedString(L"operation") == L"ExpandEnvironmentStringsW" &&
 	        uncheckedEntry.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070008",
 	    "The unchecked application entry is incorrect.");
 
@@ -7724,6 +8838,10 @@ try
 	TestUncheckedLookupJson(outputPath);
 	TestUncheckedLookupsProductionOrderJson(outputPath);
 	TestCleanRulesUncheckedLookupsProductionOrderJson(outputPath);
+	TestDerivationFailureHelpers();
+	TestRollUpJsonStoreStatus();
+	TestDerivationFailureSectionsProductionOrderJson(outputPath);
+	TestInboundUserResolutionJson(outputPath);
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set
 	if (g_captureSink.folder.empty())

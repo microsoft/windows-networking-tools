@@ -365,6 +365,20 @@
       "equals": "local_profile_name_not_resolved"
     },
     {
+      "id": "common:diagnosticCode=package_id_not_derived",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/code",
+      "equals": "package_id_not_derived"
+    },
+    {
+      "id": "common:diagnosticCode=local_user_owner_not_resolved",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/code",
+      "equals": "local_user_owner_not_resolved"
+    },
+    {
       "id": "common:diagnostic.allOf.0.then",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then",
       "command": "analyze_rules",
@@ -997,6 +1011,110 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.7.then.operation=derive_app_container_sid",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
+      "equals": "derive_app_container_sid",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_sid_not_derived"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.7.then.operation=ConvertSidToStringSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
+      "equals": "ConvertSidToStringSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_sid_not_derived"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.23.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/23/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "package_id_not_derived"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.23.then.operation=DeriveAppContainerSidFromAppContainerName",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/23/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
+      "equals": "DeriveAppContainerSidFromAppContainerName",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "package_id_not_derived"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.23.then.operation=ConvertSidToStringSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/23/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
+      "equals": "ConvertSidToStringSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "package_id_not_derived"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.24.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "local_user_owner_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.24.then.operation=ConvertStringSidToSid",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
+      "equals": "ConvertStringSidToSid",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_user_owner_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.24.then.operation=LookupAccountSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
+      "equals": "LookupAccountSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_user_owner_not_resolved"
+        }
+      ]
+    },
+    {
       "id": "fwdiagnose-report:.allOf.0.results.items.allOf.0.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/0/then",
       "command": "analyze_rules",
@@ -1238,6 +1356,19 @@
       "equals": "derived_from_family_name"
     },
     {
+      "id": "common:ruleReferenceBase.allOf.0.then",
+      "schemaLocation": "common.schema.json#/$defs/ruleReferenceBase/allOf/0/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis/duplicateSets/*/rules/*",
+      "present": true,
+      "where": [
+        {
+          "path": "packageIdFailures",
+          "present": true
+        }
+      ]
+    },
+    {
       "id": "analyze-rules:applicationAnalysis.status=completed",
       "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/properties/status",
       "command": "analyze_rules",
@@ -1354,8 +1485,67 @@
       ]
     },
     {
-      "id": "analyze-rules:applicationAnalysis.then",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/then",
+      "id": "analyze-rules:applicationRuleEntry.operation=ExpandEnvironmentStringsW",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/uncheckedApplicationRules/*/operation",
+      "equals": "ExpandEnvironmentStringsW"
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.3.then.reason=file_lookup_failed",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/3/then/properties/reason",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/uncheckedApplicationRules/*/reason",
+      "equals": "file_lookup_failed",
+      "where": [
+        {
+          "path": "../operation",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.3.then.reason=environment_expansion_failed",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/3/then/properties/reason",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/uncheckedApplicationRules/*/reason",
+      "equals": "environment_expansion_failed",
+      "where": [
+        {
+          "path": "../operation",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.4.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/4/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/uncheckedApplicationRules/*",
+      "present": true,
+      "where": [
+        {
+          "path": "reason",
+          "equals": "environment_expansion_failed"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationRuleEntry.allOf.5.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/allOf/5/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis/uncheckedApplicationRules/*",
+      "present": true,
+      "where": [
+        {
+          "path": "reason",
+          "equals": "file_lookup_failed"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationAnalysis.allOf.0.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/0/then",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/applicationAnalysis",
       "present": true,
@@ -1367,8 +1557,8 @@
       ]
     },
     {
-      "id": "analyze-rules:applicationAnalysis.else",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/else",
+      "id": "analyze-rules:applicationAnalysis.allOf.0.else",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/0/else",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/applicationAnalysis",
       "present": true,
@@ -1376,6 +1566,19 @@
         {
           "path": "status",
           "notEquals": "skipped"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:applicationAnalysis.allOf.1.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/1/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/applicationAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
         }
       ]
     },
@@ -1401,8 +1604,8 @@
       "equals": "failed"
     },
     {
-      "id": "analyze-rules:packageAnalysis.then",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/packageAnalysis/then",
+      "id": "analyze-rules:packageAnalysis.allOf.0.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageAnalysis/allOf/0/then",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis",
       "present": true,
@@ -1414,8 +1617,8 @@
       ]
     },
     {
-      "id": "analyze-rules:packageAnalysis.else",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/packageAnalysis/else",
+      "id": "analyze-rules:packageAnalysis.allOf.0.else",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageAnalysis/allOf/0/else",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis",
       "present": true,
@@ -1423,6 +1626,19 @@
         {
           "path": "status",
           "notEquals": "failed"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:packageAnalysis.allOf.1.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageAnalysis/allOf/1/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
         }
       ]
     },
@@ -1561,6 +1777,19 @@
       ]
     },
     {
+      "id": "analyze-rules:userOwnerAnalysis.allOf.5.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/userOwnerAnalysis/allOf/5/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
       "id": "analyze-rules:uncheckedSidEntry.operation=ConvertStringSidToSid",
       "schemaLocation": "analyze-rules.schema.json#/$defs/uncheckedSidEntry/properties/operation",
       "command": "analyze_rules",
@@ -1638,11 +1867,10 @@
         {
           "path": "status",
           "in": [
-            "completed",
             "not_collected",
             "failed",
-            "skipped",
-            "partial"
+            "partial",
+            "completed"
           ]
         }
       ]
@@ -1709,6 +1937,19 @@
         {
           "path": "../ruleCount",
           "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:ruleStoreBase.allOf.3.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStoreBase/allOf/3/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
         }
       ]
     },
@@ -2360,8 +2601,8 @@
       ]
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/then",
+      "id": "analyze-inbound-rules:inboundStore.allOf.0.then",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then",
       "command": "analyze_inbound_rules",
       "instancePath": "/results/*/data/stores/*",
       "present": true,
@@ -2373,8 +2614,8 @@
       ]
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.then.status=completed",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/then/properties/status",
+      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=completed",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
       "command": "analyze_inbound_rules",
       "instancePath": "/results/*/data/stores/*/status",
       "equals": "completed",
@@ -2386,8 +2627,8 @@
       ]
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.then.status=not_present",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/then/properties/status",
+      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=not_present",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
       "command": "analyze_inbound_rules",
       "instancePath": "/results/*/data/stores/*/status",
       "equals": "not_present",
@@ -2399,8 +2640,8 @@
       ]
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.then.status=partial",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/then/properties/status",
+      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=partial",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
       "command": "analyze_inbound_rules",
       "instancePath": "/results/*/data/stores/*/status",
       "equals": "partial",
@@ -2408,6 +2649,32 @@
         {
           "path": "../inboundRuleAnalysis",
           "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-inbound-rules:inboundStore.allOf.1.then",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/1/then",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "not_present"
+        }
+      ]
+    },
+    {
+      "id": "analyze-inbound-rules:inboundStore.allOf.2.then",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/2/then",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
         }
       ]
     },
@@ -2532,6 +2799,147 @@
         {
           "path": "/run/verbose",
           "notEquals": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:duplicateAnalysis.status=completed",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/duplicateAnalysis/properties/status",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis/status",
+      "equals": "completed"
+    },
+    {
+      "id": "analyze-rules:duplicateAnalysis.status=partial",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/duplicateAnalysis/properties/status",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis/status",
+      "equals": "partial"
+    },
+    {
+      "id": "analyze-rules:duplicateAnalysis.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/duplicateAnalysis/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "duplicateSets",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:duplicateAnalysis.then.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/duplicateAnalysis/then/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "duplicateSets",
+          "present": true
+        },
+        {
+          "path": "status",
+          "equals": "partial"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:duplicateAnalysis.then.else",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/duplicateAnalysis/then/else",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/duplicateAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "duplicateSets",
+          "present": true
+        },
+        {
+          "path": "status",
+          "notEquals": "partial"
+        }
+      ]
+    },
+    {
+      "id": "common:propertyFailure.property=packageId",
+      "schemaLocation": "common.schema.json#/$defs/propertyFailure/properties/property",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/property",
+      "equals": "packageId"
+    },
+    {
+      "id": "common:propertyFailure.property=localUserOwner",
+      "schemaLocation": "common.schema.json#/$defs/propertyFailure/properties/property",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*/property",
+      "equals": "localUserOwner"
+    },
+    {
+      "id": "common:propertyFailure.then",
+      "schemaLocation": "common.schema.json#/$defs/propertyFailure/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*",
+      "present": true,
+      "where": [
+        {
+          "path": "property",
+          "equals": "packageId"
+        }
+      ]
+    },
+    {
+      "id": "common:propertyFailure.else",
+      "schemaLocation": "common.schema.json#/$defs/propertyFailure/else",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*",
+      "present": true,
+      "where": [
+        {
+          "path": "property",
+          "notEquals": "packageId"
+        }
+      ]
+    },
+    {
+      "id": "clean-rules:cleanRuleStore.allOf.1.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/cleanRuleStore/allOf/1/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "analyze-inbound-rules:inboundRuleAnalysis.status=completed",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
+      "equals": "completed"
+    },
+    {
+      "id": "analyze-inbound-rules:inboundRuleAnalysis.status=partial",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
+      "equals": "partial"
+    },
+    {
+      "id": "analyze-inbound-rules:inboundRuleAnalysis.then",
+      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/then",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
         }
       ]
     }

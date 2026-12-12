@@ -106,11 +106,12 @@ GetAppPackageInventoryResult(
 	                               std::wstring packageName,
 	                               std::wstring message,
 	                               HRESULT error,
-	                               AppPackageInventoryDiagnosticSeverity severity)
+	                               AppPackageInventoryDiagnosticSeverity severity,
+	                               AppContainerSidStep step)
 	{
 		result.diagnostics.push_back(
 		    {std::move(code),
-		     L"derive_app_container_sid",
+		     step == AppContainerSidStep::ConvertSidToString ? L"ConvertSidToStringSidW" : L"derive_app_container_sid",
 		     std::move(subjectProperty),
 		     std::move(packageName),
 		     std::move(message),
@@ -140,22 +141,30 @@ GetAppPackageInventoryResult(
 		auto& package = *packagePointer;
 		if (!package.fullNameSid.has_value() || package.fullNameSid->empty())
 		{
+			// a SID missing without a recorded failure gets a placeholder error from the derivation step
+			const auto step = FAILED(package.fullNameSidError) ? package.fullNameSidFailedStep
+			                                                   : AppContainerSidStep::DeriveAppContainerSid;
 			const auto error = FAILED(package.fullNameSidError) ? package.fullNameSidError : E_UNEXPECTED;
 			package.fullNameSid.reset();
 			package.fullNameSidError = error;
+			package.fullNameSidFailedStep = step;
 			addDiagnostic(
 			    L"app_container_sid_not_derived",
 			    L"packageFullName",
 			    package.fullName,
 			    L"The app-container SID could not be derived from this installed package's full name.",
 			    error,
-			    AppPackageInventoryDiagnosticSeverity::Info);
+			    AppPackageInventoryDiagnosticSeverity::Info,
+			    step);
 		}
 		if (!package.familyNameSid.has_value() || package.familyNameSid->empty())
 		{
+			const auto step = FAILED(package.familyNameSidError) ? package.familyNameSidFailedStep
+			                                                     : AppContainerSidStep::DeriveAppContainerSid;
 			const auto error = FAILED(package.familyNameSidError) ? package.familyNameSidError : E_UNEXPECTED;
 			package.familyNameSid.reset();
 			package.familyNameSidError = error;
+			package.familyNameSidFailedStep = step;
 			familyNameSidFailure = true;
 			addDiagnostic(
 			    L"app_container_sid_not_derived",
@@ -163,7 +172,8 @@ GetAppPackageInventoryResult(
 			    package.familyName,
 			    L"The app-container SID could not be derived from this installed package's family name.",
 			    error,
-			    AppPackageInventoryDiagnosticSeverity::Error);
+			    AppPackageInventoryDiagnosticSeverity::Error,
+			    step);
 		}
 	}
 
