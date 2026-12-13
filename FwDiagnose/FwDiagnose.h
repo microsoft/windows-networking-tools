@@ -14,6 +14,11 @@
 #include <icftypes.h>
 #include <wil/result_macros.h>
 
+// The name of a Win32 or Fwpm function, as a wide literal for a diagnostic's operation. The function must exist, so a
+// misspelled or renamed function does not compile. Use only explicit W or versioned names (LookupAccountSidW,
+// FwpmEngineOpen0): an A/W macro name would be recorded without the suffix of the function actually called.
+#define FW_API(fn) (static_cast<void>(sizeof(&fn)), L## #fn)
+
 bool
 DebugOutputEnabled() noexcept;
 bool

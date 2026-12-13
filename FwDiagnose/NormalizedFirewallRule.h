@@ -59,10 +59,14 @@ GetFileLookupFailureKind(HRESULT error) noexcept;
 // classifies a failed resolution of a local user owner SID to an account
 //   [in] step - the call that failed
 //   [in] error - HRESULT_FROM_WIN32 of its last error
-// returns ExpectedAbsence for ERROR_INVALID_SID or ERROR_INVALID_PARAMETER from ConvertStringSidToSid and
+// returns ExpectedAbsence for ERROR_INVALID_SID or ERROR_INVALID_PARAMETER from ConvertStringSidToSidW and
 // ERROR_NONE_MAPPED from LookupAccountSidW; otherwise OperationalError
 LookupFailureKind
 GetUserOwnerLookupFailureKind(UserOwnerResolveFailure step, HRESULT error) noexcept;
+
+// the Win32 API that failed for a resolve step: ConvertStringSidToSidW, LookupAccountSidW, or nullptr for None
+PCWSTR
+GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept;
 
 // the rule field whose text is resolved from a string resource
 enum class RuleTextField : uint8_t

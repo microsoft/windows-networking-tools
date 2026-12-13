@@ -275,8 +275,12 @@ DeleteMissingAppRules(
 		if (deleteRuleError != ERROR_SUCCESS)
 		{
 			record.outcome = DeletionOutcome::Failed;
+			record.operation = c_deleteFirewallRuleOperation;
 			record.error = HRESULT_FROM_WIN32(deleteRuleError);
-			std::printf("       - Failed to delete the firewall rule (0x%lx)\n", HRESULT_FROM_WIN32(deleteRuleError));
+			std::printf(
+			    "       - Could not delete the firewall rule: %ls failed (0x%08X)\n",
+			    record.operation,
+			    static_cast<uint32_t>(record.error));
 			RecordOperationFailure(HRESULT_FROM_WIN32(deleteRuleError));
 		}
 		else

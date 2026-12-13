@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -24,9 +25,13 @@ OutputWfpDetails()
 	if (!HasFirewallAdminAccess())
 	{
 		std::printf(
-		    "  Administrative privileges required - try running from an elevated Administrator command prompt.\n");
+		    "  %ls failed (0x%08X): administrative privileges required - try running from an elevated Administrator "
+		    "command prompt.\n",
+		    c_firewallAdminAccessOperation,
+		    static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)));
 		RecordWfpAnalysisFailure(
 		    HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+		    c_firewallAdminAccessOperation,
 		    L"Administrative privileges are required to analyze WFP; run from an elevated command prompt.");
 		THROW_WIN32(ERROR_ACCESS_DENIED);
 	}

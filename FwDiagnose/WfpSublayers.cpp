@@ -324,13 +324,14 @@ try
 	g_all_sublayers.clear();
 	g_sublayers_load_result = {};
 
-	HANDLE fpwm_handle = GetFwpmEngineHandle();
+	HANDLE fpwm_handle = GetFwpmEngineHandle(g_sublayers_load_result);
 	g_sublayers_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enumHandle{};
 	auto fwpm_error = FwpmSubLayerCreateEnumHandle0(fpwm_handle, nullptr, &enumHandle);
 	if (fwpm_error != ERROR_SUCCESS)
 	{
 		std::printf("*** FwpmSubLayerCreateEnumHandle0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+		g_sublayers_load_result.operation = FW_API(FwpmSubLayerCreateEnumHandle0);
 		THROW_WIN32(fwpm_error);
 	}
 	const auto close_enum_handle = wil::scope_exit(
@@ -349,6 +350,7 @@ try
 		if (fwpm_error != ERROR_SUCCESS)
 		{
 			std::printf("*** FwpmSubLayerEnum0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+			g_sublayers_load_result.operation = FW_API(FwpmSubLayerEnum0);
 			THROW_WIN32(fwpm_error);
 		}
 		const auto free_sublayer_entries = wil::scope_exit(
@@ -385,10 +387,10 @@ try
 		    return left.weight > right.weight;
 	    });
 }
-catch (const std::exception& e)
+catch (const std::exception&)
 {
 	g_sublayers_load_result.error = wil::ResultFromCaughtException();
-	std::printf("*** Exception occurred while reading sublayers : %hs\n", e.what());
+	PrintWfpLoadFailure("sublayers", g_sublayers_load_result);
 }
 
 SubLayerDetails&

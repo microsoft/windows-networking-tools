@@ -17,6 +17,16 @@
 // deletes one rule by its rule ID and returns a Win32 error code, as FWDeleteFirewallRule does
 using DeleteFirewallRuleFunction = std::function<DWORD(PCWSTR ruleId)>;
 
+// the API a failed deletion reports; FWDeleteFirewallRule is a FirewallAPI.dll export called through a pointer
+inline constexpr PCWSTR c_deleteFirewallRuleOperation = L"FWDeleteFirewallRule";
+
+// the operation a failed deletion reports: the recorded API, or FWDeleteFirewallRule, the only call a deletion makes
+inline PCWSTR
+GetDeletionOperation(PCWSTR operation) noexcept
+{
+	return operation != nullptr ? operation : c_deleteFirewallRuleOperation;
+}
+
 // why -clean-rules proposed deleting a rule or a set of duplicate rules
 enum class CleanupReason : uint8_t
 {
@@ -69,7 +79,8 @@ struct RuleDeletionRecord
 	std::optional<std::wstring> localUserOwnerSid;
 	std::optional<RulePackageIdentity> packageIdentity;
 	DeletionOutcome outcome{DeletionOutcome::NotAttempted};
-	// HRESULT_FROM_WIN32 of the deletion's error when the outcome is Failed
+	// the API that failed, a static literal, and HRESULT_FROM_WIN32 of its error, when the outcome is Failed
+	PCWSTR operation{};
 	HRESULT error{S_OK};
 	// the raw and resolved name and description, and how they were resolved
 	RuleText ruleText;

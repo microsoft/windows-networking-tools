@@ -549,13 +549,16 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 		}
 	}
 
+	// absence is claimed only when every callout was collected, as the JSON report's referenced_callout_not_found is
 	for (const auto& reference : analysis.unresolvedCalloutReferences)
 	{
-		lines.push_back(
-		    wil::str_printf<std::wstring>(
-		        L"  ** WARNING: Filter %ls references a callout that is not present on the system: %ls\n",
-		        GetEscapedConsoleText(reference.filterName).c_str(),
-		        GuidToString(reference.calloutKey).c_str()));
+		lines.push_back(wil::str_printf<std::wstring>(
+		    analysis.calloutInventoryComplete
+		        ? L"  ** WARNING: Filter %ls references a callout that is not present on the system: %ls\n"
+		        : L"  ** WARNING: Filter %ls references a callout that was not collected; whether it is present "
+		          L"could not be determined: %ls\n",
+		    GetEscapedConsoleText(reference.filterName).c_str(),
+		    GuidToString(reference.calloutKey).c_str()));
 	}
 
 	// callout filter totals and the filters of each third-party callout

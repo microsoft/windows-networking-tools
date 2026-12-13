@@ -33,6 +33,9 @@ struct FilterRankings
 {
 	// a failure means the WFP filters could not be read, so nothing was ranked
 	HRESULT filtersLoadResult{S_OK};
+	// the API that failed reading the filters (a static literal), or the step's name when no API failed; nullptr on
+	// success
+	PCWSTR filtersLoadOperation{};
 	// the most rule names each ranking holds
 	size_t limit{};
 	// highest count first, then by name; rule names without filters or conditions are not ranked
@@ -42,11 +45,20 @@ struct FilterRankings
 
 using FilterCounter = std::function<FilterCounts(const NormalizedString& ruleName)>;
 
+// the operation a failed filter load reports, on the console and in JSON: filtersLoadOperation, or
+// enumerate_wfp_objects when none was recorded
+inline PCWSTR
+GetFiltersLoadOperation(const FilterRankings& rankings) noexcept
+{
+	return rankings.filtersLoadOperation ? rankings.filtersLoadOperation : L"enumerate_wfp_objects";
+}
+
 // the limit is 10 for verbose output and 3 otherwise
 FilterRankings
 AnalyzeFilterRankings(
     const std::vector<NormalizedFirewallRule>& rules,
     HRESULT filtersLoadResult,
+    PCWSTR filtersLoadOperation,
     AnalysisOutput output,
     const FilterCounter& countFilters);
 

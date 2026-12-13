@@ -1,6 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#include <cstdint>
 #include <string>
 
 #include <windows.h>
@@ -1026,9 +1027,9 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 						{
 							const auto gle = GetLastError();
 							result += wil::str_printf<std::wstring>(
-							    L"[Failed to LookupAccountSid(%ls) (0x%lx)]",
+							    L"[LookupAccountSidW(%ls) failed (0x%08X)]",
 							    sid_string.get(),
-							    HRESULT_FROM_WIN32(gle));
+							    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 						}
 						else
 						{
@@ -1066,9 +1067,9 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 					{
 						const auto gle = GetLastError();
 						std::printf(
-						    "Failed to LookupAccountSid(%ls) (0x%lx)",
+						    "LookupAccountSidW(%ls) failed (0x%08X)",
 						    sid_string.get(),
-						    HRESULT_FROM_WIN32(gle));
+						    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 					}
 				}
 				else
@@ -1091,7 +1092,7 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 		if (net_event->header.packageSid)
 		{
 			wil::unique_hlocal_string sid_string;
-			if (ConvertSidToStringSid(net_event->header.packageSid, &sid_string))
+			if (ConvertSidToStringSidW(net_event->header.packageSid, &sid_string))
 			{
 				result += sid_string.get();
 				if (sid_string.get() == std::wstring(L"S-1-0-0"))
@@ -1103,7 +1104,7 @@ PrintNetEventHeader(const FWPM_NET_EVENT5* net_event)
 			{
 				const auto gle = GetLastError();
 				result += wil::str_printf<std::wstring>(
-				    L"Failed to convert Package SID to string. Error: 0x%lx",
+				    L"ConvertSidToStringSidW failed to convert Package SID to string. Error: 0x%lx",
 				    HRESULT_FROM_WIN32(gle));
 			}
 		}
@@ -1652,7 +1653,10 @@ ListenForWfpNetEvents()
 	if (!HasFirewallAdminAccess())
 	{
 		std::printf(
-		    "  Administrative privileges required - try running from an elevated Administrator command prompt.\n");
+		    "  %ls failed (0x%08X): administrative privileges required - try running from an elevated Administrator "
+		    "command prompt.\n",
+		    c_firewallAdminAccessOperation,
+		    static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)));
 		THROW_WIN32(ERROR_ACCESS_DENIED);
 	}
 

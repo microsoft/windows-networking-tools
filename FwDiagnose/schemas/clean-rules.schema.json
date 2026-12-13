@@ -306,6 +306,17 @@
         "outcome": {
           "$ref": "#/$defs/deletionOutcome"
         },
+        "operation": {
+          "description": "The API that failed when the outcome is failed; otherwise null.",
+          "anyOf": [
+            {
+              "const": "FWDeleteFirewallRule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "error": {
           "anyOf": [
             {
@@ -323,6 +334,7 @@
         "decision",
         "approvalSource",
         "outcome",
+        "operation",
         "error"
       ],
       "allOf": [
@@ -365,6 +377,9 @@
           },
           "then": {
             "properties": {
+              "operation": {
+                "const": "FWDeleteFirewallRule"
+              },
               "error": {
                 "$ref": "common.schema.json#/$defs/error"
               }
@@ -372,6 +387,9 @@
           },
           "else": {
             "properties": {
+              "operation": {
+                "type": "null"
+              },
               "error": {
                 "type": "null"
               }
@@ -518,6 +536,17 @@
         "outcome": {
           "$ref": "#/$defs/deletionOutcome"
         },
+        "operation": {
+          "description": "The API that failed when the outcome is failed; otherwise null.",
+          "anyOf": [
+            {
+              "const": "FWDeleteFirewallRule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "error": {
           "anyOf": [
             {
@@ -531,6 +560,7 @@
       },
       "required": [
         "outcome",
+        "operation",
         "error"
       ],
       "unevaluatedProperties": false,
@@ -543,6 +573,9 @@
       },
       "then": {
         "properties": {
+          "operation": {
+            "const": "FWDeleteFirewallRule"
+          },
           "error": {
             "$ref": "common.schema.json#/$defs/error"
           }
@@ -550,6 +583,9 @@
       },
       "else": {
         "properties": {
+          "operation": {
+            "type": "null"
+          },
           "error": {
             "type": "null"
           }

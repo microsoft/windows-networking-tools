@@ -75,6 +75,9 @@ struct AppPackageInventoryResult
 {
 	AppPackageInventoryStatus status{AppPackageInventoryStatus::Failed};
 	HRESULT enumerationError{E_PENDING};
+	// the API whose failure is enumerationError (a static literal); nullptr when enumeration completed or no API
+	// failed
+	PCWSTR enumerationOperation{};
 	std::vector<AppPackageRecord> packages;
 	std::vector<AppPackageInventoryDiagnostic> diagnostics;
 };
@@ -126,6 +129,7 @@ struct AppPackageReferenceAnalysisResult
 //   records           [in] - the packages yielded by enumeration
 //   enumerationStatus [in] - whether package enumeration completed
 //   enumerationError  [in] - the enumeration HRESULT, or S_OK on success
+//   enumerationOperation [in] - the API that failed, a static literal; nullptr when none did
 //
 // Returns:
 //   The inventory snapshot in collection order, with completed, partial, or failed status.
@@ -134,7 +138,8 @@ AppPackageInventoryResult
 GetAppPackageInventoryResult(
     std::vector<AppPackageRecord> records,
     AppPackageEnumerationStatus enumerationStatus,
-    HRESULT enumerationError);
+    HRESULT enumerationError,
+    PCWSTR enumerationOperation = nullptr);
 
 //
 // GetAppPackageRecordsInDisplayOrder

@@ -68,7 +68,7 @@ try
 	ResetSubLayerFilterCounts();
 	ResetProviderFilterCounts();
 
-	HANDLE engine_handle = GetFwpmEngineHandle();
+	HANDLE engine_handle = GetFwpmEngineHandle(g_filters_load_result);
 	g_filters_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmFilterCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
@@ -78,6 +78,7 @@ try
 		{
 			std::printf("*** FwpmFilterCreateEnumHandle0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
 		}
+		g_filters_load_result.operation = FW_API(FwpmFilterCreateEnumHandle0);
 		THROW_WIN32(fwpm_error);
 	}
 	const auto close_enum_handle = wil::scope_exit(
@@ -99,6 +100,7 @@ try
 			{
 				std::printf("*** FwpmFilterEnum0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
 			}
+			g_filters_load_result.operation = FW_API(FwpmFilterEnum0);
 			THROW_WIN32(fwpm_error);
 		}
 		const auto free_filter_entries = wil::scope_exit(
@@ -223,9 +225,7 @@ try
 catch (...)
 {
 	g_filters_load_result.error = wil::ResultFromCaughtException();
-	std::printf(
-	    "*** Exception occurred while reading filters (0x%08X)\n",
-	    static_cast<uint32_t>(g_filters_load_result.error));
+	PrintWfpLoadFailure("filters", g_filters_load_result);
 }
 
 void

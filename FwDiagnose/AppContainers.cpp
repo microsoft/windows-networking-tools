@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 
 #include <algorithm>
+#include <cstdint>
+#include <format>
 #include <iostream>
 #include <string>
 #include <tuple>
@@ -45,6 +47,19 @@ HRESULT
 GetAppPackagesLoadResult() noexcept
 {
 	return g_app_package_inventory.enumerationError;
+}
+
+//
+// GetAppPackagesFailedOperation
+//
+// Returns:
+//   The API whose failure is GetAppPackagesLoadResult, a static literal; nullptr when enumeration completed or
+//   no API failed.
+//
+PCWSTR
+GetAppPackagesFailedOperation() noexcept
+{
+	return g_app_package_inventory.enumerationOperation;
 }
 
 //
@@ -112,16 +127,33 @@ LoadAllAppPackages() noexcept
 	std::vector<AppPackageRecord> records;
 	auto enumerationStatus = AppPackageEnumerationStatus::Completed;
 	HRESULT enumerationError = S_OK;
+	// the API being called, reported when it throws; nullptr while no API is called
+	PCWSTR operation{};
 
 	try
 	{
+		operation = L"RoActivateInstance(PackageManager)";
 		const winrt::Windows::Management::Deployment::PackageManager packageManager;
+		operation = L"IPackageManager::FindPackages";
 		const auto packages = packageManager.FindPackages();
-		for (auto package : packages)
+		operation = L"IIterable::First";
+		const auto iterator = packages.First();
+		operation = L"IIterator::get_HasCurrent";
+		auto hasCurrent = iterator.HasCurrent();
+		while (hasCurrent)
 		{
-			AppContainerPackage app_package{package.Id()};
+			operation = L"IIterator::get_Current";
+			const auto package = iterator.Current();
+			operation = L"IPackage::get_Id";
+			const auto packageId = package.Id();
+			// several IPackageId property reads, and the app-container SID derivation, which records its own failures
+			operation = L"read_package_identity";
+			AppContainerPackage app_package{packageId};
 
-			switch (package.Id().Architecture())
+			operation = L"IPackageId::get_Architecture";
+			const auto architecture = packageId.Architecture();
+			operation = nullptr;
+			switch (architecture)
 			{
 			case winrt::Windows::System::ProcessorArchitecture::X86:
 				app_package.architecture = L"x86";
@@ -147,25 +179,32 @@ LoadAllAppPackages() noexcept
 			}
 
 			records.emplace_back(GetAppPackageRecord(app_package));
+			operation = L"IIterator::MoveNext";
+			hasCurrent = iterator.MoveNext();
 		}
+		operation = nullptr;
 	}
 	catch (const winrt::hresult_error& ex)
 	{
 		enumerationStatus = AppPackageEnumerationStatus::Failed;
 		enumerationError = ex.code().value;
-		std::wcerr << L"Failed to load app packages: " << ex.message().c_str() << L" (0x" << std::hex << ex.code()
-		           << L")" << std::endl;
+		std::wcerr << L"Failed to load app packages: " << GetAppPackagesLoadOperation(operation) << L" failed (0x"
+		           << std::format(L"{:08X}", static_cast<uint32_t>(enumerationError)) << L"): " << ex.message().c_str()
+		           << std::endl;
 	}
 	catch (const std::exception& ex)
 	{
 		enumerationStatus = AppPackageEnumerationStatus::Failed;
 		enumerationError = wil::ResultFromCaughtException();
-		std::cerr << "Failed to load app packages: " << ex.what() << std::endl;
+		std::wcerr << L"Failed to load app packages: " << GetAppPackagesLoadOperation(operation) << L" failed (0x"
+		           << std::format(L"{:08X}", static_cast<uint32_t>(enumerationError)) << L"): " << ex.what()
+		           << std::endl;
 	}
 
 	try
 	{
-		auto inventory = GetAppPackageInventoryResult(std::move(records), enumerationStatus, enumerationError);
+		auto inventory =
+		    GetAppPackageInventoryResult(std::move(records), enumerationStatus, enumerationError, operation);
 		std::vector<PackageLookupNames> lookupNames;
 		lookupNames.reserve(inventory.packages.size());
 		for (const auto& package : inventory.packages)

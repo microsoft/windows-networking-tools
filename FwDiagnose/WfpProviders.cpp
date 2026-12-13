@@ -189,13 +189,14 @@ try
 	g_all_providers.clear();
 	g_providers_load_result = {};
 
-	HANDLE engine_handle = GetFwpmEngineHandle();
+	HANDLE engine_handle = GetFwpmEngineHandle(g_providers_load_result);
 	g_providers_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmProviderCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
 	if (fwpm_error != ERROR_SUCCESS)
 	{
 		std::printf("*** FwpmProviderCreateEnumHandle0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+		g_providers_load_result.operation = FW_API(FwpmProviderCreateEnumHandle0);
 		THROW_WIN32(fwpm_error);
 	}
 	const auto close_enum_handle = wil::scope_exit(
@@ -214,6 +215,7 @@ try
 		if (fwpm_error != ERROR_SUCCESS)
 		{
 			std::printf("*** FwpmProviderEnum0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+			g_providers_load_result.operation = FW_API(FwpmProviderEnum0);
 			THROW_WIN32(fwpm_error);
 		}
 		const auto free_Provider_entries = wil::scope_exit(
@@ -273,10 +275,10 @@ try
 		    FAIL_FAST();
 	    });
 }
-catch (const std::exception& e)
+catch (const std::exception&)
 {
 	g_providers_load_result.error = wil::ResultFromCaughtException();
-	std::printf("*** Exception occurred while reading providers : %hs\n", e.what());
+	PrintWfpLoadFailure("providers", g_providers_load_result);
 }
 
 ProviderDetails&

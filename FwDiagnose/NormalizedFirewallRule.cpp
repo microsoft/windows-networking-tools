@@ -338,9 +338,9 @@ ExpandString(const std::wstring& original_filename, HRESULT& error)
 			if (VerboseOutputEnabled())
 			{
 				std::printf(
-				    "Failed to ExpandEnvironmentStrings(%ls) (0x%lx)\n",
+				    "ExpandEnvironmentStringsW(%ls) failed (0x%08X)\n",
 				    GetEscapedConsoleText(original_filename).c_str(),
-				    error);
+				    static_cast<uint32_t>(error));
 			}
 			expanded_string = {};
 			break;
@@ -464,7 +464,10 @@ LoadStringResourceModule(const std::wstring& expanded_path, StringResourceModule
 		const HRESULT error = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
 		if (VerboseOutputEnabled())
 		{
-			std::printf("Failed to LoadLibraryExW(%ls) (0x%lx)\n", GetEscapedConsoleText(expanded_path).c_str(), error);
+			std::printf(
+			    "LoadLibraryExW(%ls) failed (0x%08X)\n",
+			    GetEscapedConsoleText(expanded_path).c_str(),
+			    static_cast<uint32_t>(error));
 		}
 		return error;
 	}
@@ -505,7 +508,7 @@ LoadStringResource(HMODULE module, UINT id, std::wstring& text)
 		const HRESULT error = HRESULT_FROM_WIN32(gle == ERROR_SUCCESS ? ERROR_RESOURCE_NAME_NOT_FOUND : gle);
 		if (VerboseOutputEnabled())
 		{
-			std::printf("Failed to LoadStringW(%u) (0x%lx)\n", id, error);
+			std::printf("LoadStringW(%u) failed (0x%08X)\n", id, static_cast<uint32_t>(error));
 		}
 		return error;
 	}
@@ -1483,6 +1486,21 @@ RecordFileLookupFailure(NormalizedFirewallRule& rule, HRESULT error)
 	}
 }
 
+PCWSTR
+GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept
+{
+	switch (step)
+	{
+	case UserOwnerResolveFailure::InvalidSidString:
+		return FW_API(ConvertStringSidToSidW);
+	case UserOwnerResolveFailure::AccountLookupFailed:
+		return FW_API(LookupAccountSidW);
+	case UserOwnerResolveFailure::None:
+		break;
+	}
+	return nullptr;
+}
+
 void
 RecordUserOwnerLookupFailure(NormalizedFirewallRule& rule, UserOwnerResolveFailure step, HRESULT error)
 {
@@ -1500,10 +1518,14 @@ RecordUserOwnerLookupFailure(NormalizedFirewallRule& rule, UserOwnerResolveFailu
 	{
 		// the lookup itself failed, so the owner was not checked; such a rule is never offered for deletion
 		rule.successfully_resolved_user_name.reset();
-		rule.resolve_name_failure_string = std::format(
-		    "{} failed (0x{:08X})",
-		    step == UserOwnerResolveFailure::InvalidSidString ? "ConvertStringSidToSid" : "LookupAccountSidW",
-		    static_cast<uint32_t>(error));
+		// the API names are ASCII
+		std::string api;
+		for (const wchar_t* character = GetUserOwnerLookupApiName(step); character != nullptr && *character != L'\0';
+		     ++character)
+		{
+			api += static_cast<char>(*character);
+		}
+		rule.resolve_name_failure_string = std::format("{} failed (0x{:08X})", api, static_cast<uint32_t>(error));
 	}
 }
 
@@ -1552,7 +1574,7 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 		// the file could not be checked, which does not mean it is missing
 		local_application_expand_error = expand_error;
 		local_application_failure_string = std::format(
-		    "Failed to expand environment variables (0x{:08X})",
+		    "ExpandEnvironmentStringsW failed (0x{:08X})",
 		    static_cast<uint32_t>(local_application_expand_error));
 		return;
 	}
@@ -1596,15 +1618,15 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 
 	// process the local user owner string for string resources
 	wil::unique_any_psid localUserOwnerSid;
-	if (!ConvertStringSidToSid(fw_rule->wszLocalUserOwner, localUserOwnerSid.addressof()))
+	if (!ConvertStringSidToSidW(fw_rule->wszLocalUserOwner, localUserOwnerSid.addressof()))
 	{
 		const auto gle = GetLastError();
 		if (VerboseOutputEnabled())
 		{
 			std::printf(
-			    "Failed to ConvertStringSidToSid(%ls) (0x%lx)\n",
+			    "ConvertStringSidToSidW(%ls) failed (0x%08X)\n",
 			    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
-			    HRESULT_FROM_WIN32(gle));
+			    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 		}
 		RecordUserOwnerLookupFailure(*this, UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(gle));
 		return;
@@ -1640,9 +1662,9 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 				if (DebugOutputEnabled())
 				{
 					std::printf(
-					    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+					    "LookupAccountSidW(%ls) failed (0x%08X)\n",
 					    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
-					    HRESULT_FROM_WIN32(gle));
+					    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 				}
 
 				RecordUserOwnerLookupFailure(
@@ -1682,9 +1704,9 @@ NormalizedFirewallRule::ProcessLocalUserSid()
 			if (DebugOutputEnabled())
 			{
 				std::printf(
-				    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+				    "LookupAccountSidW(%ls) failed (0x%08X)\n",
 				    GetEscapedConsoleText(fw_rule->wszLocalUserOwner).c_str(),
-				    HRESULT_FROM_WIN32(gle));
+				    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 			}
 
 			RecordUserOwnerLookupFailure(*this, UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle));
@@ -2636,9 +2658,7 @@ GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFa
 				    {.ruleId = rule_id(*rule),
 				     .property = DerivedProperty::PackageId,
 				     .raw = identity->packageFamilyName.has_value() ? identity->packageFamilyName.value() : L"",
-				     .operation = identity->packageIdFailedStep == AppContainerSidStep::ConvertSidToString
-				                      ? L"ConvertSidToStringSidW"
-				                      : L"DeriveAppContainerSidFromAppContainerName",
+				     .operation = GetAppContainerSidOperation(identity->packageIdFailedStep),
 				     .error = identity->packageIdFailure});
 			}
 		}
@@ -2659,9 +2679,7 @@ GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFa
 				    {.ruleId = rule_id(*rule),
 				     .property = DerivedProperty::LocalUserOwner,
 				     .raw = rule->fw_rule->wszLocalUserOwner ? rule->fw_rule->wszLocalUserOwner : L"",
-				     .operation = rule->resolve_name_failure == UserOwnerResolveFailure::InvalidSidString
-				                      ? L"ConvertStringSidToSid"
-				                      : L"LookupAccountSidW",
+				     .operation = GetUserOwnerLookupApiName(rule->resolve_name_failure),
 				     .error = rule->resolve_name_error});
 			}
 		}

@@ -35,10 +35,20 @@ struct LocalProfileNameFailure
 	HRESULT error{S_OK};
 };
 
+// the operation a local profile list read failure reports: the API that failed, or read_profile_list when no API
+// call failed
+inline PCWSTR
+GetLocalProfilesReadOperation(PCWSTR operation) noexcept
+{
+	return operation != nullptr ? operation : L"read_profile_list";
+}
+
 struct LocalProfiles
 {
 	LocalProfileCheck check{LocalProfileCheck::NotApplicable};
 	HRESULT readResult{S_OK};
+	// the API whose failure is readResult, a static literal; nullptr when none did
+	PCWSTR readOperation{};
 	// every ProfileList key name without a trailing ".bak", once each (compared case-insensitively), in enumeration
 	// order, whether or not it resolves to an account
 	std::vector<std::wstring> sids;
@@ -65,9 +75,6 @@ using ResolveLocalProfileNameFunction = std::function<std::optional<LocalProfile
 LocalProfiles
 BuildLocalProfiles(const std::vector<std::wstring>& keyNames, const ResolveLocalProfileNameFunction& resolveForDisplay);
 
-// the literal Win32 API that failed for a resolve step: ConvertStringSidToSid, LookupAccountSidW, or nullptr for None
-PCWSTR
-GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept;
 
 // the pointers refer to the analyzed rules, which must outlive the analysis
 struct UnresolvedSidFinding
@@ -104,6 +111,8 @@ struct UserOwnerAnalysis
 {
 	LocalProfileCheck localProfileCheck{LocalProfileCheck::NotApplicable};
 	HRESULT localProfilesReadResult{S_OK};
+	// the API whose failure is localProfilesReadResult, a static literal; nullptr when none did
+	PCWSTR localProfilesReadOperation{};
 	size_t localUserOwnerRuleCount{};
 	// owner lookups that failed operationally, so the owner was not checked; never deleted
 	std::vector<UnresolvedSidFinding> uncheckedSidRules;

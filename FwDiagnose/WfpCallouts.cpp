@@ -344,13 +344,14 @@ try
 	g_all_callouts.clear();
 	g_callouts_load_result = {};
 
-	HANDLE engine_handle = GetFwpmEngineHandle();
+	HANDLE engine_handle = GetFwpmEngineHandle(g_callouts_load_result);
 	g_callouts_load_result.step = WfpLoadStep::CreateEnumHandle;
 	HANDLE enum_handle{};
 	auto fwpm_error = FwpmCalloutCreateEnumHandle0(engine_handle, nullptr, &enum_handle);
 	if (fwpm_error != ERROR_SUCCESS)
 	{
 		std::printf("*** FwpmCalloutCreateEnumHandle0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+		g_callouts_load_result.operation = FW_API(FwpmCalloutCreateEnumHandle0);
 		THROW_WIN32(fwpm_error);
 	}
 	const auto close_enum_handle = wil::scope_exit(
@@ -370,6 +371,7 @@ try
 		if (fwpm_error != ERROR_SUCCESS)
 		{
 			std::printf("*** FwpmCalloutEnum0 failed: 0x%lx\n", HRESULT_FROM_WIN32(fwpm_error));
+			g_callouts_load_result.operation = FW_API(FwpmCalloutEnum0);
 			THROW_WIN32(fwpm_error);
 		}
 		const auto free_filter_entries = wil::scope_exit(
@@ -464,15 +466,21 @@ try
 	    .Data2 = 0x5b24,
 	    .Data3 = 0x5c41,
 	    .Data4 = {0x22, 0xcb, 0xaf, 0x98, 0xf6, 0x3e, 0x2f, 0x90}};
+	// ctEtwReader reports each step's failure as an HRESULT; it is attributed to the step's main ETW API
+	g_callouts_load_result.operation = FW_API(StartTraceW);
 	THROW_IF_FAILED(etw_reader.StartTraceSession(L"FwDiagnose", nullptr, wfpCalloutEtwProvider));
+	g_callouts_load_result.operation = FW_API(EnableTraceEx);
 	THROW_IF_FAILED(etw_reader.EnableTraceProviders({wfpCalloutEtwProvider}));
 
 	const auto start_time = GetTickCount64();
 	while (GetTickCount64() - start_time < 1000)
 	{
+		g_callouts_load_result.operation = FW_API(ControlTraceW);
 		THROW_IF_FAILED(etw_reader.FlushTraceSession());
+		g_callouts_load_result.operation = nullptr;
 		Sleep(250);
 	}
+	g_callouts_load_result.operation = nullptr;
 	etw_reader.StopTraceSession();
 
 	// move the driver names into the callout details
@@ -490,10 +498,10 @@ try
 		}
 	}
 }
-catch (const std::exception& e)
+catch (const std::exception&)
 {
 	g_callouts_load_result.error = wil::ResultFromCaughtException();
-	std::printf("*** Exception occurred while reading callouts : %hs\n", e.what());
+	PrintWfpLoadFailure("callouts", g_callouts_load_result);
 }
 
 static PCWSTR

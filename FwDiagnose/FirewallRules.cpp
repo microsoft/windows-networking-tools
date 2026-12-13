@@ -98,9 +98,10 @@ static void
 PrintStoreLoadFailure(const FirewallPolicyObjects& policy) noexcept
 {
 	std::printf(
-	    "  * Could not load the rules from the %hs store (0x%lx) - it was not analyzed\n",
+	    "  * Could not load the rules from the %hs store: %ls failed (0x%08X) - it was not analyzed\n",
 	    policy.store_type_string,
-	    policy.load_result);
+	    GetStoreLoadOperation(policy),
+	    static_cast<uint32_t>(policy.load_result));
 	RecordOperationFailure(policy.load_result);
 }
 
@@ -108,11 +109,14 @@ namespace details
 {
 // Load the necessary functions from the FirewallAPI DLL
 // as documented https://learn.microsoft.com/en-us/windows/win32/ics/firewall-functions
+//   operation [out] - the API being called; when this throws, the API that failed
 static void
-LoadFirewallFunctions()
+LoadFirewallFunctions(PCWSTR& operation)
 {
+	operation = FW_API(LoadLibraryW);
 	g_FirewallApiModule = LoadLibraryW(L"FirewallAPI.dll");
 	THROW_LAST_ERROR_IF(!g_FirewallApiModule);
+	operation = FW_API(GetProcAddress);
 	g_FWOpenPolicyStore = reinterpret_cast<decltype(FWOpenPolicyStore)*>(
 	    GetProcAddress(g_FirewallApiModule, "FWOpenPolicyStore")); // NOLINT(clang-diagnostic-cast-function-type-strict)
 	THROW_LAST_ERROR_IF_NULL(g_FWOpenPolicyStore);
@@ -128,12 +132,14 @@ LoadFirewallFunctions()
 	    g_FirewallApiModule,
 	    "FWDeleteFirewallRule")); // NOLINT(clang-diagnostic-cast-function-type-strict)
 	THROW_LAST_ERROR_IF_NULL(g_FWDeleteFirewallRule);
+	operation = nullptr;
 }
 
 static HRESULT
 LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 {
 	ChronoTimer timer;
+	policy.load_operation = nullptr;
 
 	const auto store_access_right = CleanBrokenRulesEnabled() && !StoreAllowsOnlyReadAccess(policy.store_type)
 	                                    ? FW_POLICY_ACCESS_RIGHT_READ_WRITE
@@ -172,6 +178,7 @@ LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 					    "\n  Administrative privileges required - try running from an elevated Administrator "
 					    "command prompt\n");
 				}
+				policy.load_operation = FW_API(FWOpenPolicyStore);
 				return HRESULT_FROM_WIN32(openStoreError);
 			}
 
@@ -179,6 +186,7 @@ LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 			{
 				// std::printf("\n  The %s Firewall Policy Store does not exist on this system.", policy.type_string);
 				// this succeeded in opening the store (version is supported), but it does not exist on this system
+				policy.load_operation = FW_API(FWOpenPolicyStore);
 				return HRESULT_FROM_WIN32(openStoreError);
 			}
 		}
@@ -190,6 +198,7 @@ LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 		    "  Failed to open %s firewall policy store. Error: 0x%lx\n",
 		    policy.store_type_string,
 		    HRESULT_FROM_WIN32(openStoreError));
+		policy.load_operation = FW_API(FWOpenPolicyStore);
 		return HRESULT_FROM_WIN32(openStoreError);
 	}
 
@@ -205,6 +214,7 @@ LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 	if (enumRulesError != ERROR_SUCCESS)
 	{
 		std::printf("  Failed to enumerate firewall rules. Error: 0x%lx\n", HRESULT_FROM_WIN32(enumRulesError));
+		policy.load_operation = FW_API(FWEnumFirewallRules);
 		THROW_WIN32(enumRulesError);
 	}
 	timer.end();
@@ -253,13 +263,15 @@ LoadFirewallRulesFromStore(FirewallPolicyObjects& policy)
 //   policy [in] - the store whose rules are ranked; LoadWfpFilters must already have run
 //
 static void
-RankRulesByFilterCounts(const FirewallPolicyObjects& policy)
+RankRulesByFilterCounts(const FirewallPolicyObjects& policy, JsonCommand command)
 {
 	// the only link from filters to rules is the display name
 	SortFilterDetailsByName();
+	const auto filtersLoad = GetWfpFiltersLoadResult();
 	const auto rankings = AnalyzeFilterRankings(
 	    policy.normalizedRules,
-	    WfpFiltersLoadResult(),
+	    filtersLoad.error,
+	    GetWfpLoadOperation(filtersLoad),
 	    VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary,
 	    [](const NormalizedString& rule_name)
 	    {
@@ -270,7 +282,7 @@ RankRulesByFilterCounts(const FirewallPolicyObjects& policy)
 		RecordOperationFailure(rankings.filtersLoadResult);
 	}
 
-	WriteFilterRankingsJson(policy, rankings, CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+	WriteFilterRankingsJson(policy, rankings, command);
 	std::printf("%ls", PrintFilterRankings(rankings).c_str());
 }
 
@@ -281,14 +293,14 @@ RankRulesByFilterCounts(const FirewallPolicyObjects& policy)
 //
 // Parameters:
 //   policy  [in, out] - the store whose rules are checked; its rules are reordered so each set is adjacent
-//   command [in]      - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//   command [in]      - the JSON command the store record belongs to, e.g. JsonCommand::AnalyzeRules
 //
 // Returns:
 //   The sets of duplicate rules, which refer into policy.normalizedRules; DeleteDuplicateRules
 //   deletes all but one rule of each set.
 //
 static DuplicateAnalysis
-CheckForDuplicateRules(FirewallPolicyObjects& policy, PCWSTR command)
+CheckForDuplicateRules(FirewallPolicyObjects& policy, JsonCommand command)
 {
 	auto analysis = AnalyzeDuplicateRules(policy.normalizedRules);
 	WriteDuplicateAnalysisJson(policy, analysis, command);
@@ -300,12 +312,12 @@ CheckForDuplicateRules(FirewallPolicyObjects& policy, PCWSTR command)
 }
 
 static void
-CheckForMissingAppRules(const FirewallPolicyObjects& policy)
+CheckForMissingAppRules(const FirewallPolicyObjects& policy, JsonCommand command)
 {
 	const auto analysis = AnalyzeApplicationRules(
 	    policy.normalizedRules,
 	    RunningUnderWow64() ? ApplicationFileCheck::SkippedWow64Redirection : ApplicationFileCheck::Completed);
-	WriteApplicationAnalysisJson(policy, analysis, CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+	WriteApplicationAnalysisJson(policy, analysis, command);
 	std::printf(
 	    "%ls",
 	    PrintApplicationAnalysis(analysis, VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
@@ -313,7 +325,7 @@ CheckForMissingAppRules(const FirewallPolicyObjects& policy)
 }
 
 static void
-CheckForMissingAppPackage(FirewallPolicyObjects& policy)
+CheckForMissingAppPackage(FirewallPolicyObjects& policy, JsonCommand command)
 {
 	const PackageLookups lookups{
 	    [](PCWSTR package_sid)
@@ -324,14 +336,15 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy)
 	    {
 		    return std::get<1>(FindPackageFamilyName(package_family_name)) != AppContainerName::None;
 	    }};
-	const auto analysis =
+	auto analysis =
 	    AnalyzePackageRules(policy.normalizedRules, GetAppPackagesLoadResult(), lookups, GetAppContainerSidFailures());
 	if (FAILED(analysis.packagesLoadResult))
 	{
+		analysis.packagesLoadOperation = GetAppPackagesFailedOperation();
 		RecordOperationFailure(analysis.packagesLoadResult);
 	}
 
-	WritePackageAnalysisJson(policy, analysis, CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+	WritePackageAnalysisJson(policy, analysis, command);
 	std::printf(
 	    "%ls",
 	    PrintPackageAnalysis(analysis, VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
@@ -339,7 +352,7 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy)
 }
 
 static void
-CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
+CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy, JsonCommand command)
 {
 	const bool check_for_local_profile =
 	    policy.store_type == FW_STORE_TYPE_APP_ISO || policy.store_type == FW_STORE_TYPE_IF_ISO;
@@ -381,15 +394,15 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 
 		// process the local user owner string for string resources
 		wil::unique_any_psid localUserOwnerSid;
-		if (!ConvertStringSidToSid(sid_string, localUserOwnerSid.addressof()))
+		if (!ConvertStringSidToSidW(sid_string, localUserOwnerSid.addressof()))
 		{
 			const auto gle = GetLastError();
 			if (VerboseOutputEnabled())
 			{
 				std::printf(
-				    "Failed to ConvertStringSidToSid(%ls) (0x%lx)\n",
+				    "ConvertStringSidToSidW(%ls) failed (0x%08X)\n",
 				    GetEscapedConsoleText(sid_string).c_str(),
-				    HRESULT_FROM_WIN32(gle));
+				    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 			}
 			print_unresolved_profile(sid_string);
 			return LocalProfileNameError{UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(gle)};
@@ -425,9 +438,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 					if (DebugOutputEnabled())
 					{
 						std::printf(
-						    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+						    "LookupAccountSidW(%ls) failed (0x%08X)\n",
 						    GetEscapedConsoleText(sid_string).c_str(),
-						    HRESULT_FROM_WIN32(gle));
+						    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 					}
 					print_unresolved_profile(sid_string);
 					return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
@@ -462,9 +475,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 				if (DebugOutputEnabled())
 				{
 					std::printf(
-					    "Failed to LookupAccountSid(%ls) (0x%lx)\n",
+					    "LookupAccountSidW(%ls) failed (0x%08X)\n",
 					    GetEscapedConsoleText(sid_string).c_str(),
-					    HRESULT_FROM_WIN32(gle));
+					    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 				}
 				print_unresolved_profile(sid_string);
 				return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
@@ -504,17 +517,26 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			std::printf("  * Querying local user profiles from the registry...\n");
 		}
 
+		// the API being called, reported when it throws; nullptr while no API is called
+		PCWSTR read_operation{};
 		try
 		{
+			read_operation = FW_API(RegOpenKeyExW);
 			const auto profile_key = wil::reg::open_unique_key(
 			    HKEY_LOCAL_MACHINE,
 			    LR"(Software\Microsoft\Windows NT\CurrentVersion\ProfileList)");
 			std::vector<std::wstring> profile_sids;
-			for (const auto& key_data :
-			     wil::make_range(wil::reg::key_iterator{profile_key.get()}, wil::reg::key_iterator{}))
+			// the iterator calls RegEnumKeyExW when it is created and on each increment
+			read_operation = FW_API(RegEnumKeyExW);
+			auto key = wil::reg::key_iterator{profile_key.get()};
+			while (key != wil::reg::key_iterator{})
 			{
-				profile_sids.push_back(key_data.name);
+				read_operation = nullptr;
+				profile_sids.push_back(key->name);
+				read_operation = FW_API(RegEnumKeyExW);
+				++key;
 			}
+			read_operation = nullptr;
 			local_profiles = BuildLocalProfiles(profile_sids, convert_sid_to_name);
 		}
 		catch (...)
@@ -523,6 +545,7 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 			local_profiles = LocalProfiles{};
 			local_profiles.check = LocalProfileCheck::Failed;
 			local_profiles.readResult = wil::ResultFromCaughtException();
+			local_profiles.readOperation = read_operation;
 			RecordOperationFailure(local_profiles.readResult);
 		}
 
@@ -552,7 +575,7 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 		}
 	}
 
-	WriteUserOwnerAnalysisJson(policy, analysis, CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+	WriteUserOwnerAnalysisJson(policy, analysis, command);
 	std::printf(
 	    "%ls",
 	    PrintUserOwnerAnalysis(analysis, VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
@@ -568,11 +591,11 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy)
 //
 // Parameters:
 //   policy  [in] - the store, whose record in the JSON report must already be written
-//   command [in] - the JSON command the store record belongs to, e.g. L"analyze_rules"
+//   command [in] - the JSON command the store record belongs to, e.g. JsonCommand::AnalyzeRules
 //   scope   [in] - the property failures the command reports
 //
 static void
-ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, PCWSTR command, PropertyFailureScope scope)
+ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, JsonCommand command, PropertyFailureScope scope)
 {
 	const auto failures = GetRuleTextResolutionFailures(policy.normalizedRules);
 	std::printf("%ls", PrintRuleTextResolutionFailures(failures).c_str());
@@ -581,7 +604,7 @@ ReportRuleTextResolutionFailures(const FirewallPolicyObjects& policy, PCWSTR com
 }
 
 static void
-CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
+CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy, JsonCommand command)
 {
 	const auto& normalized_rules = policy.normalizedRules;
 	const auto status = AnalyzeRuleStatus(normalized_rules);
@@ -600,7 +623,7 @@ CheckForRulesWithErrorStatus(const FirewallPolicyObjects& policy)
 	    policy,
 	    rules_with_no_errors,
 	    status_categories,
-	    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules",
+	    command,
 	    RuleStatusAnalysis::Performed);
 
 	if (!normalized_rules.empty())
@@ -730,7 +753,22 @@ HRESULT
 LoadFirewallRules() noexcept
 try
 {
-	details::LoadFirewallFunctions();
+	PCWSTR functionsOperation{};
+	try
+	{
+		details::LoadFirewallFunctions(functionsOperation);
+	}
+	catch (...)
+	{
+		// no store can be opened: each records the failure, so the console and JSON name the API that failed
+		const auto error = wil::ResultFromCaughtException();
+		for (auto& policy : g_policy_objects)
+		{
+			policy.load_result = error;
+			policy.load_operation = functionsOperation;
+		}
+		return error;
+	}
 
 	// a failure in one store must not prevent loading the others: each store records its own result
 	HRESULT first_failure = S_OK;
@@ -766,22 +804,19 @@ CATCH_RETURN()
 HRESULT
 AnalyzeFirewallRulesReferencingAppPackages()
 {
-	WriteAppPackageInventoryJson(
-	    GetAppPackageInventorySnapshot(),
-	    L"analyze_app_package_rules",
-	    L"appPackageInventory");
+	WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), JsonCommand::AnalyzeAppPackageRules);
 
 	for (auto& policy : g_policy_objects)
 	{
 		if (StoreFailedToLoad(policy))
 		{
 			PrintStoreLoadFailure(policy);
-			WriteAppPackageReferenceStoreJson(policy, nullptr, L"analyze_app_package_rules");
+			WriteAppPackageReferenceStoreJson(policy, nullptr, JsonCommand::AnalyzeAppPackageRules);
 			continue;
 		}
 		if (policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
 		{
-			WriteAppPackageReferenceStoreJson(policy, nullptr, L"analyze_app_package_rules");
+			WriteAppPackageReferenceStoreJson(policy, nullptr, JsonCommand::AnalyzeAppPackageRules);
 			continue;
 		}
 
@@ -805,7 +840,7 @@ AnalyzeFirewallRulesReferencingAppPackages()
 		}
 
 		const auto analysis = GetAppPackageReferenceAnalysis(inputs);
-		WriteAppPackageReferenceStoreJson(policy, &analysis, L"analyze_app_package_rules");
+		WriteAppPackageReferenceStoreJson(policy, &analysis, JsonCommand::AnalyzeAppPackageRules);
 
 		if (analysis.packageFamilyName.rules.empty() && analysis.packageIdWithoutFamilyName.rules.empty() &&
 		    analysis.packageLikeName.rules.empty())
@@ -922,9 +957,12 @@ ReadFirewallProfileProperty(
 {
 	wil::unique_variant variant;
 	HRESULT error = profile.get_no_throw(source, variant.addressof());
+	PCWSTR operation = L"IWbemClassObject::Get";
 	T value{};
 	if (SUCCEEDED(error))
 	{
+		// no API fails after IWbemClassObject::Get: only converting the value to the property's type can
+		operation = L"read_firewall_profile_property";
 		try
 		{
 			if (ctl::ctWmiReadFromVariant(variant.addressof(), &value))
@@ -956,10 +994,14 @@ ReadFirewallProfileProperty(
 			error = ex.GetErrorCode();
 		}
 	}
-	std::printf(" ** Failed to read firewall profile property %ls (0x%lx) **\n", source, error);
+	std::printf(
+	    " ** Could not read firewall profile property %ls: %ls failed (0x%08X) **\n",
+	    source,
+	    operation,
+	    static_cast<uint32_t>(error));
 	data.diagnostics.push_back(
 	    {.property = property,
-	     .operation = L"IWbemClassObject::Get",
+	     .operation = operation,
 	     .message = std::wstring(L"Could not read firewall profile property ") + source + L".",
 	     .sourceProperty = source,
 	     .error = error});
@@ -971,12 +1013,15 @@ ReadShieldsUp(FirewallProfileData& data)
 {
 	const auto* profile_name = data.name.has_value() ? data.name->c_str() : L"(unavailable)";
 	HRESULT error = E_INVALIDARG;
+	PCWSTR operation = L"resolve_firewall_profile_type";
 	try
 	{
 		THROW_HR_IF(E_INVALIDARG, !data.name.has_value());
 		const auto profile_type = StringToEnum(profile_name);
+		operation = L"CoCreateInstance(NetFwPolicy2)";
 		const auto firewallPolicy2 = wil::CoCreateInstance<NetFwPolicy2, INetFwPolicy2>();
 		VARIANT_BOOL isShieldsUpEnabled{FALSE};
+		operation = L"INetFwPolicy2::get_BlockAllInboundTraffic";
 		error = firewallPolicy2->get_BlockAllInboundTraffic(profile_type, &isShieldsUpEnabled);
 		if (SUCCEEDED(error))
 		{
@@ -988,30 +1033,36 @@ ReadShieldsUp(FirewallProfileData& data)
 		error = ex.GetErrorCode();
 	}
 	std::printf(
-	    " ** Failed to get BlockAllInboundTraffic for profile %ls from INetFwPolicy2 (0x%lx) **\n",
+	    " ** Could not read Shields-Up for profile %ls: %ls failed (0x%08X) **\n",
 	    profile_name,
-	    error);
+	    operation,
+	    static_cast<uint32_t>(error));
 	data.diagnostics.push_back(
 	    {.property = L"blockAllInboundTraffic",
-	     .operation = L"INetFwPolicy2::get_BlockAllInboundTraffic",
+	     .operation = operation,
 	     .message = L"Could not read the Shields-Up setting.",
 	     .error = error});
 	return std::nullopt;
 }
 
 std::vector<FirewallProfileData>
-ProcessFirewallPolicy(PCWSTR command) noexcept
+ProcessFirewallPolicy(JsonCommand command) noexcept
 {
 	// the records printed before an exception are still returned
 	std::vector<FirewallProfileData> profiles;
+	// the API being called, reported when it throws; nullptr while no API is called
+	PCWSTR operation{};
 	try
 	{
 		// PolicyStore is a context object to be passed to MSFT_NetFirewallProfile
 		// analogous to the powershell command: Get-NetFirewallProfile -PolicyStore ActiveStore
 		constexpr auto* policyStoreValue = L"ActiveStore";
+		operation = L"CoCreateInstance(WbemContext)";
 		const wil::com_ptr<IWbemContext> policyStoreContext = wil::CoCreateInstance<WbemContext, IWbemContext>();
-		THROW_IF_FAILED(
-		    policyStoreContext->SetValue(L"PolicyStore", 0, wil::make_variant_bstr(policyStoreValue).addressof()));
+		auto policyStoreVariant = wil::make_variant_bstr(policyStoreValue);
+		operation = L"IWbemContext::SetValue";
+		THROW_IF_FAILED(policyStoreContext->SetValue(L"PolicyStore", 0, policyStoreVariant.addressof()));
+		operation = nullptr;
 
 		std::wstring banner_header;
 		banner_header.insert(banner_header.begin(), g_minimumBannerSize, L'*');
@@ -1036,9 +1087,19 @@ ProcessFirewallPolicy(PCWSTR command) noexcept
 		    banner_output.c_str(),
 		    banner_header.c_str());
 
-		for (const auto& profile :
-		     ctl::ctWmiEnumerateInstance::Query(L"SELECT * FROM MSFT_NetFirewallProfile", policyStoreContext))
+		// ctWmiService connects with IWbemLocator::ConnectServer; the enumerator's begin() and ++ call
+		// IEnumWbemClassObject::Next
+		operation = L"IWbemLocator::ConnectServer";
+		ctl::ctWmiService wmiService{L"ROOT\\StandardCimv2"};
+		operation = L"IWbemServices::ExecQuery";
+		const auto profileQuery = ctl::ctWmiEnumerateInstance::Query(
+		    L"SELECT * FROM MSFT_NetFirewallProfile",
+		    policyStoreContext,
+		    std::move(wmiService));
+		operation = L"IEnumWbemClassObject::Next";
+		for (const auto& profile : profileQuery)
 		{
+			operation = nullptr;
 			FirewallProfileData data;
 			data.name = ReadFirewallProfileProperty<std::wstring>(profile, L"Name", L"profile", data);
 			data.enabled = ReadFirewallProfileProperty<int32_t>(profile, L"Enabled", L"enabled", data, {0, 1, 2});
@@ -1129,13 +1190,19 @@ ProcessFirewallPolicy(PCWSTR command) noexcept
 			std::printf("\n");
 			const auto& recorded = profiles.emplace_back(std::move(data));
 			WriteFirewallProfileJson(recorded, command);
+			operation = L"IEnumWbemClassObject::Next";
 		}
 	}
 	catch (const std::exception& ex)
 	{
-		std::printf("An unexpected error occurred while processing firewall policies: %s\n", ex.what());
-		RecordProfileJsonFailure(command, wil::ResultFromCaughtException(), ex.what());
-		RecordOperationFailure(wil::ResultFromCaughtException());
+		const auto error = wil::ResultFromCaughtException();
+		const auto* failedOperation = operation ? operation : L"collect_firewall_profiles";
+		std::printf(
+		    "Could not read the firewall profiles: %ls failed (0x%08X)\n",
+		    failedOperation,
+		    static_cast<uint32_t>(error));
+		RecordProfileJsonFailure(command, error, failedOperation, ex.what());
+		RecordOperationFailure(error);
 	}
 	return profiles;
 }
@@ -1143,6 +1210,7 @@ ProcessFirewallPolicy(PCWSTR command) noexcept
 void
 ProcessFirewallRules()
 {
+	const auto command = CleanBrokenRulesEnabled() ? JsonCommand::CleanRules : JsonCommand::AnalyzeRules;
 	for (auto& policy : g_policy_objects)
 	{
 		// cannot directly modify MDM or GP rules locally
@@ -1162,8 +1230,8 @@ ProcessFirewallRules()
 			    policy.store_type_string,
 			    banner_header.c_str(),
 			    policy.store_type_string);
-			WriteFirewallRuleStatusJson(policy, 0, {}, L"clean_rules", RuleStatusAnalysis::NotPerformed);
-			WriteCleanupSkippedStoreJson(policy, L"clean_rules");
+			WriteFirewallRuleStatusJson(policy, 0, {}, JsonCommand::CleanRules, RuleStatusAnalysis::NotPerformed);
+			WriteCleanupSkippedStoreJson(policy, JsonCommand::CleanRules);
 			continue;
 		}
 
@@ -1176,12 +1244,7 @@ ProcessFirewallRules()
 		{
 			try
 			{
-				WriteStoreInterruptedJson(
-				    policy,
-				    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules",
-				    step,
-				    error,
-				    detail);
+				WriteStoreInterruptedJson(policy, command, step, error, detail);
 			}
 			catch (...)
 			{
@@ -1196,7 +1259,7 @@ ProcessFirewallRules()
 			}
 			try
 			{
-				WriteCleanupJson(policy, cleanup, L"clean_rules", error);
+				WriteCleanupJson(policy, cleanup, JsonCommand::CleanRules, error);
 			}
 			catch (...)
 			{
@@ -1239,12 +1302,7 @@ ProcessFirewallRules()
 				{
 					std::printf("  * No Rules in this store\n");
 				}
-				WriteFirewallRuleStatusJson(
-				    policy,
-				    0,
-				    {},
-				    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules",
-				    RuleStatusAnalysis::NotPerformed);
+				WriteFirewallRuleStatusJson(policy, 0, {}, command, RuleStatusAnalysis::NotPerformed);
 				continue;
 			}
 
@@ -1254,13 +1312,10 @@ ProcessFirewallRules()
 			timer.end();
 
 			timer.start("CheckForRulesWithErrorStatus");
-			details::CheckForRulesWithErrorStatus(policy);
+			details::CheckForRulesWithErrorStatus(policy, command);
 			timer.end();
 
-			details::ReportRuleTextResolutionFailures(
-			    policy,
-			    CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules",
-			    PropertyFailureScope::PackageId);
+			details::ReportRuleTextResolutionFailures(policy, command, PropertyFailureScope::PackageId);
 
 			if (VerboseOutputEnabled())
 			{
@@ -1268,7 +1323,7 @@ ProcessFirewallRules()
 			}
 			step = L"check_missing_applications";
 			timer.start("CheckForMissingAppRules");
-			details::CheckForMissingAppRules(policy);
+			details::CheckForMissingAppRules(policy, command);
 			timer.end();
 
 			if (VerboseOutputEnabled())
@@ -1277,7 +1332,7 @@ ProcessFirewallRules()
 			}
 			step = L"check_missing_packages";
 			timer.start("CheckForMissingAppPackage");
-			details::CheckForMissingAppPackage(policy);
+			details::CheckForMissingAppPackage(policy, command);
 			timer.end();
 
 			if (CleanBrokenRulesEnabled())
@@ -1301,7 +1356,7 @@ ProcessFirewallRules()
 			}
 			step = L"check_user_owners";
 			timer.start("CheckUnresolvedUserAccountRules");
-			details::CheckUnresolvedUserAccountRules(policy);
+			details::CheckUnresolvedUserAccountRules(policy, command);
 			timer.end();
 
 			if (CleanBrokenRulesEnabled())
@@ -1310,7 +1365,7 @@ ProcessFirewallRules()
 				WritePropertyFailuresJson(
 				    policy,
 				    GetPropertyFailures(policy.normalizedRules, PropertyFailureScope::DeletedRuleLocalUserOwner),
-				    L"clean_rules");
+				    JsonCommand::CleanRules);
 				std::printf("\n");
 				step = L"delete_user_owner_rules";
 				DeleteUnresolvedUserAccountRules(
@@ -1330,13 +1385,12 @@ ProcessFirewallRules()
 
 			step = L"rank_filters";
 			timer.start("RankRulesByFilterCounts");
-			details::RankRulesByFilterCounts(policy);
+			details::RankRulesByFilterCounts(policy, command);
 			timer.end();
 
 			step = L"check_duplicates";
 			timer.start("Counting duplicate rules");
-			const auto duplicateRules =
-			    details::CheckForDuplicateRules(policy, CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+			const auto duplicateRules = details::CheckForDuplicateRules(policy, command);
 			timer.end();
 
 			if (CleanBrokenRulesEnabled())
@@ -1354,19 +1408,19 @@ ProcessFirewallRules()
 				// a failure writing it is not reported again as an interrupted cleanup
 				cleanup_started = false;
 				step = L"write_cleanup";
-				WriteCleanupJson(policy, cleanup, L"clean_rules", S_OK);
+				WriteCleanupJson(policy, cleanup, JsonCommand::CleanRules, S_OK);
 			}
 		}
 		catch (const wil::ResultException& ex)
 		{
-			std::printf(" -- an error occurred (0x%lx) -- \n", ex.GetErrorCode());
+			std::printf(" -- an error occurred in %ls (0x%08X) -- \n", step, static_cast<uint32_t>(ex.GetErrorCode()));
 			RecordOperationFailure(ex.GetErrorCode());
 			writeInterruptedCleanup(ex.GetErrorCode());
 			writeInterruptedStore(ex.GetErrorCode(), nullptr);
 		}
 		catch (const std::exception& ex)
 		{
-			std::printf(" -- an unexpected error occurred: %s -- \n", ex.what());
+			std::printf(" -- an unexpected error occurred in %ls: %s -- \n", step, ex.what());
 			RecordOperationFailure(wil::ResultFromCaughtException());
 			writeInterruptedCleanup(wil::ResultFromCaughtException());
 			writeInterruptedStore(wil::ResultFromCaughtException(), ex.what());
@@ -1379,12 +1433,14 @@ ProcessInboundRules()
 {
 	for (auto& policy : g_policy_objects)
 	{
+		// the step that was running, for the console and the JSON report when an exception stops this store's analysis
+		PCWSTR step = L"analyze_inbound_profiles";
 		// writes the store_analysis_interrupted diagnostic when an exception stops this store's analysis
 		const auto writeInterruptedStore = [&](HRESULT error, PCSTR detail) noexcept
 		{
 			try
 			{
-				WriteStoreInterruptedJson(policy, L"analyze_inbound_rules", L"analyze_inbound_rules", error, detail);
+				WriteStoreInterruptedJson(policy, JsonCommand::AnalyzeInboundRules, step, error, detail);
 			}
 			catch (...)
 			{
@@ -1420,7 +1476,7 @@ ProcessInboundRules()
 			if (StoreFailedToLoad(policy))
 			{
 				PrintStoreLoadFailure(policy);
-				WriteInboundStoreUnavailableJson(policy, L"analyze_inbound_rules");
+				WriteInboundStoreUnavailableJson(policy, JsonCommand::AnalyzeInboundRules);
 				continue;
 			}
 
@@ -1430,6 +1486,7 @@ ProcessInboundRules()
 			const auto inbound_rule_analysis = AnalyzeInboundProfiles(policy.normalizedRules);
 			timer.end();
 
+			step = L"print_inbound_analysis";
 			timer.start("PrintInboundProfileAnalysis");
 			std::printf(
 			    "%ls",
@@ -1439,21 +1496,23 @@ ProcessInboundRules()
 			        .c_str());
 			timer.end();
 
-			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, L"analyze_inbound_rules");
+			step = L"write_inbound_analysis";
+			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, JsonCommand::AnalyzeInboundRules);
+			step = L"report_rule_text_failures";
 			details::ReportRuleTextResolutionFailures(
 			    policy,
-			    L"analyze_inbound_rules",
+			    JsonCommand::AnalyzeInboundRules,
 			    PropertyFailureScope::PackageIdAndLocalUserOwner);
 		}
 		catch (const wil::ResultException& ex)
 		{
-			std::printf(" -- an error occurred (0x%lx) -- \n", ex.GetErrorCode());
+			std::printf(" -- an error occurred in %ls (0x%08X) -- \n", step, static_cast<uint32_t>(ex.GetErrorCode()));
 			RecordOperationFailure(ex.GetErrorCode());
 			writeInterruptedStore(ex.GetErrorCode(), nullptr);
 		}
 		catch (const std::exception& ex)
 		{
-			std::printf(" -- an unexpected error occurred: %s -- \n", ex.what());
+			std::printf(" -- an unexpected error occurred in %ls: %s -- \n", step, ex.what());
 			RecordOperationFailure(wil::ResultFromCaughtException());
 			writeInterruptedStore(wil::ResultFromCaughtException(), ex.what());
 		}
@@ -1508,6 +1567,6 @@ ProcessShieldsUp()
 		RecordOperationFailure(profile.error);
 	}
 
-	const auto readback = ProcessFirewallPolicy(L"shields_up_change");
+	const auto readback = ProcessFirewallPolicy(JsonCommand::ShieldsUpChange);
 	WriteShieldsUpChangeJson(GetShieldsUpChangeResult(change, readback));
 }

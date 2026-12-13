@@ -92,7 +92,8 @@ AppPackageInventoryResult
 GetAppPackageInventoryResult(
     std::vector<AppPackageRecord> records,
     AppPackageEnumerationStatus enumerationStatus,
-    HRESULT enumerationError)
+    HRESULT enumerationError,
+    PCWSTR enumerationOperation)
 {
 	AppPackageInventoryResult result;
 	result.packages = std::move(records);
@@ -100,6 +101,7 @@ GetAppPackageInventoryResult(
 	    enumerationStatus == AppPackageEnumerationStatus::Failed || FAILED(enumerationError);
 	result.enumerationError =
 	    enumerationFailed ? FAILED(enumerationError) ? enumerationError : E_UNEXPECTED : S_OK;
+	result.enumerationOperation = enumerationFailed ? enumerationOperation : nullptr;
 
 	const auto addDiagnostic = [&](std::wstring code,
 	                               std::wstring subjectProperty,
@@ -111,7 +113,7 @@ GetAppPackageInventoryResult(
 	{
 		result.diagnostics.push_back(
 		    {std::move(code),
-		     step == AppContainerSidStep::ConvertSidToString ? L"ConvertSidToStringSidW" : L"derive_app_container_sid",
+		     GetAppContainerSidOperation(step),
 		     std::move(subjectProperty),
 		     std::move(packageName),
 		     std::move(message),
@@ -142,8 +144,8 @@ GetAppPackageInventoryResult(
 		if (!package.fullNameSid.has_value() || package.fullNameSid->empty())
 		{
 			// a SID missing without a recorded failure gets a placeholder error from the derivation step
-			const auto step = FAILED(package.fullNameSidError) ? package.fullNameSidFailedStep
-			                                                   : AppContainerSidStep::DeriveAppContainerSid;
+			const auto step =
+			    FAILED(package.fullNameSidError) ? package.fullNameSidFailedStep : AppContainerSidStep::Unrecorded;
 			const auto error = FAILED(package.fullNameSidError) ? package.fullNameSidError : E_UNEXPECTED;
 			package.fullNameSid.reset();
 			package.fullNameSidError = error;
@@ -159,8 +161,8 @@ GetAppPackageInventoryResult(
 		}
 		if (!package.familyNameSid.has_value() || package.familyNameSid->empty())
 		{
-			const auto step = FAILED(package.familyNameSidError) ? package.familyNameSidFailedStep
-			                                                     : AppContainerSidStep::DeriveAppContainerSid;
+			const auto step =
+			    FAILED(package.familyNameSidError) ? package.familyNameSidFailedStep : AppContainerSidStep::Unrecorded;
 			const auto error = FAILED(package.familyNameSidError) ? package.familyNameSidError : E_UNEXPECTED;
 			package.familyNameSid.reset();
 			package.familyNameSidError = error;
@@ -181,7 +183,7 @@ GetAppPackageInventoryResult(
 	{
 		result.diagnostics.push_back(
 		    {L"app_package_enumeration_failed",
-		     L"load_app_packages",
+		     GetAppPackagesLoadOperation(result.enumerationOperation),
 		     L"installedPackages",
 		     {},
 		     L"Installed app packages could not be completely enumerated.",

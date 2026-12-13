@@ -25,6 +25,18 @@ struct NormalizedFirewallRule;
 struct WfpAnalysisResult;
 struct ShieldsUpChangeResult;
 
+// the commands a JSON report has results for
+enum class JsonCommand : uint8_t
+{
+	AnalyzeRules,
+	CleanRules,
+	AnalyzeInboundRules,
+	ListAppPackages,
+	AnalyzeAppPackageRules,
+	AnalyzeWfp,
+	ShieldsUpChange
+};
+
 enum class RuleStatusAnalysis : uint8_t
 {
 	Performed,
@@ -74,80 +86,84 @@ FinishProfileJsonReport(int exitCode, ReportRunOutcome outcome);
 void
 CloseProfileJsonReport() noexcept;
 void
-WriteFirewallProfileJson(const FirewallProfileData& profile, PCWSTR command);
+WriteFirewallProfileJson(const FirewallProfileData& profile, JsonCommand command);
+// marks the command's result failed with a firewall_profile_collection_failed diagnostic; operation is the API that
+// failed, or collect_firewall_profiles when no API failed
 void
-RecordProfileJsonFailure(PCWSTR command, HRESULT error, PCSTR message);
+RecordProfileJsonFailure(JsonCommand command, HRESULT error, PCWSTR operation, PCSTR message);
+// adds a run_interrupted diagnostic to the report's diagnostics, for an exception that ended the run; step is the
+// snake_case step that was running
+void
+RecordReportJsonFailure(HRESULT error, PCWSTR step, PCSTR message);
 void
 WriteFirewallRuleStatusJson(
     const FirewallPolicyObjects& policy,
     size_t noErrorCount,
     const RuleStatusCategories& categories,
-    PCWSTR command,
+    JsonCommand command,
     RuleStatusAnalysis analysis);
 // adds applicationAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
-WriteApplicationAnalysisJson(const FirewallPolicyObjects& policy, const ApplicationAnalysis& analysis, PCWSTR command);
+WriteApplicationAnalysisJson(
+    const FirewallPolicyObjects& policy, const ApplicationAnalysis& analysis, JsonCommand command);
 // adds packageAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
-WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnalysis& analysis, PCWSTR command);
+WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnalysis& analysis, JsonCommand command);
+// adds the inventory to the result's data: inventory for list_app_packages, appPackageInventory for
+// analyze_app_package_rules
 void
-WriteAppPackageInventoryJson(
-    const AppPackageInventoryResult& inventory,
-    PCWSTR command,
-    PCWSTR inventoryKey);
+WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCommand command);
 void
 WriteAppPackageReferenceStoreJson(
-    const FirewallPolicyObjects& policy,
-    const AppPackageReferenceAnalysisResult* analysis,
-    PCWSTR command);
+    const FirewallPolicyObjects& policy, const AppPackageReferenceAnalysisResult* analysis, JsonCommand command);
 // adds userOwnerAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
-WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerAnalysis& analysis, PCWSTR command);
+WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerAnalysis& analysis, JsonCommand command);
 
 // adds filterRankings to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
-WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRankings& rankings, PCWSTR command);
+WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRankings& rankings, JsonCommand command);
 
 // adds duplicateAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
-WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateAnalysis& analysis, PCWSTR command);
+WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateAnalysis& analysis, JsonCommand command);
 
 // adds cleanup to the store record that WriteFirewallRuleStatusJson already wrote for this command, and adds its
 // counts to the command's cleanupSummary; a failed interruption marks the cleanup partial
 void
 WriteCleanupJson(
-    const FirewallPolicyObjects& policy, const StoreCleanup& cleanup, PCWSTR command, HRESULT interruption);
+    const FirewallPolicyObjects& policy, const StoreCleanup& cleanup, JsonCommand command, HRESULT interruption);
 
 // lists a store in the command's cleanupSummary as skipped when its record says it cannot be modified locally
 void
-WriteCleanupSkippedStoreJson(const FirewallPolicyObjects& policy, PCWSTR command);
+WriteCleanupSkippedStoreJson(const FirewallPolicyObjects& policy, JsonCommand command);
 
 // marks the store record partial (or writes a failed record when there is none yet) after an error stopped
 // the store's analysis at the given step; detail is the exception text, or nullptr
 void
 WriteStoreInterruptedJson(
-    const FirewallPolicyObjects& policy, PCWSTR command, PCWSTR step, HRESULT error, PCSTR detail);
+    const FirewallPolicyObjects& policy, JsonCommand command, PCWSTR step, HRESULT error, PCSTR detail);
 
 // writes the store record of a store whose rules could not be loaded, which -analyze-inbound-rules does not analyze
 void
-WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, PCWSTR command);
+WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, JsonCommand command);
 
 // writes the store record with its inboundRuleAnalysis; a store that is not present is not_present with zero counts
 void
 WriteInboundProfileAnalysisJson(
-    const FirewallPolicyObjects& policy, const InboundProfileAnalysis& analysis, PCWSTR command);
+    const FirewallPolicyObjects& policy, const InboundProfileAnalysis& analysis, JsonCommand command);
 
 // adds ruleTextResolutionFailures to the store record: every rule name or description whose string resource could
 // not be resolved (GetRuleTextResolutionFailures); written for every analyzed store, empty when there are none
 void
 WriteRuleTextResolutionFailuresJson(
-    const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, PCWSTR command);
+    const FirewallPolicyObjects& policy, const std::vector<RuleTextResolutionFailure>& failures, JsonCommand command);
 
 // appends to the store record's propertyFailures every rule property whose derivation failed (GetPropertyFailures),
 // creating the list when it is missing; written for every analyzed store, empty when there are none
 void
 WritePropertyFailuresJson(
-    const FirewallPolicyObjects& policy, const std::vector<PropertyFailure>& failures, PCWSTR command);
+    const FirewallPolicyObjects& policy, const std::vector<PropertyFailure>& failures, JsonCommand command);
 
 // registers the analyze_wfp result (partial, with empty data) so an exception before WriteWfpAnalysisJson leaves a
 // partial result; does nothing without -json
@@ -156,7 +172,7 @@ StartWfpAnalysisJson();
 
 // marks the analyze_wfp result failed with a firewall_admin_access_denied diagnostic; does nothing without -json
 void
-RecordWfpAnalysisFailure(HRESULT error, std::wstring_view message);
+RecordWfpAnalysisFailure(HRESULT error, PCWSTR operation, std::wstring_view message);
 
 // writes the analyze_wfp result data; verbose adds the callouts, sublayers, providers and filtersWithoutProviderCount
 void

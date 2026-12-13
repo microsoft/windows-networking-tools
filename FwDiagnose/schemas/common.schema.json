@@ -81,11 +81,12 @@
       ]
     },
     "diagnosticCode": {
-      "description": "firewall_profile_collection_failed is also used for errors that stop the run outside profile collection; the name is kept as written.",
+      "description": "The diagnostic's code. Every diagnostic's operation names the API that failed, as called (for example FwpmFilterEnum0, LookupAccountSidW, INetFwPolicy2::get_BlockAllInboundTraffic or CoCreateInstance(NetFwPolicy2)); a failure that no API call reported names the snake_case step that was running.",
       "enum": [
         "policy_property_read_failed",
         "unknown_policy_value",
         "firewall_profile_collection_failed",
+        "run_interrupted",
         "firewall_store_collection_unavailable",
         "store_analysis_interrupted",
         "cleanup_interrupted",
@@ -160,10 +161,19 @@
             }
           },
           "then": {
-            "description": "operation is the WMI read that failed.",
+            "description": "operation is the call that failed: the WMI read, or for blockAllInboundTraffic the INetFwPolicy2 creation or read; read_firewall_profile_property is a value that could not be converted, and resolve_firewall_profile_type a profile without a usable name.",
             "properties": {
               "severity": {
                 "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "IWbemClassObject::Get",
+                  "read_firewall_profile_property",
+                  "resolve_firewall_profile_type",
+                  "CoCreateInstance(NetFwPolicy2)",
+                  "INetFwPolicy2::get_BlockAllInboundTraffic"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/policyPropertySubject"
@@ -190,6 +200,9 @@
               "severity": {
                 "const": "warning"
               },
+              "operation": {
+                "const": "IWbemClassObject::Get"
+              },
               "subject": {
                 "$ref": "#/$defs/unknownPolicyValueSubject"
               }
@@ -210,12 +223,20 @@
             }
           },
           "then": {
+            "description": "operation is the WMI call that failed, or collect_firewall_profiles for a failure no WMI call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "collect_firewall_profiles"
+                "enum": [
+                  "CoCreateInstance(WbemContext)",
+                  "IWbemContext::SetValue",
+                  "IWbemLocator::ConnectServer",
+                  "IWbemServices::ExecQuery",
+                  "IEnumWbemClassObject::Next",
+                  "collect_firewall_profiles"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -243,12 +264,19 @@
             }
           },
           "then": {
+            "description": "operation is the call that failed; load_firewall_rules is a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "load_firewall_rules"
+                "enum": [
+                  "LoadLibraryW",
+                  "GetProcAddress",
+                  "FWOpenPolicyStore",
+                  "FWEnumFirewallRules",
+                  "load_firewall_rules"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/storeSubject",
@@ -276,10 +304,28 @@
             }
           },
           "then": {
-            "description": "operation is the analysis step that was running.",
+            "description": "operation is the analysis step that was running; the exception that stopped it names no single API.",
             "properties": {
               "severity": {
                 "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "check_rule_status",
+                  "check_missing_applications",
+                  "check_missing_packages",
+                  "delete_missing_application_rules",
+                  "check_user_owners",
+                  "delete_user_owner_rules",
+                  "rank_filters",
+                  "check_duplicates",
+                  "delete_duplicates",
+                  "write_cleanup",
+                  "analyze_inbound_profiles",
+                  "print_inbound_analysis",
+                  "write_inbound_analysis",
+                  "report_rule_text_failures"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/storeSubject",
@@ -340,12 +386,24 @@
             }
           },
           "then": {
+            "description": "operation is the Windows Runtime call that failed; read_package_identity is a package whose identity could not be read, and load_app_packages a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "load_app_packages"
+                "enum": [
+                  "RoActivateInstance(PackageManager)",
+                  "IPackageManager::FindPackages",
+                  "IIterable::First",
+                  "IIterator::get_HasCurrent",
+                  "IIterator::get_Current",
+                  "IPackage::get_Id",
+                  "read_package_identity",
+                  "IPackageId::get_Architecture",
+                  "IIterator::MoveNext",
+                  "load_app_packages"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -377,8 +435,9 @@
             "properties": {
               "operation": {
                 "enum": [
-                  "derive_app_container_sid",
-                  "ConvertSidToStringSidW"
+                  "DeriveAppContainerSidFromAppContainerName",
+                  "ConvertSidToStringSidW",
+                  "derive_app_container_sid"
                 ]
               },
               "subject": {
@@ -440,12 +499,24 @@
             }
           },
           "then": {
+            "description": "operation is the Windows Runtime call that failed; read_package_identity is a package whose identity could not be read, and load_app_packages a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "load_app_packages"
+                "enum": [
+                  "RoActivateInstance(PackageManager)",
+                  "IPackageManager::FindPackages",
+                  "IIterable::First",
+                  "IIterator::get_HasCurrent",
+                  "IIterator::get_Current",
+                  "IPackage::get_Id",
+                  "read_package_identity",
+                  "IPackageId::get_Architecture",
+                  "IIterator::MoveNext",
+                  "load_app_packages"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -473,12 +544,17 @@
             }
           },
           "then": {
+            "description": "operation is the registry call that failed, or read_profile_list for a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "read_profile_list"
+                "enum": [
+                  "RegOpenKeyExW",
+                  "RegEnumKeyExW",
+                  "read_profile_list"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -506,12 +582,20 @@
             }
           },
           "then": {
+            "description": "operation is the WFP call that failed, or the snake_case step for a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "enumerate_wfp_filters"
+                "enum": [
+                  "FwpmEngineOpen0",
+                  "FwpmFilterCreateEnumHandle0",
+                  "FwpmFilterEnum0",
+                  "open_wfp_engine",
+                  "create_wfp_enum_handle",
+                  "enumerate_wfp_objects"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -570,7 +654,7 @@
                 "const": "warning"
               },
               "operation": {
-                "const": "expand_string_resource_path"
+                "const": "ExpandEnvironmentStringsW"
               },
               "subject": {
                 "$ref": "#/$defs/ruleTextSubject"
@@ -595,7 +679,7 @@
                 "const": "warning"
               },
               "operation": {
-                "const": "load_string_resource_module"
+                "const": "LoadLibraryExW"
               },
               "subject": {
                 "$ref": "#/$defs/ruleTextSubject"
@@ -620,7 +704,7 @@
                 "const": "warning"
               },
               "operation": {
-                "const": "load_string_resource"
+                "const": "LoadStringW"
               },
               "subject": {
                 "$ref": "#/$defs/ruleTextSubject"
@@ -640,12 +724,18 @@
             }
           },
           "then": {
+            "description": "operation is the WFP call that was denied, or the snake_case step for a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
                 "enum": [
+                  "FwpmEngineOpen0",
+                  "FwpmCalloutCreateEnumHandle0",
+                  "FwpmSubLayerCreateEnumHandle0",
+                  "FwpmProviderCreateEnumHandle0",
+                  "FwpmFilterCreateEnumHandle0",
                   "open_wfp_engine",
                   "create_wfp_enum_handle"
                 ]
@@ -676,12 +766,18 @@
             }
           },
           "then": {
+            "description": "operation is the ETW call that failed, or read_callout_driver_names for a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
-                "const": "read_callout_driver_names"
+                "enum": [
+                  "StartTraceW",
+                  "EnableTraceEx",
+                  "ControlTraceW",
+                  "read_callout_driver_names"
+                ]
               },
               "subject": {
                 "$ref": "#/$defs/wfpLoadSubject",
@@ -709,12 +805,22 @@
             }
           },
           "then": {
+            "description": "operation is the WFP call that failed, or the snake_case step for a failure no call reported.",
             "properties": {
               "severity": {
                 "const": "error"
               },
               "operation": {
                 "enum": [
+                  "FwpmEngineOpen0",
+                  "FwpmCalloutCreateEnumHandle0",
+                  "FwpmSubLayerCreateEnumHandle0",
+                  "FwpmProviderCreateEnumHandle0",
+                  "FwpmFilterCreateEnumHandle0",
+                  "FwpmCalloutEnum0",
+                  "FwpmSubLayerEnum0",
+                  "FwpmProviderEnum0",
+                  "FwpmFilterEnum0",
                   "open_wfp_engine",
                   "create_wfp_enum_handle",
                   "enumerate_wfp_objects"
@@ -830,7 +936,7 @@
                 "const": "error"
               },
               "operation": {
-                "const": "check_firewall_admin_access"
+                "const": "FWOpenPolicyStore"
               },
               "subject": {
                 "$ref": "#/$defs/propertySubject",
@@ -865,7 +971,7 @@
               },
               "operation": {
                 "enum": [
-                  "ConvertStringSidToSid",
+                  "ConvertStringSidToSidW",
                   "LookupAccountSidW"
                 ]
               },
@@ -931,12 +1037,59 @@
               },
               "operation": {
                 "enum": [
-                  "ConvertStringSidToSid",
+                  "ConvertStringSidToSidW",
                   "LookupAccountSidW"
                 ]
               },
               "subject": {
                 "$ref": "#/$defs/localUserOwnerSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "run_interrupted"
+              }
+            }
+          },
+          "then": {
+            "description": "An exception ended the run. operation is the step that was running; the exception names no single API.",
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "parse_arguments",
+                  "list_app_packages",
+                  "analyze_app_package_rules",
+                  "load_configuration",
+                  "remove_wfp_callout_filters",
+                  "clean_rules",
+                  "analyze_rules",
+                  "analyze_inbound_rules",
+                  "change_shields_up",
+                  "analyze_wfp",
+                  "listen_wfp_events",
+                  "listen_tcpip_events"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "run"
+                  }
+                }
               },
               "error": {
                 "$ref": "#/$defs/error"

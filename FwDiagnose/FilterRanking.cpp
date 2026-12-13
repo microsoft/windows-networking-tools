@@ -118,22 +118,25 @@ PrintRanking(
 //                            so they must outlive the result
 //   filtersLoadResult [in] - the result of reading the WFP filters; when it is a failure nothing
 //                            is ranked
+//   filtersLoadOperation [in] - the API that failed reading the filters, or the step's name; ignored on success
 //   output            [in] - Verbose keeps the top 10 rule names in each ranking; Summary keeps 3
 //   countFilters      [in] - returns the filter and filter-condition counts for one rule name;
 //                            called once per distinct name
 //
 // Returns:
-//   The two rankings, the limit used, and filtersLoadResult.
+//   The two rankings, the limit used, filtersLoadResult, and (on failure) filtersLoadOperation.
 //
 FilterRankings
 AnalyzeFilterRankings(
     const std::vector<NormalizedFirewallRule>& rules,
     HRESULT filtersLoadResult,
+    PCWSTR filtersLoadOperation,
     AnalysisOutput output,
     const FilterCounter& countFilters)
 {
 	FilterRankings rankings;
 	rankings.filtersLoadResult = filtersLoadResult;
+	rankings.filtersLoadOperation = FAILED(filtersLoadResult) ? filtersLoadOperation : nullptr;
 	rankings.limit = output == AnalysisOutput::Verbose ? 10 : 3;
 	if (FAILED(filtersLoadResult))
 	{
@@ -196,7 +199,7 @@ AnalyzeFilterRankings(
 // Returns:
 //   Both rankings, each preceded by a blank line and a heading; a ranking with no entries is
 //   left out. When the filters could not be read, one line saying the rankings were skipped,
-//   with the error code. Empty when there is nothing to report.
+//   with the operation that failed and the error code. Empty when there is nothing to report.
 //
 std::wstring
 PrintFilterRankings(const FilterRankings& rankings)
@@ -205,7 +208,8 @@ PrintFilterRankings(const FilterRankings& rankings)
 	if (FAILED(rankings.filtersLoadResult))
 	{
 		text += std::format(
-		    L"\n  * Skipping the filter rankings: WFP filters could not be read (0x{:08X})\n",
+		    L"\n  * Skipping the filter rankings: WFP filters could not be read: {} failed (0x{:08X})\n",
+		    GetFiltersLoadOperation(rankings),
 		    static_cast<uint32_t>(rankings.filtersLoadResult));
 		return text;
 	}

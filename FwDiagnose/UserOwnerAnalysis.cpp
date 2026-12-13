@@ -57,20 +57,6 @@ BuildLocalProfiles(const std::vector<std::wstring>& keyNames, const ResolveLocal
 	return profiles;
 }
 
-PCWSTR
-GetUserOwnerLookupApiName(UserOwnerResolveFailure step) noexcept
-{
-	switch (step)
-	{
-	case UserOwnerResolveFailure::InvalidSidString:
-		return L"ConvertStringSidToSid";
-	case UserOwnerResolveFailure::AccountLookupFailed:
-		return L"LookupAccountSidW";
-	case UserOwnerResolveFailure::None:
-		break;
-	}
-	return nullptr;
-}
 
 UserOwnerAnalysis
 AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalProfiles& localProfiles)
@@ -78,6 +64,7 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 	UserOwnerAnalysis analysis;
 	analysis.localProfileCheck = localProfiles.check;
 	analysis.localProfilesReadResult = localProfiles.readResult;
+	analysis.localProfilesReadOperation = localProfiles.readOperation;
 	if (localProfiles.check == LocalProfileCheck::Completed)
 	{
 		analysis.localProfileNameFailures = localProfiles.nameFailures;
@@ -160,7 +147,8 @@ PrintUserOwnerAnalysis(const UserOwnerAnalysis& analysis, AnalysisOutput output)
 	if (analysis.localProfileCheck == LocalProfileCheck::Failed)
 	{
 		text += std::format(
-		    L"  * Skipping the local-profile check: local profiles could not be read (0x{:08X})\n",
+		    L"  * Skipping the local-profile check: local profiles could not be read: {} failed (0x{:08X})\n",
+		    GetLocalProfilesReadOperation(analysis.localProfilesReadOperation),
 		    static_cast<uint32_t>(analysis.localProfilesReadResult));
 	}
 
@@ -377,8 +365,12 @@ DeleteUnresolvedUserAccountRules(
 		if (deleteRuleError != ERROR_SUCCESS)
 		{
 			record.outcome = DeletionOutcome::Failed;
+			record.operation = c_deleteFirewallRuleOperation;
 			record.error = HRESULT_FROM_WIN32(deleteRuleError);
-			std::printf("       - Failed to delete the firewall rule (0x%lx)\n", HRESULT_FROM_WIN32(deleteRuleError));
+			std::printf(
+			    "       - Could not delete the firewall rule: %ls failed (0x%08X)\n",
+			    record.operation,
+			    static_cast<uint32_t>(record.error));
 			RecordOperationFailure(HRESULT_FROM_WIN32(deleteRuleError));
 		}
 		else

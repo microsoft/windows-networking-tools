@@ -387,10 +387,12 @@ DeleteDuplicateRules(
 			if (deleteRuleError != ERROR_SUCCESS)
 			{
 				record.outcome = DeletionOutcome::Failed;
+				record.operation = c_deleteFirewallRuleOperation;
 				record.error = HRESULT_FROM_WIN32(deleteRuleError);
 				std::printf(
-				    "        Failed to delete one of the duplicate firewall rules (0x%lx) - RuleId %ls\n",
-				    HRESULT_FROM_WIN32(deleteRuleError),
+				    "        Could not delete one of the duplicate firewall rules: %ls failed (0x%08X) - RuleId %ls\n",
+				    record.operation,
+				    static_cast<uint32_t>(record.error),
 				    GetEscapedConsoleText(FirewallRuleTextToString(rule->fw_rule->wszRuleId)).c_str());
 				RecordOperationFailure(HRESULT_FROM_WIN32(deleteRuleError));
 			}

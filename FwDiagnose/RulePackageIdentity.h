@@ -24,8 +24,35 @@ enum class AppContainerSidStep : uint8_t
 	// DeriveAppContainerSidFromAppContainerName
 	DeriveAppContainerSid,
 	// ConvertSidToStringSidW
-	ConvertSidToString
+	ConvertSidToString,
+	// no call failed: the SID is missing without a recorded failure
+	Unrecorded
 };
+
+// the operation an underived app-container SID reports: the API that failed, or derive_app_container_sid when no
+// failure was recorded
+inline PCWSTR
+GetAppContainerSidOperation(AppContainerSidStep step) noexcept
+{
+	switch (step)
+	{
+	case AppContainerSidStep::DeriveAppContainerSid:
+		return L"DeriveAppContainerSidFromAppContainerName";
+	case AppContainerSidStep::ConvertSidToString:
+		return L"ConvertSidToStringSidW";
+	case AppContainerSidStep::Unrecorded:
+	default:
+		return L"derive_app_container_sid";
+	}
+}
+
+// the operation a failed installed-package enumeration reports: the API that failed (a static literal), or
+// load_app_packages when no API failed
+inline PCWSTR
+GetAppPackagesLoadOperation(PCWSTR operation) noexcept
+{
+	return operation ? operation : L"load_app_packages";
+}
 
 // the app package a rule applies to; copied into findings so they stay correct when the rules are reordered
 struct RulePackageIdentity

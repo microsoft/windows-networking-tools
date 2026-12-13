@@ -163,6 +163,8 @@ void
 LoadAllAppPackages() noexcept;
 HRESULT
 GetAppPackagesLoadResult() noexcept;
+PCWSTR
+GetAppPackagesFailedOperation() noexcept;
 const AppPackageInventoryResult&
 GetAppPackageInventorySnapshot() noexcept;
 void

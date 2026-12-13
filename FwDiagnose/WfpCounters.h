@@ -5,6 +5,7 @@
 // ReSharper disable IdentifierTypo
 #pragma once
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,7 +52,72 @@ struct WfpObjectLoadResult
 {
 	HRESULT error{S_OK};
 	WfpLoadStep step{WfpLoadStep::OpenEngine};
+	// the API that failed (a static literal); nullptr when the failure was not an API's (for example std::bad_alloc)
+	PCWSTR operation{};
 };
+
+//
+// GetWfpLoadOperation
+//
+// The operation a failed WFP load reports, in its JSON diagnostic and on the console.
+//
+// Parameters:
+//   load [in] - the failed load
+//
+// Returns:
+//   The API that failed, or, when no API failed, the snake_case name of the step the load was in.
+//
+inline PCWSTR
+GetWfpLoadOperation(const WfpObjectLoadResult& load) noexcept
+{
+	if (load.operation)
+	{
+		return load.operation;
+	}
+	switch (load.step)
+	{
+	case WfpLoadStep::OpenEngine:
+		return L"open_wfp_engine";
+	case WfpLoadStep::CreateEnumHandle:
+		return L"create_wfp_enum_handle";
+	case WfpLoadStep::Enumerate:
+		return L"enumerate_wfp_objects";
+	case WfpLoadStep::ReadDriverNames:
+		return L"read_callout_driver_names";
+	}
+	return L"enumerate_wfp_objects";
+}
+
+//
+// PrintWfpLoadFailure
+//
+// Prints why a WFP load failed: "*** Reading the WFP <objectType> failed: <operation> failed (0x........)", with the
+// same operation as the JSON diagnostic.
+//
+// Parameters:
+//   objectType [in] - "callouts", "sublayers", "providers" or "filters"
+//   load       [in] - the failed load
+//
+inline void
+PrintWfpLoadFailure(PCSTR objectType, const WfpObjectLoadResult& load) noexcept
+{
+	std::printf(
+	    "*** Reading the WFP %s failed: %ls failed (0x%08X)\n",
+	    objectType,
+	    GetWfpLoadOperation(load),
+	    static_cast<uint32_t>(load.error));
+}
+
+// GetFwpmEngineHandle, recording FwpmEngineOpen0 as the load's operation when it throws
+inline HANDLE
+GetFwpmEngineHandle(WfpObjectLoadResult& load)
+{
+	load.step = WfpLoadStep::OpenEngine;
+	load.operation = FW_API(FwpmEngineOpen0);
+	const auto engineHandle = GetFwpmEngineHandle();
+	load.operation = nullptr;
+	return engineHandle;
+}
 
 struct FilterDetails
 {

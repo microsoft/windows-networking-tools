@@ -1102,7 +1102,7 @@
         },
         "operation": {
           "enum": [
-            "ConvertStringSidToSid",
+            "ConvertStringSidToSidW",
             "LookupAccountSidW"
           ]
         },

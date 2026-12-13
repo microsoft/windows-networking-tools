@@ -92,11 +92,11 @@ GetShieldsUpChangeConsoleLines(const ShieldsUpChangeResult& change)
 		}
 		else
 		{
-			lines.push_back(
-			    std::format(
-			        L" ** Failed to set BlockAllInboundTraffic for profile {} from INetFwPolicy2 (0x{:x}) **\n",
-			        std::wstring(name.begin(), name.end()),
-			        static_cast<uint32_t>(profile.error)));
+			lines.push_back(std::format(
+			    L" ** Failed to set BlockAllInboundTraffic for profile {}: {} failed (0x{:08X}) **\n",
+			    std::wstring(name.begin(), name.end()),
+			    ShieldsUpSetOperationName(profile.operation),
+			    static_cast<uint32_t>(profile.error)));
 		}
 	}
 	return lines;

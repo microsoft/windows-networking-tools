@@ -392,6 +392,58 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.0.then.operation=IWbemClassObject::Get",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/firewallProfiles/*/diagnostics/*/operation",
+      "equals": "IWbemClassObject::Get",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "policy_property_read_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.0.then.operation=resolve_firewall_profile_type",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/firewallProfiles/*/diagnostics/*/operation",
+      "equals": "resolve_firewall_profile_type",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "policy_property_read_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.0.then.operation=CoCreateInstance(NetFwPolicy2)",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/firewallProfiles/*/diagnostics/*/operation",
+      "equals": "CoCreateInstance(NetFwPolicy2)",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "policy_property_read_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.0.then.operation=INetFwPolicy2::get_BlockAllInboundTraffic",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/firewallProfiles/*/diagnostics/*/operation",
+      "equals": "INetFwPolicy2::get_BlockAllInboundTraffic",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "policy_property_read_failed"
+        }
+      ]
+    },
+    {
       "id": "common:profileName=public",
       "schemaLocation": "common.schema.json#/$defs/profileName",
       "command": "analyze_rules",
@@ -452,6 +504,19 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.2.then.operation=IWbemServices::ExecQuery",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/operation",
+      "equals": "IWbemServices::ExecQuery",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "firewall_profile_collection_failed"
+        }
+      ]
+    },
+    {
       "id": "common:diagnostic.allOf.3.then",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then",
       "command": "analyze_rules",
@@ -460,6 +525,71 @@
       "where": [
         {
           "path": "code",
+          "equals": "firewall_store_collection_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.3.then.operation=LoadLibraryW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "LoadLibraryW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "firewall_store_collection_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.3.then.operation=GetProcAddress",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "GetProcAddress",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "firewall_store_collection_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.3.then.operation=FWOpenPolicyStore",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "FWOpenPolicyStore",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "firewall_store_collection_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.3.then.operation=FWEnumFirewallRules",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "FWEnumFirewallRules",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "firewall_store_collection_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.3.then.operation=load_firewall_rules",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "load_firewall_rules",
+      "where": [
+        {
+          "path": "../code",
           "equals": "firewall_store_collection_unavailable"
         }
       ]
@@ -548,6 +678,71 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.4.then.operation=check_rule_status",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "check_rule_status",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.4.then.operation=check_duplicates",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "check_duplicates",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.4.then.operation=delete_duplicates",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "delete_duplicates",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.4.then.operation=analyze_inbound_profiles",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "analyze_inbound_profiles",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.4.then.operation=report_rule_text_failures",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_inbound_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "report_rule_text_failures",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
       "id": "common:diagnostic.allOf.5.then",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/5/then",
       "command": "clean_rules",
@@ -569,6 +764,19 @@
       "where": [
         {
           "path": "code",
+          "equals": "app_packages_not_loaded"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.6.then.operation=load_app_packages",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
+      "equals": "load_app_packages",
+      "where": [
+        {
+          "path": "../code",
           "equals": "app_packages_not_loaded"
         }
       ]
@@ -647,6 +855,32 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.9.then.operation=RegEnumKeyExW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/9/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/operation",
+      "equals": "RegEnumKeyExW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_profiles_not_read"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.9.then.operation=read_profile_list",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/9/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/operation",
+      "equals": "read_profile_list",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_profiles_not_read"
+        }
+      ]
+    },
+    {
       "id": "common:diagnostic.allOf.10.then",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then",
       "command": "analyze_rules",
@@ -655,6 +889,19 @@
       "where": [
         {
           "path": "code",
+          "equals": "wfp_filters_not_loaded"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.10.then.operation=FwpmFilterEnum0",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/filterRankings/diagnostics/*/operation",
+      "equals": "FwpmFilterEnum0",
+      "where": [
+        {
+          "path": "../code",
           "equals": "wfp_filters_not_loaded"
         }
       ]
@@ -985,11 +1232,11 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.22.then.operation=ConvertStringSidToSid",
+      "id": "common:diagnostic.allOf.22.then.operation=ConvertStringSidToSidW",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/22/then/properties/operation",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/diagnostics/*/operation",
-      "equals": "ConvertStringSidToSid",
+      "equals": "ConvertStringSidToSidW",
       "where": [
         {
           "path": "../code",
@@ -1011,11 +1258,11 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.7.then.operation=derive_app_container_sid",
+      "id": "common:diagnostic.allOf.7.then.operation=DeriveAppContainerSidFromAppContainerName",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/properties/operation",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
-      "equals": "derive_app_container_sid",
+      "equals": "DeriveAppContainerSidFromAppContainerName",
       "where": [
         {
           "path": "../code",
@@ -1089,11 +1336,11 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.24.then.operation=ConvertStringSidToSid",
+      "id": "common:diagnostic.allOf.24.then.operation=ConvertStringSidToSidW",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
       "command": "analyze_inbound_rules",
       "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
-      "equals": "ConvertStringSidToSid",
+      "equals": "ConvertStringSidToSidW",
       "where": [
         {
           "path": "../code",
@@ -1111,6 +1358,58 @@
         {
           "path": "../code",
           "equals": "local_user_owner_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.25.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then",
+      "command": "*",
+      "instancePath": "/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "run_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.25.then.operation=analyze_rules",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "command": "*",
+      "instancePath": "/diagnostics/*/operation",
+      "equals": "analyze_rules",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "run_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.25.then.operation=change_shields_up",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "command": "*",
+      "instancePath": "/diagnostics/*/operation",
+      "equals": "change_shields_up",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "run_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.25.then.operation=analyze_wfp",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "command": "*",
+      "instancePath": "/diagnostics/*/operation",
+      "equals": "analyze_wfp",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "run_interrupted"
         }
       ]
     },
@@ -1790,11 +2089,11 @@
       ]
     },
     {
-      "id": "analyze-rules:uncheckedSidEntry.operation=ConvertStringSidToSid",
+      "id": "analyze-rules:uncheckedSidEntry.operation=ConvertStringSidToSidW",
       "schemaLocation": "analyze-rules.schema.json#/$defs/uncheckedSidEntry/properties/operation",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/userOwnerAnalysis/uncheckedSidRules/*/operation",
-      "equals": "ConvertStringSidToSid"
+      "equals": "ConvertStringSidToSidW"
     },
     {
       "id": "analyze-rules:uncheckedSidEntry.operation=LookupAccountSidW",
@@ -2942,6 +3241,13 @@
           "equals": "completed"
         }
       ]
+    },
+    {
+      "id": "common:diagnosticCode=run_interrupted",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "*",
+      "instancePath": "/diagnostics/*/code",
+      "equals": "run_interrupted"
     }
   ],
   "knownGaps": [
@@ -3067,6 +3373,346 @@
       "schemaLocation": "analyze-rules.schema.json#/$defs/ruleStoreBase/allOf/2/then/properties/status",
       "value": "partial",
       "reason": "Not reachable: ruleCount is written only on the not-analyzed path for a store that loaded with no rules, and ProcessFirewallRules then continues to the next store; an interruption before the store is appended writes status failed, not partial."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/0/then/properties/operation",
+      "value": "read_firewall_profile_property",
+      "reason": "Written when a profile property read fails without an API error (for example std::bad_alloc); the captures name the API that failed."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "value": "CoCreateInstance(WbemContext)",
+      "reason": "Each value is the literal ProcessFirewallPolicy passes to RecordProfileJsonFailure for one WMI call; the captures exercise that path with IWbemServices::ExecQuery, and the other WMI calls need fault injection into WMI."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "value": "IWbemContext::SetValue",
+      "reason": "Each value is the literal ProcessFirewallPolicy passes to RecordProfileJsonFailure for one WMI call; the captures exercise that path with IWbemServices::ExecQuery, and the other WMI calls need fault injection into WMI."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "value": "IWbemLocator::ConnectServer",
+      "reason": "Each value is the literal ProcessFirewallPolicy passes to RecordProfileJsonFailure for one WMI call; the captures exercise that path with IWbemServices::ExecQuery, and the other WMI calls need fault injection into WMI."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "value": "IEnumWbemClassObject::Next",
+      "reason": "Each value is the literal ProcessFirewallPolicy passes to RecordProfileJsonFailure for one WMI call; the captures exercise that path with IWbemServices::ExecQuery, and the other WMI calls need fault injection into WMI."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/2/then/properties/operation",
+      "value": "collect_firewall_profiles",
+      "reason": "Each value is the literal ProcessFirewallPolicy passes to RecordProfileJsonFailure for one WMI call; the captures exercise that path with IWbemServices::ExecQuery, and the other WMI calls need fault injection into WMI."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "check_missing_applications",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "check_missing_packages",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "delete_missing_application_rules",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "check_user_owners",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "delete_user_owner_rules",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "rank_filters",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "write_cleanup",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "print_inbound_analysis",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "value": "write_inbound_analysis",
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "RoActivateInstance(PackageManager)",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IPackageManager::FindPackages",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IIterable::First",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IIterator::get_HasCurrent",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IIterator::get_Current",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IPackage::get_Id",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "read_package_identity",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IPackageId::get_Architecture",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
+      "value": "IIterator::MoveNext",
+      "reason": "Names the API or step that failed while the live package inventory was loaded; these values need fault injection into the Windows.Management.Deployment APIs."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "RoActivateInstance(PackageManager)",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IPackageManager::FindPackages",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IIterable::First",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IIterator::get_HasCurrent",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IIterator::get_Current",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IPackage::get_Id",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "read_package_identity",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IPackageId::get_Architecture",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "IIterator::MoveNext",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/8/then/properties/operation",
+      "value": "load_app_packages",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/9/then/properties/operation",
+      "value": "RegOpenKeyExW",
+      "reason": "Names the registry API that failed while the local profile list was read; the captures cover RegEnumKeyExW and read_profile_list, and RegOpenKeyExW needs fault injection into the registry."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "value": "FwpmEngineOpen0",
+      "reason": "Names the WFP API or step that failed while filter counts were loaded for the rankings; the captures cover FwpmFilterEnum0, and the other values need fault injection into the base filtering engine."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "value": "FwpmFilterCreateEnumHandle0",
+      "reason": "Names the WFP API or step that failed while filter counts were loaded for the rankings; the captures cover FwpmFilterEnum0, and the other values need fault injection into the base filtering engine."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "value": "open_wfp_engine",
+      "reason": "Names the WFP API or step that failed while filter counts were loaded for the rankings; the captures cover FwpmFilterEnum0, and the other values need fault injection into the base filtering engine."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "value": "create_wfp_enum_handle",
+      "reason": "Names the WFP API or step that failed while filter counts were loaded for the rankings; the captures cover FwpmFilterEnum0, and the other values need fault injection into the base filtering engine."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/10/then/properties/operation",
+      "value": "enumerate_wfp_objects",
+      "reason": "Names the WFP API or step that failed while filter counts were loaded for the rankings; the captures cover FwpmFilterEnum0, and the other values need fault injection into the base filtering engine."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/15/then/properties/operation",
+      "value": "FwpmEngineOpen0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/15/then/properties/operation",
+      "value": "FwpmCalloutCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/15/then/properties/operation",
+      "value": "FwpmSubLayerCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/15/then/properties/operation",
+      "value": "FwpmProviderCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/15/then/properties/operation",
+      "value": "FwpmFilterCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/16/then/properties/operation",
+      "value": "StartTraceW",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/16/then/properties/operation",
+      "value": "EnableTraceEx",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/16/then/properties/operation",
+      "value": "ControlTraceW",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/16/then/properties/operation",
+      "value": "read_callout_driver_names",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmEngineOpen0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmCalloutCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmSubLayerCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmProviderCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmFilterCreateEnumHandle0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmCalloutEnum0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmSubLayerEnum0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmProviderEnum0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/17/then/properties/operation",
+      "value": "FwpmFilterEnum0",
+      "reason": "Written only inside the data of an envelope-only command (analyze_wfp, list_app_packages or analyze_app_package_rules); covered when batch 4b validates that data."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "parse_arguments",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "list_app_packages",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "analyze_app_package_rules",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "load_configuration",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "remove_wfp_callout_filters",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "clean_rules",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "analyze_inbound_rules",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "listen_wfp_events",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "listen_tcpip_events",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/properties/operation",
+      "value": "derive_app_container_sid",
+      "reason": "Written when an app-container SID derivation fails without an API error (for example std::bad_alloc); the captures name DeriveAppContainerSidFromAppContainerName or ConvertSidToStringSidW."
     }
   ]
 }

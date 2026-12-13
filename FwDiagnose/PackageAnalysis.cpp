@@ -76,7 +76,8 @@ PrintPackageAnalysis(const PackageAnalysis& analysis, AnalysisOutput output)
 	if (FAILED(analysis.packagesLoadResult))
 	{
 		return std::format(
-		    L"  * Skipping the app-package analysis: installed packages could not be loaded (0x{:08X})\n",
+		    L"  * Skipping the app-package analysis: installed packages could not be loaded: {} failed (0x{:08X})\n",
+		    GetAppPackagesLoadOperation(analysis.packagesLoadOperation),
 		    static_cast<uint32_t>(analysis.packagesLoadResult));
 	}
 

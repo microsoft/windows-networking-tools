@@ -60,6 +60,8 @@ struct PackageAnalysis
 {
 	// a failure means the installed packages could not be loaded, so no rule was checked
 	HRESULT packagesLoadResult{S_OK};
+	// the API whose failure is packagesLoadResult, a static literal; nullptr when none did
+	PCWSTR packagesLoadOperation{};
 	size_t packageIdRuleCount{};
 	size_t packageFamilyNameRuleCount{};
 	// true when a counted rule with a package family name has no package ID because its derivation failed

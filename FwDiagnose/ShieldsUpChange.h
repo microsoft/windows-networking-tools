@@ -11,6 +11,7 @@
 
 #include <Windows.h>
 #include <icftypes.h>
+#include <wil/result_macros.h>
 
 #include "ProfileJsonReport.h"
 
@@ -30,6 +31,20 @@ enum class ShieldsUpSetOperation : uint8_t
 	CreatePolicy,
 	PutBlockAllInboundTraffic
 };
+
+// the API a set operation calls, as the console and the JSON report name it
+inline PCWSTR
+ShieldsUpSetOperationName(ShieldsUpSetOperation operation)
+{
+	switch (operation)
+	{
+	case ShieldsUpSetOperation::CreatePolicy:
+		return L"CoCreateInstance(NetFwPolicy2)";
+	case ShieldsUpSetOperation::PutBlockAllInboundTraffic:
+		return L"INetFwPolicy2::put_BlockAllInboundTraffic";
+	}
+	THROW_HR_MSG(E_UNEXPECTED, "Unknown Shields Up set operation.");
+}
 
 // whether the readback after the change reported the profile's Shields-Up value
 enum class ShieldsUpObservation : uint8_t

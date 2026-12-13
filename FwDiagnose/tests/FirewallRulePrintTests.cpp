@@ -817,7 +817,7 @@ TestPackageAnalysisWithNoPackageRules()
 	rule.wszPackageId = g_missing_package_id;
 	std::vector<NormalizedFirewallRule> rules;
 	rules.emplace_back(&rule, FW_BINARY_VERSION_33);
-	const auto failed = AnalyzePackageRules(rules, E_ACCESSDENIED, InstalledPackageLookups(lookupCount), {});
+	auto failed = AnalyzePackageRules(rules, E_ACCESSDENIED, InstalledPackageLookups(lookupCount), {});
 	Check(lookupCount == 0, "no package is looked up when the installed packages could not be loaded");
 	Check(
 	    failed.packageIdRuleCount == 0 && failed.missingPackageRules.empty() && !rules[0].missing_package_id &&
@@ -825,8 +825,15 @@ TestPackageAnalysisWithNoPackageRules()
 	    "no rule is counted or flagged when the installed packages could not be loaded");
 	Check(
 	    PrintPackageAnalysis(failed, AnalysisOutput::Verbose) ==
-	        L"  * Skipping the app-package analysis: installed packages could not be loaded (0x80070005)\n",
-	    "a load failure prints only the skip line with an 8-digit error code");
+	        L"  * Skipping the app-package analysis: installed packages could not be loaded: load_app_packages failed "
+	        L"(0x80070005)\n",
+	    "a load failure without a failed API prints only the skip line, with the step and an 8-digit error code");
+	failed.packagesLoadOperation = L"IPackageManager::FindPackages";
+	Check(
+	    PrintPackageAnalysis(failed, AnalysisOutput::Verbose) ==
+	        L"  * Skipping the app-package analysis: installed packages could not be loaded: "
+	        L"IPackageManager::FindPackages failed (0x80070005)\n",
+	    "a load failure names the API that failed");
 }
 
 void
@@ -930,7 +937,7 @@ wchar_t g_no_profile_rule_name[] = L"No profile rule";
 
 constexpr PCWSTR UserOwnerSummaryHeader = L"  * Summary of SID owner analysis of firewall rules:\n";
 constexpr PCWSTR UserOwnerSkipLine =
-    L"  * Skipping the local-profile check: local profiles could not be read (0x80070005)\n";
+    L"  * Skipping the local-profile check: local profiles could not be read: RegOpenKeyExW failed (0x80070005)\n";
 
 std::wstring
 UserOwnerCounts(size_t ownerRules, size_t unresolvedRules)
@@ -975,14 +982,23 @@ TestUserOwnerAnalysisWithNoOwnerRules()
 	    !rules[0].successfully_resolved_user_name_with_local_profile.has_value() && !rules[0].unresolve_user_sid,
 	    "a rule without an owner is not flagged");
 
-	const auto failed =
-	    AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Failed, .readResult = E_ACCESSDENIED});
+	const auto failed = AnalyzeUserOwnerRules(
+	    rules,
+	    {.check = LocalProfileCheck::Failed, .readResult = E_ACCESSDENIED, .readOperation = L"RegOpenKeyExW"});
 	Check(
 	    PrintUserOwnerAnalysis(failed, AnalysisOutput::Summary) == UserOwnerSkipLine,
-	    "the summary prints only the skip line when the profiles could not be read");
+	    "the summary prints only the skip line, naming the API that failed, when the profiles could not be read");
 	Check(
 	    PrintUserOwnerAnalysis(failed, AnalysisOutput::Verbose) == UserOwnerSkipLine + UserOwnerCounts(0, 0),
 	    "verbose output prints the skip line and counts without the local-profile count");
+
+	const auto failedWithoutApi =
+	    AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Failed, .readResult = E_OUTOFMEMORY});
+	Check(
+	    PrintUserOwnerAnalysis(failedWithoutApi, AnalysisOutput::Summary) ==
+	        L"  * Skipping the local-profile check: local profiles could not be read: read_profile_list failed "
+	        L"(0x8007000E)\n",
+	    "a profile list failure outside an API call names the step");
 }
 
 void
@@ -1079,8 +1095,9 @@ TestUserOwnerAnalysisWithEveryKindOfOwnerRule()
 	            L"     SID:  'S-1-5-21-1-2-3-1003' (bob)  [(no Rule Name) RuleId:  {USER-RULE-5}]\n",
 	    "verbose output lists unresolved owners, then owners without a local profile");
 
-	const auto failed =
-	    AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Failed, .readResult = E_ACCESSDENIED});
+	const auto failed = AnalyzeUserOwnerRules(
+	    rules,
+	    {.check = LocalProfileCheck::Failed, .readResult = E_ACCESSDENIED, .readOperation = L"RegOpenKeyExW"});
 	Check(
 	    failed.unresolvedSidRules.size() == 2 && failed.missingLocalProfileRules.empty(),
 	    "unresolved owners are still reported when the profiles could not be read");
@@ -1631,7 +1648,7 @@ TestFilterRankingsGroupAndOrderRuleNames()
 		return FilterCounts{0, 3};
 	};
 
-	const auto summary = AnalyzeFilterRankings(rules, S_OK, AnalysisOutput::Summary, counter);
+	const auto summary = AnalyzeFilterRankings(rules, S_OK, nullptr, AnalysisOutput::Summary, counter);
 	Check(calls == 5, "filters are counted once per rule name, even when rules sharing a name are not adjacent");
 	Check(summary.limit == 3, "the summary rankings hold 3 rule names");
 	Check(
@@ -1656,7 +1673,7 @@ TestFilterRankingsGroupAndOrderRuleNames()
 	                                    L"    [7 conditions] 'gamma'\n",
 	    "the summary rankings print each rule name once, with the rule count only when it is shared");
 
-	const auto verbose = AnalyzeFilterRankings(rules, S_OK, AnalysisOutput::Verbose, counter);
+	const auto verbose = AnalyzeFilterRankings(rules, S_OK, nullptr, AnalysisOutput::Verbose, counter);
 	Check(
 	    verbose.limit == 10 && RankedNames(verbose.byFilterCount) == L"gamma;alpha;beta;delta;" &&
 	        RankedNames(verbose.byFilterConditionCount) == L"beta;delta;gamma;epsilon;",
@@ -1684,22 +1701,29 @@ TestFilterRankingsWithoutFilters()
 		return FilterCounts{};
 	};
 
-	const auto failed = AnalyzeFilterRankings(rules, E_ACCESSDENIED, AnalysisOutput::Summary, counter);
+	const auto failed =
+	    AnalyzeFilterRankings(rules, E_ACCESSDENIED, L"FwpmFilterEnum0", AnalysisOutput::Summary, counter);
 	Check(
 	    calls == 0 && failed.byFilterCount.empty() && failed.byFilterConditionCount.empty(),
 	    "nothing is ranked when the WFP filters could not be read");
 	Check(
-	    PrintFilterRankings(failed) ==
-	        L"\n  * Skipping the filter rankings: WFP filters could not be read (0x80070005)\n",
-	    "a filter-read failure is reported instead of empty rankings");
+	    PrintFilterRankings(failed) == L"\n  * Skipping the filter rankings: WFP filters could not be read: "
+	                                   L"FwpmFilterEnum0 failed (0x80070005)\n",
+	    "a filter-read failure is reported, naming the API that failed, instead of empty rankings");
+	const auto failedWithoutApi =
+	    AnalyzeFilterRankings(rules, E_OUTOFMEMORY, nullptr, AnalysisOutput::Summary, counter);
+	Check(
+	    PrintFilterRankings(failedWithoutApi) == L"\n  * Skipping the filter rankings: WFP filters could not be read: "
+	                                             L"enumerate_wfp_objects failed (0x8007000E)\n",
+	    "a filter-read failure with no API names the step");
 
-	const auto noFilters = AnalyzeFilterRankings(rules, S_OK, AnalysisOutput::Verbose, counter);
+	const auto noFilters = AnalyzeFilterRankings(rules, S_OK, nullptr, AnalysisOutput::Verbose, counter);
 	Check(
 	    noFilters.byFilterCount.empty() && noFilters.byFilterConditionCount.empty() &&
 	        PrintFilterRankings(noFilters).empty(),
 	    "nothing is printed when no rule name has filters");
 
-	const auto noRules = AnalyzeFilterRankings({}, S_OK, AnalysisOutput::Summary, counter);
+	const auto noRules = AnalyzeFilterRankings({}, S_OK, nullptr, AnalysisOutput::Summary, counter);
 	Check(
 	    noRules.byFilterCount.empty() && PrintFilterRankings(noRules).empty(),
 	    "nothing is printed for a store without rules");
@@ -1841,8 +1865,8 @@ TestFilterRankingsOrderSameNameRuleIds()
 	};
 
 	const std::vector<PCWSTR> expected{nullptr, g_order_rule_ids[1], g_order_rule_ids[2]};
-	const auto forward = AnalyzeFilterRankings(rules, S_OK, AnalysisOutput::Summary, counter);
-	const auto reversed = AnalyzeFilterRankings(reversed_rules, S_OK, AnalysisOutput::Summary, counter);
+	const auto forward = AnalyzeFilterRankings(rules, S_OK, nullptr, AnalysisOutput::Summary, counter);
+	const auto reversed = AnalyzeFilterRankings(reversed_rules, S_OK, nullptr, AnalysisOutput::Summary, counter);
 	Check(
 	    !forward.byFilterCount.empty() && forward.byFilterCount[0].ruleIds == expected &&
 	        !reversed.byFilterCount.empty() && reversed.byFilterCount[0].ruleIds == expected,
@@ -3720,7 +3744,7 @@ TestApplicationAnalysisWithUncheckedApplication()
 	rules[0].local_application_exists.reset();
 	rules[0].local_application_lookup_error = S_OK;
 	rules[0].local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
-	rules[0].local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+	rules[0].local_application_failure_string = "ExpandEnvironmentStringsW failed (0x80070008)";
 
 	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
 	Check(analysis.applicationRuleCount == 1, "an unchecked application rule is still an application rule");
@@ -3743,7 +3767,7 @@ TestApplicationAnalysisWithUncheckedApplication()
 	                            L"   - count of rules with an application exe referencing non-existing file: 0\n";
 	const std::wstring unchecked =
 	    L"   - count of rules with an application exe that could not be checked: 1\n"
-	    L"     Application-exe:  'C:\\FwDiagnoseTest-unchecked\\app.exe'  (Failed to expand environment variables "
+	    L"     Application-exe:  'C:\\FwDiagnoseTest-unchecked\\app.exe'  (ExpandEnvironmentStringsW failed "
 	    L"(0x80070008)) [Rule Name:  unchecked rule]\n";
 	Check(
 	    PrintApplicationAnalysis(analysis, AnalysisOutput::Summary) == counts + unchecked,
@@ -3787,7 +3811,7 @@ TestFileLookupFailureKind()
 //
 // TestUserOwnerLookupFailureKind
 //
-// Item 14.3: an owner is unresolved only when ConvertStringSidToSid rejects the string (ERROR_INVALID_SID or
+// Item 14.3: an owner is unresolved only when ConvertStringSidToSidW rejects the string (ERROR_INVALID_SID or
 // ERROR_INVALID_PARAMETER) or LookupAccountSidW finds no account (ERROR_NONE_MAPPED); any other error, or an
 // expected error from the other step, means the owner was not checked.
 //
@@ -3818,7 +3842,7 @@ TestUserOwnerLookupFailureKind()
 	}
 	Check(
 	    GetUserOwnerLookupFailureKind(InvalidSidString, E_OUTOFMEMORY) == LookupFailureKind::OperationalError,
-	    "E_OUTOFMEMORY from ConvertStringSidToSid is an operational error");
+	    "E_OUTOFMEMORY from ConvertStringSidToSidW is an operational error");
 }
 
 wchar_t g_operational_app_rule_id[] = L"{APP-OPERATIONAL}";
@@ -3852,7 +3876,7 @@ TestApplicationAnalysisOperationalLookupError()
 	rules[2].local_application_exists.reset();
 	rules[2].local_application_lookup_error = S_OK;
 	rules[2].local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
-	rules[2].local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+	rules[2].local_application_failure_string = "ExpandEnvironmentStringsW failed (0x80070008)";
 
 	Check(
 	    !rules[0].local_application_exists.has_value() &&
@@ -3890,7 +3914,7 @@ TestApplicationAnalysisOperationalLookupError()
 	    L"   - count of rules with an application exe that could not be checked: 2\n"
 	    L"     Application-exe:  '\\\\fwdiagnose-test-server\\share\\app.exe'  (FindFirstFileExW failed "
 	    L"(0x80070035)) [Rule Name:  unchecked app rule]\n"
-	    L"     Application-exe:  'C:\\FwDiagnoseTest-unchecked\\app.exe'  (Failed to expand environment variables "
+	    L"     Application-exe:  'C:\\FwDiagnoseTest-unchecked\\app.exe'  (ExpandEnvironmentStringsW failed "
 	    L"(0x80070008)) [(no Rule Name) RuleId:  {APP-EXPAND}]\n";
 	const std::wstring missing =
 	    L"   - rules with an application exe referencing non-existing file:\n"
@@ -3976,7 +4000,7 @@ wchar_t g_unchecked_owner_rule_name[] = L"Unchecked owner rule";
 //
 // Sets the owners of five rules, after normalization so no account is looked up, and records their lookups as
 // production does: {OWN-LOOKUP} LookupAccountSidW failed with RPC_S_SERVER_UNAVAILABLE; {OWN-UNMAPPED} has no
-// account (ERROR_NONE_MAPPED); {OWN-CONVERT} ConvertStringSidToSid failed with E_OUTOFMEMORY; {OWN-DELETED} is
+// account (ERROR_NONE_MAPPED); {OWN-CONVERT} ConvertStringSidToSidW failed with E_OUTOFMEMORY; {OWN-DELETED} is
 // {OWN-LOOKUP}'s state on a rule already deleted; {OWN-NONE} has an owner that was not looked up.
 //
 // Parameters:
@@ -4013,7 +4037,7 @@ SetOperationalOwnerResults(std::vector<FW_RULE>& fw_rules, std::vector<Normalize
 //
 // TestUserOwnerAnalysisOperationalLookupError
 //
-// Item 14.3: an owner whose LookupAccountSidW or ConvertStringSidToSid failed operationally is unchecked, counted,
+// Item 14.3: an owner whose LookupAccountSidW or ConvertStringSidToSidW failed operationally is unchecked, counted,
 // and not flagged unresolved; an owner with no account stays unresolved; a deleted rule and an owner that was not
 // looked up are not counted. The summary prints the unchecked owners with the failed API.
 //
@@ -4033,7 +4057,7 @@ TestUserOwnerAnalysisOperationalLookupError()
 	    !rules[0].successfully_resolved_user_name.has_value() &&
 	        rules[0].resolve_name_failure_string == "LookupAccountSidW failed (0x800706BA)" &&
 	        !rules[2].successfully_resolved_user_name.has_value() &&
-	        rules[2].resolve_name_failure_string == "ConvertStringSidToSid failed (0x8007000E)",
+	        rules[2].resolve_name_failure_string == "ConvertStringSidToSidW failed (0x8007000E)",
 	    "an operational owner lookup error leaves the owner unchecked, naming the failed API");
 	Check(
 	    rules[1].successfully_resolved_user_name == false &&
@@ -4064,7 +4088,7 @@ TestUserOwnerAnalysisOperationalLookupError()
 	    L"   - count of rules with LocalUserOwner SID that could not be checked: 2\n"
 	    L"     Unchecked SID:  'S-1-5-21-1-2-3-3001'  (LookupAccountSidW failed (0x800706BA))  "
 	    L"[Rule Name:  unchecked owner rule]\n"
-	    L"     Unchecked SID:  'S-1-5-21-1-2-3-3003'  (ConvertStringSidToSid failed (0x8007000E))  "
+	    L"     Unchecked SID:  'S-1-5-21-1-2-3-3003'  (ConvertStringSidToSidW failed (0x8007000E))  "
 	    L"[(no Rule Name) RuleId:  {OWN-CONVERT}]\n";
 	Check(
 	    PrintUserOwnerAnalysis(analysis, AnalysisOutput::Summary) == UserOwnerCounts(3, 1) + unchecked,
@@ -4167,7 +4191,7 @@ TestCleanupSkipsOperationalLookupFailures()
 	      "S-1-5-21-1-2-3-3003",
 	      "{OWN-CONVERT}",
 	      "LookupAccountSidW",
-	      "ConvertStringSidToSid"})
+	      "ConvertStringSidToSidW"})
 	{
 		Check(
 		    printed.find(text) == std::string::npos,
@@ -5387,7 +5411,7 @@ TestRuleTextCannotForgeConsoleLines()
 			     .reason = UserOwnerResolveFailure::InvalidSidString,
 			     .error = HRESULT_FROM_WIN32(ERROR_INVALID_SID),
 			     .displayName = text_of(0, kind),
-			     .failureText = "ConvertStringSidToSid failed (0x80070539)",
+			     .failureText = "ConvertStringSidToSidW failed (0x80070539)",
 			     .packageIdentity = std::nullopt});
 			analysis.missingLocalProfileRules.push_back(
 			    {.ruleId = text_of(1, kind),
@@ -6190,7 +6214,7 @@ TestRuleTextInFindingPrinters()
 		rule.local_application_exists.reset();
 		rule.local_application_lookup_error = S_OK;
 		rule.local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
-		rule.local_application_failure_string = "Failed to expand environment variables (0x80070008)";
+		rule.local_application_failure_string = "ExpandEnvironmentStringsW failed (0x80070008)";
 		rule.successfully_resolved_user_name = false;
 		rule.resolve_name_failure_string = "Not a SID string";
 	}
@@ -6579,6 +6603,7 @@ GetRuleTextKeyOutcome(const std::vector<FW_RULE>& fw_rules, const RuleTextResolv
 	const auto rankings = AnalyzeFilterRankings(
 	    rules,
 	    S_OK,
+	    nullptr,
 	    AnalysisOutput::Verbose,
 	    [&outcome](const NormalizedString& name)
 	    {
@@ -6840,11 +6865,11 @@ TestAppPackageInventorySidDiagnostics()
 		const auto& diagnostic = result.diagnostics[0];
 		Check(
 		    diagnostic.code == L"app_container_sid_not_derived" &&
-		        diagnostic.operation == L"derive_app_container_sid" && diagnostic.error == sidError &&
+		        diagnostic.operation == L"DeriveAppContainerSidFromAppContainerName" && diagnostic.error == sidError &&
 		        diagnostic.subjectProperty == (familyName ? L"packageFamilyName" : L"packageFullName") &&
 		        diagnostic.packageName == (familyName ? valid.familyName : valid.fullName) &&
 		        diagnostic.severity == (familyName ? AppPackageInventoryDiagnosticSeverity::Error
-		                                          : AppPackageInventoryDiagnosticSeverity::Info),
+		                                           : AppPackageInventoryDiagnosticSeverity::Info),
 		    familyName ? "family-name SID failure has its package-family subject and error severity"
 		               : "full-name SID failure has its package-full-name subject and info severity");
 	}
@@ -7889,6 +7914,20 @@ TestWfpPartialCalloutEnumeration()
 	        lines[tail + 1] ==
 	            L"        - filter id 1 : [filter name: collected] [layer: LAYER_A1] [sublayer: Contoso sublayer]\n",
 	    "after a partial callout enumeration the console lists the third-party callout and its filters");
+	const auto undetermined = std::format(
+	    L"  ** WARNING: Filter uncollected references a callout that was not collected; whether it is present could "
+	    L"not "
+	    L"be determined: {}\n",
+	    GuidToString(WfpMissingCallout));
+	Check(
+	    FindWfpLine(lines, undetermined) < lines.size() && std::ranges::none_of(
+	                                                           lines,
+	                                                           [](const std::wstring& line)
+	                                                           {
+		                                                           return line.find(L"not present on the system") !=
+		                                                                  std::wstring::npos;
+	                                                           }),
+	    "after a partial callout enumeration the console does not claim an uncollected callout is absent");
 
 	const auto driverNames = AnalyzeWfpFixture(
 	    fixture,
@@ -8184,8 +8223,8 @@ TestApplyShieldsUpChangePolicyCreationFailure()
 	}
 }
 
-// Shields Up behavior 3: the set lines are byte for byte the printf lines FirewallRules.cpp printed before (one per
-// profile, in order): lowercase hex with no padding, and the Public, Private and Domain names
+// Shields Up behavior 3: one set line per profile, in order, with the Public, Private and Domain names; a failure line
+// names the API that failed, the same string the JSON report's operation carries
 void
 TestShieldsUpChangeConsoleLines()
 {
@@ -8197,11 +8236,12 @@ TestShieldsUpChangeConsoleLines()
 	    MakeShieldsUpProfileChange(NET_FW_PROFILE2_DOMAIN, ShieldsUpSetStatus::Succeeded, S_OK)};
 	const std::vector<std::wstring> expectedEnabled{
 	    L" ** Successfully set BlockAllInboundTraffic to true for profile Public\n",
-	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x8000ffff) **\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private: INetFwPolicy2::put_BlockAllInboundTraffic "
+	    L"failed (0x8000FFFF) **\n",
 	    L" ** Successfully set BlockAllInboundTraffic to true for profile Domain\n"};
 	Check(
 	    GetShieldsUpChangeConsoleLines(enabledResult) == expectedEnabled,
-	    "the Shields Up set lines for true and a failure match the earlier printf lines");
+	    "the Shields Up set lines for true name put_BlockAllInboundTraffic for a failed set");
 
 	ShieldsUpChangeResult disabledResult;
 	disabledResult.requestedState = false;
@@ -8215,12 +8255,13 @@ TestShieldsUpChangeConsoleLines()
 	const std::vector<std::wstring> expectedDisabled{
 	    L" ** Successfully set BlockAllInboundTraffic to false for profile Domain\n",
 	    L" ** Successfully set BlockAllInboundTraffic to false for profile Public\n",
-	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x800706ba) **\n"};
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private: INetFwPolicy2::put_BlockAllInboundTraffic "
+	    L"failed (0x800706BA) **\n"};
 	Check(
 	    GetShieldsUpChangeConsoleLines(disabledResult) == expectedDisabled,
 	    "the Shields Up set lines for false keep the profile order");
 
-	// a failed policy creation prints the same failure line, with the creation HRESULT, for every profile
+	// a failed policy creation names CoCreateInstance, with the creation HRESULT, for every profile
 	ShieldsUpChangeResult createFailed;
 	createFailed.requestedState = true;
 	for (const auto profile : {NET_FW_PROFILE2_PUBLIC, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_DOMAIN})
@@ -8232,26 +8273,15 @@ TestShieldsUpChangeConsoleLines()
 		    ShieldsUpSetOperation::CreatePolicy));
 	}
 	const std::vector<std::wstring> expectedCreateFailed{
-	    L" ** Failed to set BlockAllInboundTraffic for profile Public from INetFwPolicy2 (0x80040154) **\n",
-	    L" ** Failed to set BlockAllInboundTraffic for profile Private from INetFwPolicy2 (0x80040154) **\n",
-	    L" ** Failed to set BlockAllInboundTraffic for profile Domain from INetFwPolicy2 (0x80040154) **\n"};
+	    L" ** Failed to set BlockAllInboundTraffic for profile Public: CoCreateInstance(NetFwPolicy2) failed "
+	    L"(0x80040154) **\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Private: CoCreateInstance(NetFwPolicy2) failed "
+	    L"(0x80040154) **\n",
+	    L" ** Failed to set BlockAllInboundTraffic for profile Domain: CoCreateInstance(NetFwPolicy2) failed "
+	    L"(0x80040154) **\n"};
 	Check(
 	    GetShieldsUpChangeConsoleLines(createFailed) == expectedCreateFailed,
-	    "a failed policy creation prints the failure line for each profile");
-
-	// the expected failure line is what the earlier printf format (FirewallRules.cpp at 2bd5781) produced for an
-	// HRESULT with letters in its hex digits
-	char earlier[200]{};
-	std::snprintf(
-	    earlier,
-	    sizeof(earlier),
-	    " ** Failed to set BlockAllInboundTraffic for profile %hs from INetFwPolicy2 (0x%lx) **\n",
-	    "Private",
-	    E_UNEXPECTED);
-	const std::string_view earlierLine(earlier);
-	Check(
-	    expectedEnabled[1] == std::wstring(earlierLine.begin(), earlierLine.end()),
-	    "the expected failure line is what the earlier %lx printf produced");
+	    "a failed policy creation names CoCreateInstance for each profile");
 	Check(GetShieldsUpChangeConsoleLines(ShieldsUpChangeResult{}).empty(), "no target profile prints no set line");
 }
 

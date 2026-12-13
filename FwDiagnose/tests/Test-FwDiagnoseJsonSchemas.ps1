@@ -1519,6 +1519,13 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
             Test-Mutation $capture 'diagnostic code bogus_code' @(, @('set', [string[]]($first.Segs + 'code'), '"bogus_code"'))
         }
         $appendAt = [string[]]@('diagnostics')
+        # item 15: each code's operation names the APIs (or steps) that code's producer records
+        $allowedOperations = @{}
+        foreach ($rule in @($script:Docs[$CommonFile]['$defs']['diagnostic']['allOf']))
+        {
+            $operation = $rule['then']['properties']['operation']
+            if ($operation) { $allowedOperations[$rule['if']['properties']['code']['const']] = @(if ($operation.Contains('enum')) { $operation['enum'] } else { $operation['const'] }) }
+        }
         foreach ($code in $diagnostics.Keys)
         {
             $sample = $diagnostics[$code]
@@ -1531,6 +1538,13 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
                 $swapped = (Read-JsonNode $sample).Node
                 $swapped['subject'] = (Read-JsonNode $diagnostics[$otherCode]).Node['subject'].DeepClone()
                 Test-Mutation $capture "$code with the subject of $otherCode" @(, @('append', $appendAt, $swapped.ToJsonString()))
+            }
+            $wrongOperation = 'FwpmFilterEnum0', 'IWbemServices::ExecQuery', 'collect_firewall_profiles' | Where-Object { $_ -cnotin $allowedOperations[$code] } | Select-Object -First 1
+            if ($allowedOperations.Contains($code))
+            {
+                $bad = (Read-JsonNode $sample).Node
+                $bad['operation'] = [System.Text.Json.Nodes.JsonNode]::Parse((ConvertTo-Json $wrongOperation))
+                Test-Mutation $capture "$code with operation $wrongOperation" @(, @('append', $appendAt, $bad.ToJsonString()))
             }
             if ($code -eq 'referenced_callout_not_found')
             {
@@ -1612,7 +1626,7 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
         if ($lookupEntry)
         {
             Test-Mutation $lookupEntry.Capture "$list file_lookup_failed entry without operation" @(, @('remove', [string[]]($lookupEntry.Found.Segs + 'operation'), $null))
-            Test-Mutation $lookupEntry.Capture "$list file_lookup_failed entry with operation ConvertStringSidToSid" @(, @('set', [string[]]($lookupEntry.Found.Segs + 'operation'), '"ConvertStringSidToSid"'))
+            Test-Mutation $lookupEntry.Capture "$list file_lookup_failed entry with operation ConvertStringSidToSidW" @(, @('set', [string[]]($lookupEntry.Found.Segs + 'operation'), '"ConvertStringSidToSidW"'))
             Test-Mutation $lookupEntry.Capture "$list entry with operation and no reason or error" @(
                 @('remove', [string[]]($lookupEntry.Found.Segs + 'reason'), $null),
                 @('remove', [string[]]($lookupEntry.Found.Segs + 'error'), $null))

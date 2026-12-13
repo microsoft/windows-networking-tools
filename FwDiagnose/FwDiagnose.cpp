@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <cstdio>
 #include <numeric>
 #include <thread>
 #include <vector>
@@ -29,6 +31,8 @@
 
 // set when an exception ended the run, rather than a failure that was reported and recorded
 static bool g_runStoppedByException = false;
+// the step RunFwDiagnose is running, a static literal: an exception that ends the run is reported against it
+static PCWSTR g_runningStep = L"parse_arguments";
 
 // atomic because filters can be restored from the console control handler's thread
 static std::atomic<HRESULT> g_firstOperationFailure{S_OK};
@@ -224,6 +228,7 @@ static int
 RunFwDiagnose(int argc, PCWSTR argv[])
 try
 {
+	g_runningStep = L"parse_arguments";
 	const auto wsa_startup = wil::network::WSAStartup();
 
 	if (argc < 2)
@@ -642,9 +647,10 @@ try
 			    return _wcsicmp(lhs, L"-list-app-packages") == 0;
 		    });
 		args.erase(removed_args.cbegin(), args.end());
+		g_runningStep = L"list_app_packages";
 		LoadAllAppPackages();
 		PrintAllAppPackages();
-		WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), L"list_app_packages", L"inventory");
+		WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), JsonCommand::ListAppPackages);
 		RecordOperationFailure(GetAppPackagesLoadResult());
 		return FirstOperationFailure();
 	}
@@ -663,6 +669,7 @@ try
 			    return _wcsicmp(lhs, L"-analyze-app-package-rules") == 0;
 		    });
 		args.erase(removed_args.cbegin(), args.end());
+		g_runningStep = L"analyze_app_package_rules";
 		LoadAllAppPackages();
 		LoadFirewallRules();
 		AnalyzeFirewallRulesReferencingAppPackages();
@@ -683,6 +690,7 @@ try
 	}
 
 	// load Firewall, WFP, and AppContainer details
+	g_runningStep = L"load_configuration";
 	auto wfp_thread = std::thread{[]
 	                              {
 		                              LoadWfpCallouts();
@@ -697,6 +705,7 @@ try
 	if (RemoveWfpCalloutFiltersEnabled())
 	{
 		wfp_thread.join();
+		g_runningStep = L"remove_wfp_callout_filters";
 		TemporarilyRemoveWfpCalloutFilters();
 		return FirstOperationFailure();
 	}
@@ -723,32 +732,38 @@ try
 
 	if (AnalyzeRulesEnabled() || CleanBrokenRulesEnabled())
 	{
-		ProcessFirewallPolicy(CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules");
+		g_runningStep = CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules";
+		ProcessFirewallPolicy(CleanBrokenRulesEnabled() ? JsonCommand::CleanRules : JsonCommand::AnalyzeRules);
 		ProcessFirewallRules();
 	}
 
 	if (AnalyzeInboundRulesEnabled())
 	{
+		g_runningStep = L"analyze_inbound_rules";
 		ProcessInboundRules();
 	}
 
 	if (TurnOnShieldsUpSet() || TurnOffShieldsUpSet())
 	{
+		g_runningStep = L"change_shields_up";
 		ProcessShieldsUp();
 	}
 
 	if (WfpOutputEnabled())
 	{
+		g_runningStep = L"analyze_wfp";
 		OutputWfpDetails();
 	}
 
 	if (WfpEventEnumerationEnabled())
 	{
+		g_runningStep = L"listen_wfp_events";
 		ListenForWfpNetEvents();
 	}
 
 	if (TcpipEventEnumerationEnabled())
 	{
+		g_runningStep = L"listen_tcpip_events";
 		ListenForTcpipEvents();
 	}
 
@@ -757,17 +772,22 @@ try
 catch (const wil::ResultException& ex)
 {
 	std::printf(
-	    "\n*** An error occurred (0x%lx): %hs\n",
-	    ex.GetErrorCode(),
+	    "\n*** The run stopped: %ls failed (0x%08X): %hs\n",
+	    g_runningStep,
+	    static_cast<uint32_t>(ex.GetErrorCode()),
 	    ex.what()); // NOLINT(clang-diagnostic-format)
-	RecordProfileJsonFailure(nullptr, ex.GetErrorCode(), ex.what());
+	RecordReportJsonFailure(ex.GetErrorCode(), g_runningStep, ex.what());
 	g_runStoppedByException = true;
 	return ex.GetErrorCode();
 }
 catch (const std::exception& ex)
 {
-	std::printf("\n*** An error occurred: %hs\n", ex.what());
-	RecordProfileJsonFailure(nullptr, HRESULT_FROM_WIN32(ERROR_INTERNAL_ERROR), ex.what());
+	std::printf(
+	    "\n*** The run stopped: %ls failed (0x%08X): %hs\n",
+	    g_runningStep,
+	    static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_INTERNAL_ERROR)),
+	    ex.what());
+	RecordReportJsonFailure(HRESULT_FROM_WIN32(ERROR_INTERNAL_ERROR), g_runningStep, ex.what());
 	g_runStoppedByException = true;
 	return ERROR_INTERNAL_ERROR;
 }
