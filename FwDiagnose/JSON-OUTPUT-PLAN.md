@@ -2,7 +2,7 @@
 
 ## Current status and next steps
 
-Last updated 2026-12-11 (Batch A implemented on top of `a2fdee0`, reviewed and validated; uncommitted, awaiting the user's commit: Review 14d), on branch `khorton/FirewallRuleAnalysis`. Item 14.0 is committed as `ede704e` (Review 14b). Before it, the latest code commit is `9865e15`, JSON Schema batch 4a and the `RuleStatusAnalysis` module (Review 14a), committed after its full review passed. It follows `2e24b04`, which creates the Shields Up policy object with `wil::CoCreateInstance`, and `96dda2b`, which adds the Shields Up change JSON output (Review 13). Earlier history is in [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md).
+Last updated 2026-12-12: Batch A, the JSON writer refactor (passes 1-2) and Batch B are committed and pushed (latest `15c262d`); the next step is Pass 4 (R8 + Batch C), see [RESUME.md](RESUME.md). Older status: Batch A was implemented on top of `a2fdee0`, reviewed and validated; uncommitted, awaiting the user's commit: Review 14d), on branch `khorton/FirewallRuleAnalysis`. Item 14.0 is committed as `ede704e` (Review 14b). Before it, the latest code commit is `9865e15`, JSON Schema batch 4a and the `RuleStatusAnalysis` module (Review 14a), committed after its full review passed. It follows `2e24b04`, which creates the Shields Up policy object with `wil::CoCreateInstance`, and `96dda2b`, which adds the Shields Up change JSON output (Review 13). Earlier history is in [JSON-OUTPUT-PLAN-ARCHIVE.md](JSON-OUTPUT-PLAN-ARCHIVE.md).
 
 ### Where we left off
 
