@@ -1,0 +1,607 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/analyze-inbound-rules.schema.json",
+  "title": "FwDiagnose JSON report: analyze_inbound_rules data",
+  "description": "The data of an analyze_inbound_rules result: for each store, its inbound allow rules grouped by the profiles they apply to.",
+  "$defs": {
+    "data": {
+      "type": "object",
+      "properties": {
+        "stores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/inboundStore"
+          }
+        }
+      },
+      "required": [
+        "stores"
+      ],
+      "additionalProperties": false
+    },
+    "inboundStore": {
+      "description": "A store not present has a section with zero counts. A store whose rules were not collected has no section. An analysis interrupted by an error is marked partial (or failed when no record had been written) with a store_analysis_interrupted diagnostic.",
+      "type": "object",
+      "properties": {
+        "store": {
+          "$ref": "common.schema.json#/$defs/storeName"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "not_present",
+            "not_collected",
+            "failed",
+            "partial"
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        },
+        "inboundRuleAnalysis": {
+          "$ref": "#/$defs/inboundRuleAnalysis"
+        },
+        "ruleTextResolutionFailures": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/ruleTextResolutionFailure"
+          }
+        },
+        "propertyFailures": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/propertyFailure"
+          }
+        }
+      },
+      "required": [
+        "store",
+        "displayName",
+        "status",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "inboundRuleAnalysis"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "completed",
+                  "not_present",
+                  "partial"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "description": "A store that is not present has no rules, so neither failure list is written.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_present"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "ruleTextResolutionFailures"
+                  ]
+                },
+                {
+                  "required": [
+                    "propertyFailures"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "description": "A completed store has no partial analysis and no failure.",
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "inboundRuleAnalysis": {
+                "properties": {
+                  "status": {
+                    "const": "completed"
+                  }
+                }
+              },
+              "ruleTextResolutionFailures": {
+                "maxItems": 0
+              },
+              "propertyFailures": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "inboundRuleAnalysis": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial"
+          ]
+        },
+        "comparisonPolicy": {
+          "description": "How rules are compared with the public profile's rules: every field but the ignored ones, as text without regard to case, and only rules with the same target.",
+          "const": {
+            "matchedClassification": "includes_public",
+            "ignoredFields": [
+              "ruleId",
+              "name",
+              "description",
+              "schemaVersion",
+              "profiles",
+              "enabled"
+            ],
+            "sameTargetCategory": true,
+            "additionallyIgnored": [
+              {
+                "classification": "private_only",
+                "fields": [
+                  "localSubnetAddressKeyword"
+                ]
+              }
+            ]
+          }
+        },
+        "totalRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "excludedDeletedRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/inboundGroup"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "comparisonPolicy",
+        "totalRuleCount",
+        "excludedDeletedRuleCount",
+        "groups"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "status": {
+            "const": "completed"
+          }
+        }
+      },
+      "then": {
+        "description": "An entry with a failed derivation makes the analysis partial: a completed analysis has none.",
+        "properties": {
+          "groups": {
+            "not": {
+              "contains": {
+                "required": [
+                  "ruleLists"
+                ],
+                "properties": {
+                  "ruleLists": {
+                    "contains": {
+                      "required": [
+                        "rules"
+                      ],
+                      "properties": {
+                        "rules": {
+                          "contains": {
+                            "$ref": "#/$defs/inboundEntryWithFailedDerivation"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "inboundGroup": {
+      "type": "object",
+      "properties": {
+        "classification": {
+          "enum": [
+            "private_only",
+            "includes_domain",
+            "includes_public",
+            "equivalent_to_public"
+          ]
+        },
+        "ruleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "enabledRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "allowRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "allowBypassRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "applicationRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "systemRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "serviceRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "noApplicationOrServiceRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "localUserRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "onlyMatchesIgnoredLocalSubnetCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "ruleLists": {
+          "description": "One list per target that has rules, in target order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/inboundRuleList"
+          }
+        }
+      },
+      "required": [
+        "classification",
+        "ruleCount",
+        "enabledRuleCount",
+        "disabledRuleCount",
+        "allowRuleCount",
+        "allowBypassRuleCount",
+        "applicationRuleCount",
+        "systemRuleCount",
+        "serviceRuleCount",
+        "noApplicationOrServiceRuleCount",
+        "localUserRuleCount"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "classification": {
+            "const": "equivalent_to_public"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "onlyMatchesIgnoredLocalSubnetCount"
+        ],
+        "properties": {
+          "ruleLists": {
+            "items": {
+              "properties": {
+                "rules": {
+                  "items": {
+                    "required": [
+                      "matchedPublicRules"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "onlyMatchesIgnoredLocalSubnetCount"
+          ]
+        },
+        "properties": {
+          "ruleLists": {
+            "items": {
+              "properties": {
+                "rules": {
+                  "items": {
+                    "not": {
+                      "required": [
+                        "matchedPublicRules"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "inboundRuleList": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "enum": [
+            "application",
+            "system",
+            "service",
+            "no_application_or_service"
+          ]
+        },
+        "rules": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/inboundRule"
+          }
+        }
+      },
+      "required": [
+        "target",
+        "rules"
+      ],
+      "additionalProperties": false
+    },
+    "inboundRule": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "localUserOwnerSid": {
+          "description": "The rule's local user owner SID as the rule stores it; written when the rule has one.",
+          "type": "string",
+          "minLength": 1
+        },
+        "userResolution": {
+          "description": "Written only when the owner lookup failed with an operational error, which left the owner unchecked.",
+          "allOf": [
+            {
+              "$ref": "common.schema.json#/$defs/ruleTextResolution"
+            },
+            {
+              "properties": {
+                "diagnostic": {
+                  "properties": {
+                    "code": {
+                      "const": "local_user_owner_not_resolved"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "action": {
+          "enum": [
+            "allow",
+            "allow_bypass"
+          ]
+        },
+        "targetsLocalUser": {
+          "type": "boolean"
+        },
+        "contents": {
+          "$ref": "#/$defs/ruleContents"
+        },
+        "matchedPublicRules": {
+          "description": "Written only in the equivalent_to_public group.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/matchedPublicRule"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "action",
+        "targetsLocalUser",
+        "contents"
+      ],
+      "dependentRequired": {
+        "userResolution": [
+          "localUserOwnerSid"
+        ]
+      },
+      "unevaluatedProperties": false
+    },
+    "inboundEntryWithFailedDerivation": {
+      "description": "An inbound rule entry with a failed derivation, including an owner lookup that failed operationally.",
+      "$ref": "#/$defs/inboundRule",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+            },
+            {
+              "required": [
+                "userResolution"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "ruleContents": {
+      "description": "The rule fields the comparison uses, as the console prints them.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "localService": {
+          "type": "string"
+        },
+        "application": {
+          "type": "string"
+        },
+        "packageFamilyName": {
+          "type": "string"
+        },
+        "packageId": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "localUserAuthorizationList": {
+          "type": "string"
+        },
+        "localAddressConstraints": {
+          "type": "string"
+        },
+        "remoteAddressConstraints": {
+          "type": "string"
+        },
+        "targetAddressConstraints": {
+          "type": "string"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "localPortConstraints": {
+          "type": "string"
+        },
+        "remotePortConstraints": {
+          "type": "string"
+        },
+        "localPorts": {
+          "type": "string"
+        },
+        "remotePorts": {
+          "type": "string"
+        },
+        "icmpTypeCodeConstraints": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "localService",
+        "application",
+        "packageFamilyName",
+        "packageId",
+        "user",
+        "localUserAuthorizationList",
+        "localAddressConstraints",
+        "remoteAddressConstraints",
+        "targetAddressConstraints",
+        "protocol",
+        "localPortConstraints",
+        "remotePortConstraints",
+        "localPorts",
+        "remotePorts",
+        "icmpTypeCodeConstraints"
+      ],
+      "additionalProperties": false
+    },
+    "matchedPublicRule": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "matchIgnoredLocalSubnet": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled",
+        "matchIgnoredLocalSubnet"
+      ],
+      "unevaluatedProperties": false
+    },
+    "verbose": {
+      "description": "Verbose-only keys, required in a -verbose report.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "inboundRuleAnalysis": {
+                    "properties": {
+                      "groups": {
+                        "items": {
+                          "required": [
+                            "ruleLists"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "description": "Verbose-only keys, forbidden in a report without -verbose.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "inboundRuleAnalysis": {
+                    "properties": {
+                      "groups": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "ruleLists"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

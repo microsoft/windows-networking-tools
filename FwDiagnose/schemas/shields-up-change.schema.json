@@ -1,0 +1,294 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/shields-up-change.schema.json",
+  "title": "FwDiagnose JSON report: shields_up_change data",
+  "description": "The data of a shields_up_change result. Results are created lazily with firewallProfiles (empty until the readback fills it), so an interrupted run writes {firewallProfiles: []}; change is absent until the change is recorded, and resultStatus allows that only with a result status other than completed.",
+  "$defs": {
+    "verbose": {
+      "description": "No verbose-only members."
+    },
+    "summary": {
+      "description": "No members are dropped in summary mode."
+    },
+    "resultBase": {
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "resultStatus": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resultBase"
+        }
+      ],
+      "if": {
+        "properties": {
+          "data": {
+            "required": [
+              "change"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": {
+            "enum": [
+              "partial",
+              "failed"
+            ]
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "firewallProfiles": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/firewallProfile"
+          }
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        }
+      },
+      "required": [
+        "firewallProfiles"
+      ],
+      "additionalProperties": false
+    },
+    "change": {
+      "description": "completed: every set succeeded and every profile was observed; partial: otherwise; failed: every set failed.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed"
+          ]
+        },
+        "setting": {
+          "const": "blockAllInboundTraffic"
+        },
+        "friendlyName": {
+          "const": "Shields-Up"
+        },
+        "requestedState": {
+          "type": "boolean"
+        },
+        "targetProfiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "public",
+              "private",
+              "domain"
+            ]
+          }
+        },
+        "profiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/profileEntry"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "setting",
+        "friendlyName",
+        "requestedState",
+        "targetProfiles",
+        "profiles"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "profiles": {
+                "items": {
+                  "properties": {
+                    "setOutcome": {
+                      "properties": {
+                        "status": {
+                          "const": "failed"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "profiles": {
+                "contains": {
+                  "properties": {
+                    "setOutcome": {
+                      "properties": {
+                        "status": {
+                          "const": "succeeded"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "profileEntry": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "enum": [
+            "public",
+            "private",
+            "domain"
+          ]
+        },
+        "setOutcome": {
+          "$ref": "#/$defs/setOutcome"
+        },
+        "observedState": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "observedStateStatus": {
+          "enum": [
+            "observed",
+            "unavailable",
+            "not_collected"
+          ]
+        },
+        "observedMatchesRequest": {
+          "description": "Whether the observed value equals requestedState; null when the value was not observed.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "profile",
+        "setOutcome",
+        "observedState",
+        "observedStateStatus",
+        "observedMatchesRequest"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "observedStateStatus": {
+                "const": "observed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "observedState": {
+                "type": "boolean"
+              },
+              "observedMatchesRequest": {
+                "type": "boolean"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "observedState": {
+                "type": "null"
+              },
+              "observedMatchesRequest": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "setOutcome": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed"
+          ]
+        },
+        "operation": {
+          "enum": [
+            "CoCreateInstance(NetFwPolicy2)",
+            "INetFwPolicy2::put_BlockAllInboundTraffic"
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/error"
+            }
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "operation",
+        "error"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "succeeded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "error": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "error": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

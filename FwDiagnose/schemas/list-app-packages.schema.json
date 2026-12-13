@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/list-app-packages.schema.json",
+  "title": "FwDiagnose JSON report: list_app_packages data",
+  "description": "The data of a list_app_packages result: the installed-package inventory, defined in analyze-app-package-rules.schema.json. Results are created lazily, so data is {} only when the run was interrupted before the inventory was written; resultStatus allows that only with result status failed.",
+  "$defs": {
+    "verbose": {
+      "description": "No verbose-only members."
+    },
+    "summary": {
+      "description": "No members are dropped in summary mode."
+    },
+    "resultBase": {
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "resultStatus": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resultBase"
+        }
+      ],
+      "if": {
+        "properties": {
+          "data": {
+            "required": [
+              "inventory"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "inventory": {
+          "$ref": "analyze-app-package-rules.schema.json#/$defs/inventory"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
