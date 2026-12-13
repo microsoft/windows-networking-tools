@@ -1733,6 +1733,54 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
     }
     else { Write-Note 'no conformance capture has a not_present inbound store; its item 17 mutations did not run' }
 
+    # Batch C result shapes: what a completed result must carry, and what no result may carry
+    $findResult = { param([string]$Command, [scriptblock]$Filter) Find-FirstNode $conformance @('results', '*') { param($n) (Get-NodeScalar $n['command']) -ceq $Command -and (& $Filter $n) }.GetNewClosure() }
+    $wfpCompleted = & $findResult 'analyze_wfp' { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' -and $n.ContainsKey('data') -and $n['data'].ContainsKey('collection') }
+    if ($wfpCompleted)
+    {
+        Test-Mutation $wfpCompleted.Capture 'completed analyze_wfp with data {}' @(, @('set', [string[]]($wfpCompleted.Found.Segs + 'data'), '{}'))
+        Test-Mutation $wfpCompleted.Capture 'completed analyze_wfp without summary' @(, @('remove', [string[]]($wfpCompleted.Found.Segs + 'data', 'summary'), $null))
+        Test-Mutation $wfpCompleted.Capture 'completed analyze_wfp without collection' @(, @('remove', [string[]]($wfpCompleted.Found.Segs + 'data', 'collection'), $null))
+    }
+    else { Write-Note 'no conformance capture has a completed analyze_wfp result; its Batch C mutations did not run' }
+    $wfpInterrupted = & $findResult 'analyze_wfp' { param($n) (Get-NodeScalar $n['status']) -ceq 'failed' -and $n.ContainsKey('data') -and $n['data'].Count -eq 0 }
+    if ($wfpInterrupted)
+    {
+        Test-Mutation $wfpInterrupted.Capture 'interrupted analyze_wfp with data {}' @(, @('set', [string[]]($wfpInterrupted.Found.Segs + 'data'), '{}')) $true
+        Test-Mutation $wfpInterrupted.Capture 'interrupted analyze_wfp with a partial status and data {}' @(, @('set', [string[]]($wfpInterrupted.Found.Segs + 'status'), '"partial"'))
+    }
+    else { Write-Note 'no conformance capture has an interrupted analyze_wfp result; its Batch C mutations did not run' }
+    $shieldsUpCompleted = & $findResult 'shields_up_change' { param($n) (Get-NodeScalar $n['status']) -ceq 'completed' -and $n['data'].ContainsKey('change') }
+    if ($shieldsUpCompleted)
+    {
+        $changeSegs = [string[]]($shieldsUpCompleted.Found.Segs + 'data', 'change')
+        Test-Mutation $shieldsUpCompleted.Capture 'completed Shields Up result without change' @(, @('remove', $changeSegs, $null))
+        Test-Mutation $shieldsUpCompleted.Capture 'Shields Up change failed beside succeeded outcomes' @(, @('set', [string[]]($changeSegs + 'status'), '"failed"'))
+        Test-Mutation $shieldsUpCompleted.Capture 'Shields Up observedMatchesRequest null while observed' @(, @('set', [string[]]($changeSegs + 'profiles', '0', 'observedMatchesRequest'), 'null'))
+        Test-Mutation $shieldsUpCompleted.Capture 'Shields Up observedMatchesRequest string' @(, @('set', [string[]]($changeSegs + 'profiles', '0', 'observedMatchesRequest'), '"true"'))
+        Test-Mutation $shieldsUpCompleted.Capture 'Shields Up observedStateStatus unavailable with observedMatchesRequest' @(, @('set', [string[]]($changeSegs + 'profiles', '0', 'observedStateStatus'), '"unavailable"'))
+    }
+    else { Write-Note 'no conformance capture has a completed Shields Up result; its Batch C mutations did not run' }
+    $shieldsUpInterrupted = & $findResult 'shields_up_change' { param($n) $n['data'].ContainsKey('firewallProfiles') -and -not $n['data'].ContainsKey('change') -and (Get-NodeScalar $n['status']) -ceq 'partial' }
+    if ($shieldsUpInterrupted)
+    {
+        Test-Mutation $shieldsUpInterrupted.Capture 'partial Shields Up result without change' @(, @('set', [string[]]($shieldsUpInterrupted.Found.Segs + 'status'), '"completed"'))
+    }
+    $summaryCallout = Find-FirstNode $conformance @('results', '*', 'data', 'summary', 'thirdPartyCallouts', '*')
+    if ($summaryCallout)
+    {
+        Test-Mutation $summaryCallout.Capture 'symbolicName in a summary callout' @(, @('set', [string[]]($summaryCallout.Found.Segs + 'symbolicName'), '"x"'))
+    }
+    foreach ($storeStatus in 'completed', 'not_present')
+    {
+        $packageStore = Find-FirstNode $conformance @('results', '*', 'data', 'stores', '*') { param($n) (Get-NodeScalar $n['status']) -ceq $storeStatus -and $n.ContainsKey('packageReferenceAnalysis') -eq ($storeStatus -ceq 'completed') -and -not $n.ContainsKey('analysis') }
+        if ($packageStore -and (Get-NodeScalar (Get-JsonAt $packageStore.Capture.Doc @('results', $packageStore.Found.Segs[1], 'command')).Node) -ceq 'analyze_app_package_rules')
+        {
+            Test-Mutation $packageStore.Capture "$storeStatus package-rules store with diagnostics" @(, @('set', [string[]]($packageStore.Found.Segs + 'diagnostics'), '[]'))
+        }
+        else { Write-Note "no conformance capture has a $storeStatus package-rules store; its diagnostics mutation did not run" }
+    }
+
     # structural mutations, per fully validated command: each object, status, count and typed field at its first occurrence
     foreach ($command in @($Manifest['fullyValidated']))
     {

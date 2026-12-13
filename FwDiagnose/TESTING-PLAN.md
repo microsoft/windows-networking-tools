@@ -46,7 +46,7 @@ Not covered by unit tests: these read globals or live system state, and testing 
 
 `-analyze-wfp` JSON (Review 12, JSON-REVIEWS.md) is implemented against `3bbf85e`; these tests are tester-owned and written. All synthetic: no WFP engine, no ETW, no global state, and no production seams. `AnalyzeWfp` takes vectors and load results as parameters, the renderer and the JSON writer take the result, and the JSON sequence (`StartWfpAnalysisJson`, `RecordWfpAnalysisFailure`, `WriteWfpAnalysisJson`, `FinishProfileJsonReport`) is called in the production order.
 
-Project wiring: `FirewallRulePrintTests.vcxproj` compiles `..\WfpAnalysis.cpp`; `FirewallRulePrintTests.cpp` defines inline stubs, deterministic from the input (no call counting), for the helpers `AnalyzeWfp` calls in other modules: `IsBuiltInCalloutKey` (a fixed set of fixture keys), `GetInternalCalloutString`, `PrintCallout(const CalloutDetails&)`, `FwpmLayerToString`, `SublayerToString`, `ProviderToString`, `GetBuiltInSublayerName`, and `GetBuiltInProviderName`. The JSON tests build `WfpAnalysisResult` directly, so `ProfileJsonReportTests` needs no stubs (`ProfileJsonReport.cpp` is `#include`d; `WfpCounters.h` needs only headers).
+Project wiring: `FirewallRulePrintTests.vcxproj` compiles `..\WfpAnalysis.cpp`; `FirewallRulePrintTests.cpp` defines inline stubs, deterministic from the input (no call counting), for the helpers `AnalyzeWfp` calls in other modules: `IsBuiltInCalloutKey` (a fixed set of fixture keys), `GetInternalCalloutString`, `PrintCallout(const CalloutDetails&)`, `FwpmLayerToString`, `SublayerToString`, `ProviderToString`, `GetBuiltInSublayerName`, and `GetBuiltInProviderName`. The JSON tests build `WfpAnalysisResult` directly, so `ProfileJsonReportTests` needs no stubs (the four `ProfileJsonReport*.cpp` files are `#include`d; `WfpCounters.h` needs only headers).
 
 Console (`FirewallRulePrintTests`):
 
@@ -68,7 +68,7 @@ Checked by the live byte comparison and source review instead: the `OutputWfpDet
 
 ### Shields Up change
 
-The Shields Up change JSON (Review 13, JSON-REVIEWS.md) is implemented; these tests are tester-owned and written. Everything is synthetic: a fake setter function, no `INetFwPolicy2`, and no change to the firewall. `ApplyShieldsUpChange` takes the profiles, the requested state, the policy-creation HRESULT and the setter as parameters. `GetShieldsUpChangeResult` takes the readback as `FirewallProfileData` records. The JSON tests build `ShieldsUpChangeResult` directly. The writer's profile names are a local lookup in `ProfileJsonReport.cpp`, so `ProfileJsonReportTests` needs `ShieldsUpChange.cpp` only if its tests call the module's functions.
+The Shields Up change JSON (Review 13, JSON-REVIEWS.md) is implemented; these tests are tester-owned and written. Everything is synthetic: a fake setter function, no `INetFwPolicy2`, and no change to the firewall. `ApplyShieldsUpChange` takes the profiles, the requested state, the policy-creation HRESULT and the setter as parameters. `GetShieldsUpChangeResult` takes the readback as `FirewallProfileData` records. The JSON tests build `ShieldsUpChangeResult` directly. The writer's profile names are a local lookup in `ProfileJsonReportShieldsUp.cpp`, so `ProfileJsonReportTests` needs `ShieldsUpChange.cpp` only if its tests call the module's functions.
 
 Module (`FirewallRulePrintTests`, compiling `..\ShieldsUpChange.cpp`):
 
@@ -141,7 +141,7 @@ The real firewall/WFP end-to-end phase remains Phase 5, on a dedicated disposabl
 
 ### JSON schemas
 
-Batch 4a validates `-analyze-rules`, `-clean-rules` and `-analyze-inbound-rules` reports against the schemas in `FwDiagnose\schemas`, and the other four commands at the envelope level only, until batch 4b. `tests\Test-FwDiagnoseJsonSchemas.ps1` (PowerShell 7.4+, `pwsh`) does the validation; `tests\schema-coverage.json` says which commands are fully validated.
+Batch 4a validated `-analyze-rules`, `-clean-rules` and `-analyze-inbound-rules` reports against the schemas in `FwDiagnose\schemas`, and the other four commands at the envelope level only; Batch C moves them to full validation (see Batch C scenarios below). `tests\Test-FwDiagnoseJsonSchemas.ps1` (PowerShell 7.4+, `pwsh`) does the validation; `tests\schema-coverage.json` says which commands are fully validated.
 
 **Capture hook.** Every `ProfileJsonReportTests` call that finishes a report goes through `FinishTestReport`, with an explicit scenario ID and class; only `TestFailedFinishClosesReport` calls `FinishProfileJsonReport` directly. When `FWDIAGNOSE_JSON_CAPTURE_DIR` names a folder, which must be empty or not exist, each report that finishes successfully is copied there as `<NNNN>-<conformance|helper>-<scenarioId>.json`. `NNNN` counts successful copies only, so a run's numbers are exactly 1..N. A copy that fails, including onto an existing file, fails the test. At the end, the test checks that the folder holds exactly the reports it copied. With the variable unset, nothing is copied and no test result changes.
 
@@ -175,10 +175,29 @@ The deferred follow-up "existing captures that break the classification rule" (J
 
 The self-test runs the validator as a black box. It works on copies of the schemas and manifest in its own temp folder, and runs the test exe once to make the capture folder every validator run reads. It requires the unchanged copy to pass, and each break to fail with a `FAIL` line that names it. Last run 2026-12-11 against the Batch A working tree on `a2fdee0`, not yet committed (Debug x64, PowerShell 7): the self-test passes, and the validator exits 0 with 4 real `-ReportPath` reports (116 `conformance` and 35 `helper` captures, 1338 mutations, 245 of 271 predicates, 26 known gaps). The run before (2026-12-10) was against `11be9db` (item 14.3; Debug x64 build on a new machine, PowerShell 7): the self-test passes, and the validator exits 0 with `-ReportPath` (103 `conformance` captures, 1209 mutations, 210 of 236 predicates, 26 known gaps). Before that (2026-12-09), the run was against the item 14.0 working tree on `071333b`, not yet committed (independent Debug x64 rebuild): the self-test passes 17 of 17 cases, and the validator exits 0 with and without `-ReportPath`. The previous run (2026-12-06, `9865e15`) passed in Debug and Release x64.
 
-Known gaps (`knownGaps` in `tests\schema-coverage.json`), 26 entries, agreed by the user on 2026-12-08 (Review 14a, D5 in [JSON-REVIEWS.md](JSON-REVIEWS.md)):
+Known gaps (`knownGaps` in `tests\schema-coverage.json`), 58 entries, first agreed by the user on 2026-12-08 (Review 14a, D5 in [JSON-REVIEWS.md](JSON-REVIEWS.md)), re-derived for Batch C:
 
-- 25 entries for batch 4b: the WFP and app-package diagnostic codes and their diagnostic branches, the WFP operation values, and the `wfpLoadSubject` values. They are written only inside the data of an envelope-only command, so they are covered when batch 4b validates that data.
+- 57 entries for the diagnostic `operation` values and codes that need fault injection (WMI, the package APIs, the registry, filter counts), the `run_interrupted` and store-interrupted steps that share a captured path, and the Batch C branch reaches that production cannot write, including the result with no first data section, which the lazily created result makes unreachable (see Batch C below).
 - `ruleCount` with store status `partial`: not reachable. `ruleCount` is written only for a store that loaded with no rules, and `ProcessFirewallRules` then moves to the next store; an interruption before the store is written records it as `failed`.
+
+### Batch C scenarios
+
+Batch C (BATCH-C-DESIGN.md) makes the four remaining commands fully validated: `fullyValidated` in `tests\schema-coverage.json` lists all seven commands and `envelopeOnly` is empty. The scenarios below are `conformance` captures in `ProfileJsonReportTests`, written in production order after the earlier tests (`TestBatchCWfpFailureScenarios`, `TestBatchCPackageAndShieldsUpScenarios`); the existing app-package, WFP and Shields Up tests were updated to the Batch C status and key rules. Status: passing. In the run after the forge's run-status fix, the four unit exes and ProfileJsonReportTests pass (143 conformance and 35 helper captures), and Test-FwDiagnoseJsonSchemas.ps1 -CapturePath reports 1713 mutations, 379 of 380 predicates met, 58 known gaps and no failures. The Shields Up run status follows design section 1.2: partial whenever a readback or change was written. shields-up-verbose is the verbose Shields Up capture.
+
+| ID | Scenario | Capture ID |
+|---|---|---|
+| L1-L3 | `-list-app-packages` without `-verbose`: completed with no packages, failed, and partial enumeration | `list-app-packages-completed-empty`, `-failed`, `-partial-enumeration` |
+| P | `-analyze-app-package-rules` with a store whose load is pending: `not_collected`, a diagnostic and no categories | `app-package-rules-store-not-collected` |
+| W1, W2 | `analyze_wfp` with nothing in the engine; a nameless callout in verbose | `wfp-empty`, `wfp-nameless-callout-verbose` |
+| W3a-W3d | one object type failed during enumeration: `inventory: incomplete` per type | `wfp-enumerate-failed-<callouts\|sublayers\|providers\|filters>` |
+| W4 | trace start, enable and control failures for the driver names | `wfp-driver-names-<start-trace\|enable-trace\|control-trace>` |
+| W5, W5a-W5d | access denied for every type at start; one `*CreateEnumHandle0` failure per type; all four | `wfp-open-denied-all`, `wfp-enum-handle-failed-<type>`, `-all` |
+| W7, W8 | `firewall_admin_access_denied` and a stopped run, summary and verbose, result `failed` | `wfp-early-failure-*` |
+| S2 | Shields Up readback that differs from the request: `observedMatchesRequest` false | `shields-up-observed-mismatch` |
+| S7, I1 | an interrupted run before any result is written: no result, run `failed`, one run diagnostic | `shields-up-interrupted`, `list-app-packages-interrupted`, `app-package-rules-interrupted` |
+| N1 | a null, empty and literal callout name print the same | `TestWfpCalloutNullEmptyAndLiteralNamesPrintTheSame` (`FirewallRulePrintTests`) |
+
+Not covered: R1 (a run-level status mix across commands), the non-verbose `-analyze-app-package-rules` P1-P4 scenarios beyond the existing completed and stopped ones, and the callout-key premise test, because `WfpCallouts.cpp` is not compiled into any test exe. The W3 and W5 analyses are synthetic: `AnalyzeWfp` and the live collectors are not run, so the failed type's vectors are cleared and the counts are left as they were. Production creates a package or Shields Up result only when the first record is written, so the design's `failed` result with empty data for I1 and S7 cannot be reached; the tests assert the real shape. Item 12 is not implemented and has no tests.
 
 ## Phase 2 - seams for Windows APIs
 - Firewall: inject the FirewallAPI function table (already resolved at runtime in `LoadFirewallFunctions`) so `LoadFirewallRulesFromStore` can be fed synthetic rule arrays per store and version, including `ERROR_FILE_NOT_FOUND` and other failures.

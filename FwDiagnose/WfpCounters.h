@@ -206,7 +206,10 @@ struct CalloutDetails
 	uint32_t callout_id{};
 
 	std::string layer{};
+	// the name as loaded: empty for a null name and for an empty name
 	std::wstring name{};
+	// true when the loaded name was null; the console shows "(no name)" for it (GetCalloutConsoleName)
+	bool name_is_null{false};
 	std::wstring description{};
 	std::wstring driver_name{};
 
@@ -236,10 +239,25 @@ bool
 IsBuiltInCalloutKey(const GUID& calloutKey);
 std::wstring
 GetInternalCalloutString(const CalloutDetails& callout);
+// the callout name the console shows: "(no name)" for a null name, else the name as loaded
+std::wstring
+GetCalloutConsoleName(const CalloutDetails& callout);
 std::wstring
 PrintCallout(const CalloutDetails& callout);
 std::wstring
 PrintCallout(const GUID& calloutKey);
+
+// the third-party callout names of one callout driver, as -remove-callouts lists them
+struct CalloutDriverNames
+{
+	NormalizedString driver_name;
+	std::vector<NormalizedString> callout_names;
+};
+
+// groups the third-party callouts by driver name, de-duplicating the callout names within a driver; a non-empty
+// specificDriverName keeps only the drivers whose name contains it
+std::vector<CalloutDriverNames>
+GroupThirdPartyCalloutsByDriver(const std::vector<CalloutDetails>& callouts, const std::wstring& specificDriverName);
 
 // sublayer support
 struct SubLayerDetails

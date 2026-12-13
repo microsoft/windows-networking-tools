@@ -123,7 +123,7 @@ class JsonReport  { /* replaces g_output/g_jsonReport/g_jsonResults; Result(Json
 | R4 | `JsonCommand` and its traits table; remove the 9 ternaries | C |
 | R6 | `JsonReport`, `StoreReport` and `CommandResult` with an explicit status; no lookup creates an entry; no ordering throw | C |
 | R7 | `PrettifyJson` key fragments, explicit kind selection, schema drift test | C (4b) |
-| R8 | Shared WFP counts and filtering, file split, `JsonReport::Active()` | after C |
+| R8 | Shared WFP counts and filtering, file split, `JsonReport::Active()` | after C (done 2026-12-12, before C: `ProfileJsonReport.cpp` is now `ProfileJsonReportInternal.h` plus `ProfileJsonReportCore.cpp`, `...Rules.cpp`, `...Wfp.cpp`, `...ShieldsUp.cpp`) |
 
 **Consolidation:**
 

@@ -12,7 +12,7 @@ static bool g_failCreateGuid = false;
 //
 // GetTestGuid
 //
-// Stands in for CoCreateGuid in ProfileJsonReport.cpp so a test can fail InitializeProfileJsonReport partway.
+// Stands in for CoCreateGuid in ProfileJsonReportCore.cpp so a test can fail InitializeProfileJsonReport partway.
 //
 // Returns:
 //   E_FAIL when g_failCreateGuid is set; otherwise the result of CoCreateGuid.
@@ -25,7 +25,11 @@ GetTestGuid(GUID* guid) noexcept
 
 #define CoCreateGuid GetTestGuid
 #define FWDIAGNOSE_CHECK_JSON_KEY_ORDER
-#include "..\ProfileJsonReport.cpp"
+#include "..\ProfileJsonReportCore.cpp"
+#include "..\ProfileJsonReportRules.cpp"
+#include "..\ProfileJsonReportAppPackages.cpp"
+#include "..\ProfileJsonReportWfp.cpp"
+#include "..\ProfileJsonReportShieldsUp.cpp"
 #undef CoCreateGuid
 #include "..\ShieldsUpChange.h"
 #include "..\FwDiagnose.h"
@@ -35,7 +39,7 @@ GetTestGuid(GUID* guid) noexcept
 static void
 SetReportVerbose(bool verbose)
 {
-	ActiveJsonReport().Document().GetNamedObject(L"run").SetNamedValue(
+	JsonReport::Active().Document().GetNamedObject(L"run").SetNamedValue(
 	    L"verbose",
 	    JsonValue::CreateBooleanValue(verbose));
 }
@@ -44,7 +48,7 @@ SetReportVerbose(bool verbose)
 static JsonObject
 FirstReportResult()
 {
-	return ActiveJsonReport().Document().GetNamedArray(L"results").GetAt(0).GetObject();
+	return JsonReport::Active().Document().GetNamedArray(L"results").GetAt(0).GetObject();
 }
 
 #include <algorithm>
@@ -165,14 +169,15 @@ FinishTestReport(
 
 	// Finish closes the output, so its path is read first; a device with no final path is caught below
 	std::optional<std::wstring> reportPath;
-	if (ActiveJsonReport().IsOpen())
+	if (JsonReport::Active().IsOpen())
 	{
 		const auto flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
-		const auto length = GetFinalPathNameByHandleW(ActiveJsonReport().OutputFile(), nullptr, 0, flags);
+		const auto length = GetFinalPathNameByHandleW(JsonReport::Active().OutputFile(), nullptr, 0, flags);
 		if (length != 0)
 		{
 			std::wstring path(length, L'\0');
-			const auto written = GetFinalPathNameByHandleW(ActiveJsonReport().OutputFile(), path.data(), length, flags);
+			const auto written =
+			    GetFinalPathNameByHandleW(JsonReport::Active().OutputFile(), path.data(), length, flags);
 			if (written != 0 && written < length)
 			{
 				path.resize(written);
@@ -716,7 +721,7 @@ WriteInboundOutputs(const std::vector<NormalizedFirewallRule>& rules, const Fire
 		SetReportVerbose(verbose);
 		WriteInboundProfileAnalysisJson(store, analysis, JsonCommand::AnalyzeInboundRules);
 		outputs[verbose ? 3 : 2] =
-		    PrettifyJson(ActiveJsonReport().FindStore(JsonCommand::AnalyzeInboundRules, store.store_type));
+		    PrettifyJson(JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, store.store_type));
 	}
 	return outputs;
 }
@@ -1051,8 +1056,8 @@ TestInboundStoreRecords(PCWSTR outputPath)
 	    makeStore(FW_STORE_TYPE_GPO, "Group Policy", E_ACCESSDENIED),
 	    JsonCommand::AnalyzeInboundRules);
 	WriteInboundStoreUnavailableJson(makeStore(FW_STORE_TYPE_MDM, "MDM", E_PENDING), JsonCommand::AnalyzeInboundRules);
-	const auto failedStore = ActiveJsonReport().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_GPO);
-	const auto pendingStore = ActiveJsonReport().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_MDM);
+	const auto failedStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_GPO);
+	const auto pendingStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_MDM);
 	Check(
 	    failedStore.GetNamedString(L"status") == L"failed" && !failedStore.HasKey(L"inboundRuleAnalysis") &&
 	        failedStore.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
@@ -1082,7 +1087,7 @@ TestInboundStoreRecords(PCWSTR outputPath)
 	     {std::tuple{FW_STORE_TYPE_LOCAL, L"partial", true, L"report_rule_text_failures"},
 	      std::tuple{FW_STORE_TYPE_GPO, L"failed", false, L"analyze_inbound_profiles"}})
 	{
-		const auto interrupted = ActiveJsonReport().FindStore(JsonCommand::AnalyzeInboundRules, type);
+		const auto interrupted = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, type);
 		const auto diagnostics = interrupted.GetNamedArray(L"diagnostics");
 		const auto diagnostic = diagnostics.GetAt(diagnostics.Size() - 1).GetObject();
 		Check(
@@ -1509,7 +1514,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	WriteDuplicateAnalysisJson(store, duplicates, JsonCommand::AnalyzeRules);
 	WriteCleanupJson(store, cleanup, JsonCommand::AnalyzeRules, S_OK);
 	WriteRuleTextResolutionFailuresJson(store, failures, JsonCommand::AnalyzeRules);
-	const auto record = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
+	const auto record = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
 
 	Check(
 	    entriesAre(
@@ -1573,7 +1578,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	WriteFirewallRuleStatusJson(store, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 	WriteRuleTextResolutionFailuresJson(store, failures, JsonCommand::AnalyzeRules);
-	const auto summaryFailures = ActiveJsonReport()
+	const auto summaryFailures = JsonReport::Active()
 	                                 .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
 	                                 .GetNamedArray(L"ruleTextResolutionFailures");
 	const std::tuple<PCWSTR, PCWSTR, PCWSTR, ExpectedRuleTextDiagnostic> expectedFailures[]{
@@ -1617,13 +1622,13 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	WriteFirewallRuleStatusJson(store, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 	WriteRuleTextResolutionFailuresJson(store, GetRuleTextResolutionFailures(healthyRules), JsonCommand::AnalyzeRules);
-	const auto healthyRecord = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
+	const auto healthyRecord = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
 	Check(
 	    healthyRecord.HasKey(L"ruleTextResolutionFailures") &&
 	        healthyRecord.GetNamedArray(L"ruleTextResolutionFailures").Size() == 0,
 	    "A store whose texts all resolved does not have an empty ruleTextResolutionFailures.");
 	WriteRuleTextResolutionFailuresJson(store, GetRuleTextResolutionFailures(noIdRules), JsonCommand::AnalyzeRules);
-	const auto noIdFailures = ActiveJsonReport()
+	const auto noIdFailures = JsonReport::Active()
 	                              .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
 	                              .GetNamedArray(L"ruleTextResolutionFailures");
 	Check(
@@ -1674,7 +1679,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 static bool
 IsProfileJsonReportClosed() noexcept
 {
-	return !ProfileJsonReportEnabled() && !ActiveJsonReport().Document();
+	return !ProfileJsonReportEnabled() && !JsonReport::Active().Document();
 }
 
 //
@@ -1851,8 +1856,9 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 		const auto run = report.GetNamedObject(L"run");
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
 		const auto inventory = result.GetNamedObject(L"data").GetNamedObject(L"inventory");
-		const auto expectedRunStatus =
-		    scenario.expectedResultStatus == std::wstring_view{L"completed"} ? L"completed" : L"partial";
+		const auto expectedRunStatus = scenario.expectedResultStatus == std::wstring_view{L"completed"} ? L"completed"
+		                               : scenario.expectedResultStatus == std::wstring_view{L"failed"} ? L"failed"
+		                                                                                                : L"partial";
 		Check(
 		    run.GetNamedString(L"status") == expectedRunStatus &&
 		        run.HasKey(L"finishedAt") && run.GetNamedNumber(L"exitCode") == exitCode &&
@@ -1898,10 +1904,10 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	FinishTestReport(S_OK, ReportRunOutcome::StoppedEarly, L"list-app-packages-stopped-early", CaptureClass::Conformance);
 	const auto stopped = ReadJsonReport(outputPath);
 	Check(
-	    stopped.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+	    stopped.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
 	        stopped.GetNamedObject(L"run").GetNamedString(L"finishedAt").size() > 0 &&
 	        stopped.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
-	    "a package-report command stopped early still finalizes a failed run and partial result");
+	    "a package-report command stopped early after collecting an inventory finalizes a partial run and result");
 
 	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
 	WriteAppPackageInventoryJson(scenarios[3].inventory, JsonCommand::ListAppPackages);
@@ -2042,6 +2048,7 @@ TestAppPackageReferenceJsonStores(PCWSTR outputPath)
 		{
 			const auto categories = store.GetNamedObject(L"packageReferenceAnalysis").GetNamedArray(L"categories");
 			Check(categories.Size() == 3, "a loaded store does not report all three reference categories");
+			Check(!store.HasKey(L"diagnostics"), "a completed package-reference store has a diagnostics key");
 			if (index == 1)
 			{
 				Check(
@@ -2118,16 +2125,16 @@ TestAppPackageReferenceJsonStores(PCWSTR outputPath)
 			    stoppedReport.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
 			        stoppedReport.GetNamedObject(L"run").GetNamedNumber(L"exitCode") == E_ACCESSDENIED &&
 			        stoppedReport.GetNamedObject(L"run").HasKey(L"finishedAt") &&
-			        stoppedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"partial",
-			    "an interrupted package-reference command finalizes as failed without marking its partial result complete");
+			        stoppedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"failed",
+			    "an interrupted package-reference command with no inventory and no store collected is failed");
 		}
 		else
 		{
 			Check(
 			    !store.HasKey(L"packageReferenceAnalysis") &&
-			        store.GetNamedArray(L"diagnostics").Size() ==
-			            (stores[index].expectedStatus == std::wstring_view{L"not_present"} ? 0u : 1u),
-			    "an absent or failed store has no fabricated zero-match categories");
+			        store.HasKey(L"diagnostics") == (stores[index].expectedStatus != std::wstring_view{L"not_present"}) &&
+			        (!store.HasKey(L"diagnostics") || store.GetNamedArray(L"diagnostics").Size() >= 1),
+			    "an absent store has no diagnostics, and a failed store has at least one and no fabricated categories");
 		}
 	}
 }
@@ -2145,7 +2152,7 @@ TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
 		const std::vector<PCWSTR> arguments =
 		    verbose ? std::vector<PCWSTR>{argument, L"-verbose"} : std::vector<PCWSTR>{argument};
 		InitializeProfileJsonReport(outputPath, arguments);
-		const auto run = ActiveJsonReport().Document().GetNamedObject(L"run");
+		const auto run = JsonReport::Active().Document().GetNamedObject(L"run");
 		Check(
 		    run.GetNamedArray(L"requestedCommands").Size() == 1 &&
 		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == expectedCommand &&
@@ -2296,6 +2303,9 @@ MakeWfpJsonAnalysis()
 	    WfpProviderEntry{
 	        .details = ProviderDetails{.providerKey = WfpJsonGuid(0x80, 1), .displayName = L"Zed built-in", .filterCount = 1},
 	        .symbolicName = L"FWPM_PROVIDER_X"}};
+	analysis.thirdPartyCalloutCount = 2;
+	analysis.thirdPartySublayerCount = 2;
+	analysis.thirdPartyProviderCount = 2;
 	analysis.filterCount = 5;
 	analysis.disabledFilterCount = 1;
 	analysis.persistentFilterCount = 2;
@@ -2370,7 +2380,8 @@ static void
 TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
-	const auto report = WriteWfpJsonReport(outputPath, MakeWfpJsonAnalysis(), false, L"wfp-shape-and-order");
+	const auto analysis = MakeWfpJsonAnalysis();
+	const auto report = WriteWfpJsonReport(outputPath, analysis, false, L"wfp-shape-and-order");
 	const auto result = GetOnlyResult(report, L"analyze_wfp");
 	Check(
 	    result.GetNamedString(L"status") == L"completed" &&
@@ -2420,6 +2431,12 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	        summary.GetNamedNumber(L"disabledCalloutFilterCount") == 1 &&
 	        summary.GetNamedNumber(L"thirdPartyDisabledCalloutFilterCount") == 1,
 	    "the WFP summary counts are the analysis counts");
+	Check(
+	    summary.GetNamedNumber(L"thirdPartyCalloutCount") == static_cast<double>(analysis.thirdPartyCalloutCount) &&
+	        summary.GetNamedNumber(L"thirdPartySublayerCount") ==
+	            static_cast<double>(analysis.thirdPartySublayerCount) &&
+	        summary.GetNamedNumber(L"thirdPartyProviderCount") == static_cast<double>(analysis.thirdPartyProviderCount),
+	    "the WFP summary third-party counts are the analysis third-party counts");
 
 	const auto callouts = summary.GetNamedArray(L"thirdPartyCallouts");
 	Check(
@@ -2433,7 +2450,6 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	            L"calloutKey",
 	            L"calloutId",
 	            L"name",
-	            L"symbolicName",
 	            L"driverName",
 	            L"layerKey",
 	            L"layerName",
@@ -2441,7 +2457,6 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	            L"enabledFilterCount",
 	            L"disabledFilterCount"} &&
 	        contoso.GetNamedNumber(L"calloutId") == 101 &&
-	        contoso.GetNamedValue(L"symbolicName").ValueType() == JsonValueType::Null &&
 	        contoso.GetNamedString(L"driverName") == L"contoso.sys" &&
 	        contoso.GetNamedString(L"layerKey") == GuidToString(WfpJsonGuid(0xA1)) &&
 	        contoso.GetNamedString(L"layerName") == L"LAYER_A1" &&
@@ -2455,7 +2470,6 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	            L"calloutKey",
 	            L"calloutId",
 	            L"name",
-	            L"symbolicName",
 	            L"driverName",
 	            L"driverNameResolution",
 	            L"layerKey",
@@ -2677,8 +2691,7 @@ CheckWfpStatusScenario(PCWSTR outputPath, const WfpStatusScenario& scenario, std
 	Check(collection.GetNamedString(L"status") == expectedStatus, (message + ": collection status").c_str());
 	Check(result.GetNamedString(L"status") == expectedStatus, (message + ": result status").c_str());
 	Check(
-	    report.GetNamedObject(L"run").GetNamedString(L"status") ==
-	        (expectedStatus == L"completed" ? L"completed" : L"partial"),
+	    report.GetNamedObject(L"run").GetNamedString(L"status") == expectedStatus,
 	    (message + ": run status").c_str());
 	Check(
 	    data.HasKey(L"summary") && data.GetNamedObject(L"summary").GetNamedNumber(L"calloutCount") == 3,
@@ -2858,7 +2871,7 @@ TestWfpJsonPreflight(PCWSTR outputPath)
 		InitializeProfileJsonReport(
 		    outputPath,
 		    verbose ? std::vector<PCWSTR>{L"-verbose", L"-analyze-wfp"} : std::vector<PCWSTR>{L"-analyze-wfp"});
-		const auto run = ActiveJsonReport().Document().GetNamedObject(L"run");
+		const auto run = JsonReport::Active().Document().GetNamedObject(L"run");
 		Check(
 		    run.GetNamedArray(L"requestedCommands").Size() == 1 &&
 		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"analyze_wfp" &&
@@ -2913,11 +2926,13 @@ TestWfpJsonPreflight(PCWSTR outputPath)
 // that is not completed, with empty data; after the admin check failed, the result is failed.
 //
 static void
-TestWfpJsonEarlyFailure(PCWSTR outputPath)
+TestWfpJsonEarlyFailure(PCWSTR outputPath, bool verbose)
 {
-	for (const auto adminCheckFailed : {false, true})
+	for (const bool adminCheckFailed : {false, true})
 	{
-		InitializeProfileJsonReport(outputPath, {L"-analyze-wfp"});
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-wfp", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-wfp"});
 		StartWfpAnalysisJson();
 		if (adminCheckFailed)
 		{
@@ -2927,7 +2942,14 @@ TestWfpJsonEarlyFailure(PCWSTR outputPath)
 			    L"Administrative privileges are required to read the WFP configuration.");
 		}
 		RecordReportJsonFailure(adminCheckFailed ? WfpAccessDenied : E_OUTOFMEMORY, L"analyze_wfp", "test failure");
-		FinishTestReport(adminCheckFailed ? WfpAccessDenied : E_OUTOFMEMORY, ReportRunOutcome::StoppedEarly, adminCheckFailed ? L"wfp-early-failure-admin-denied" : L"wfp-early-failure-stopped", CaptureClass::Conformance);
+		FinishTestReport(
+		    adminCheckFailed ? WfpAccessDenied : E_OUTOFMEMORY,
+		    ReportRunOutcome::StoppedEarly,
+		    std::format(
+		        L"wfp-early-failure-{}{}",
+		        adminCheckFailed ? L"admin-denied" : L"stopped",
+		        verbose ? L"-verbose" : L""),
+		    CaptureClass::Conformance);
 
 		const auto report = ReadJsonReport(outputPath);
 		const auto result = GetOnlyResult(report, L"analyze_wfp");
@@ -2953,8 +2975,8 @@ TestWfpJsonEarlyFailure(PCWSTR outputPath)
 		else
 		{
 			Check(
-			    result.GetNamedString(L"status") == L"partial" && diagnostics.Size() == 0,
-			    "a throw after StartWfpAnalysisJson leaves the WFP result partial");
+			    result.GetNamedString(L"status") == L"failed" && diagnostics.Size() == 0,
+			    "a throw after StartWfpAnalysisJson collected nothing, so the WFP result is failed (scenario W8)");
 		}
 	}
 }
@@ -2970,14 +2992,14 @@ TestWfpJsonDataIsPublishedOnce(PCWSTR outputPath)
 {
 	InitializeProfileJsonReport(outputPath, {L"-analyze-wfp"});
 	StartWfpAnalysisJson();
-	auto result = ActiveJsonReport().Result(JsonCommand::AnalyzeWfp);
+	auto result = JsonReport::Active().Result(JsonCommand::AnalyzeWfp);
 	Check(
 	    result.GetNamedObject(L"data").Size() == 0 && !IsJsonResultComplete(JsonCommand::AnalyzeWfp, result),
 	    "a registered WFP result has empty data and is not complete");
 	WriteWfpAnalysisJson(MakeWfpJsonAnalysis(), false);
-	result = ActiveJsonReport().Result(JsonCommand::AnalyzeWfp);
+	result = JsonReport::Active().Result(JsonCommand::AnalyzeWfp);
 	Check(
-	    ActiveJsonReport().Document().GetNamedArray(L"results").Size() == 1 &&
+	    JsonReport::Active().Document().GetNamedArray(L"results").Size() == 1 &&
 	        result.GetNamedObject(L"data").HasKey(L"collection") && result.GetNamedObject(L"data").HasKey(L"summary") &&
 	        IsJsonResultComplete(JsonCommand::AnalyzeWfp, result),
 	    "the written WFP data has the collection and the summary together");
@@ -3033,9 +3055,13 @@ WriteShieldsUpJsonReport(
     int exitCode,
     std::wstring_view scenarioId,
     ShieldsUpRecordedFailure recordedFailure = ShieldsUpRecordedFailure::None,
-    CaptureClass captureClass = CaptureClass::Conformance)
+    CaptureClass captureClass = CaptureClass::Conformance,
+    bool verbose = false)
 {
-	InitializeProfileJsonReport(outputPath, {change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up"});
+	InitializeProfileJsonReport(
+	    outputPath,
+	    verbose ? std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up", L"-verbose"}
+	            : std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up"});
 	for (const auto* name : {L"Public", L"Private", L"Domain"})
 	{
 		FirewallProfileData readback;
@@ -3085,6 +3111,7 @@ CheckShieldsUpJsonProfiles(
 	using namespace winrt::Windows::Data::Json;
 	const auto targets = change.GetNamedArray(L"targetProfiles");
 	const auto profiles = change.GetNamedArray(L"profiles");
+	const bool requestedState = change.GetNamedBoolean(L"requestedState");
 	Check(
 	    targets.Size() == expected.size() && profiles.Size() == expected.size(),
 	    (message + ": one target and one profile entry per target profile").c_str());
@@ -3124,6 +3151,22 @@ CheckShieldsUpJsonProfiles(
 		                                         observedState.GetBoolean() == *want.observedState
 		                                   : observedState.ValueType() == JsonValueType::Null,
 		    (message + ": observedState is the observed value, and null unless observed").c_str());
+		const auto matches = entry.GetNamedValue(L"observedMatchesRequest");
+		const bool observedAndKnown =
+		    std::wstring_view{want.observedStateStatus} == L"observed" && want.observedState.has_value();
+		Check(
+		    GetTopLevelJsonKeys(entry) ==
+		            std::vector<std::wstring>{
+		                L"profile",
+		                L"setOutcome",
+		                L"observedState",
+		                L"observedStateStatus",
+		                L"observedMatchesRequest"} &&
+		        (observedAndKnown ? matches.ValueType() == JsonValueType::Boolean &&
+		                                matches.GetBoolean() == (*want.observedState == requestedState)
+		                          : matches.ValueType() == JsonValueType::Null),
+		    (message + ": observedMatchesRequest compares the observed state with the request, and is null unless observed")
+		        .c_str());
 	}
 }
 
@@ -3356,10 +3399,300 @@ TestShieldsUpChangeJsonWriterException(PCWSTR outputPath)
 	    result.GetNamedString(L"status") == L"partial" && !data.HasKey(L"change") &&
 	        data.GetNamedArray(L"firewallProfiles").Size() == 1,
 	    "a Shields Up writer that threw leaves the result partial, with the readback and no change");
+	// Batch C section 1.2: the readback was collected, so a run stopped early after it is partial, not failed
 	Check(
-	    report.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+	    report.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
 	        report.GetNamedArray(L"diagnostics").Size() == 1,
-	    "a run stopped by a Shields Up writer exception is failed, with the recorded diagnostic");
+	    "a run stopped by a Shields Up writer exception is partial, with the recorded diagnostic");
+}
+
+//
+// TestBatchCWfpFailureScenarios
+//
+// Batch C W1-W5d: the WFP report for an empty collection, a callout with no name and no driver, and each type
+// failing at each step. The failed type's data is cleared the way the collectors leave it. The analyses are
+// synthetic: WfpAnalysis.cpp is not part of this test, so AnalyzeWfp itself is not run (coverage gap).
+//
+static void
+TestBatchCWfpFailureScenarios(PCWSTR outputPath)
+{
+	const auto empty = WriteWfpJsonReport(outputPath, WfpAnalysisResult{}, false, L"wfp-empty");
+	const auto emptyResult = GetOnlyResult(empty, L"analyze_wfp");
+	Check(
+	    emptyResult.GetNamedString(L"status") == L"completed" &&
+	        GetTopLevelJsonKeys(emptyResult.GetNamedObject(L"data")) == std::vector<std::wstring>{L"collection", L"summary"},
+	    "W1: an empty non-verbose WFP collection is completed with only the collection and summary");
+
+	// W2: a callout with an empty name and no driver reports driverNameResolution; a null name is not reported
+	auto namelessAnalysis = MakeWfpJsonAnalysis();
+	namelessAnalysis.callouts[0].name = L"";
+	namelessAnalysis.callouts[0].driverName = L"";
+	const auto nameless = GetOnlyResult(WriteWfpJsonReport(outputPath, namelessAnalysis, true, L"wfp-nameless-callout-verbose"), L"analyze_wfp");
+	bool foundNameless = false;
+	for (const auto& value : nameless.GetNamedObject(L"data").GetNamedArray(L"callouts"))
+	{
+		const auto callout = value.GetObject();
+		if (callout.GetNamedString(L"name").empty())
+		{
+			foundNameless = true;
+			Check(callout.HasKey(L"driverNameResolution"), "W2: a nameless callout without a driver has driverNameResolution");
+		}
+	}
+	Check(foundNameless, "W2: the empty callout name is kept as an empty string");
+
+	struct ObjectType
+	{
+		PCWSTR name;
+		WfpObjectLoadResult WfpLoadResults::*load;
+		PCWSTR api;
+	};
+	const std::array<ObjectType, 4> types{{
+	    {L"callouts", &WfpLoadResults::callouts, L"FwpmCallout"},
+	    {L"sublayers", &WfpLoadResults::sublayers, L"FwpmSubLayer"},
+	    {L"providers", &WfpLoadResults::providers, L"FwpmProvider"},
+	    {L"filters", &WfpLoadResults::filters, L"FwpmFilter"}}};
+
+	const auto clearType = [](WfpAnalysisResult& analysis, std::wstring_view name)
+	{
+		if (name == L"callouts")
+		{
+			analysis.callouts.clear();
+			analysis.calloutInventoryComplete = false;
+		}
+		else if (name == L"sublayers")
+		{
+			analysis.sublayers.clear();
+			analysis.sublayersByFilterCount.clear();
+		}
+		else if (name == L"providers")
+		{
+			analysis.providers.clear();
+			analysis.providersByFilterCount.clear();
+		}
+	};
+
+	// the load results keep pointers to their operation names, so the names outlive every report written below
+	std::deque<std::wstring> apiNames;
+	// each case: the failing step, the error, the API suffix, the expected code, the inventory state
+	struct Case
+	{
+		PCWSTR id;
+		WfpLoadStep step;
+		HRESULT error;
+		PCWSTR apiSuffix;
+		PCWSTR code;
+		PCWSTR inventory;
+	};
+	const std::array<Case, 3> cases{{
+	    {L"wfp-enumerate-failed", WfpLoadStep::Enumerate, WfpGenFailure, L"Enum0", L"wfp_object_enumeration_failed", L"incomplete"},
+	    {L"wfp-enum-handle-failed", WfpLoadStep::CreateEnumHandle, WfpRpcUnavailable, L"CreateEnumHandle0", L"wfp_object_enumeration_failed", L"unavailable"},
+	    {L"wfp-open-denied", WfpLoadStep::OpenEngine, WfpAccessDenied, L"Open0", L"wfp_access_denied", L"unavailable"}}};
+
+	for (const auto& testCase : cases)
+	{
+		const bool allTypes = testCase.step == WfpLoadStep::OpenEngine;
+		for (size_t failing = 0; failing < (allTypes ? 1u : types.size() + 1u); ++failing)
+		{
+			// the last pass fails every type for the enum-handle case (W5a-d, all four); open-denied always fails all four
+			const bool failAll = allTypes || failing == types.size();
+			if (failAll && testCase.step == WfpLoadStep::Enumerate)
+			{
+				continue;
+			}
+			auto analysis = MakeWfpJsonAnalysis();
+			std::wstring id{testCase.id};
+			std::vector<std::wstring> failedNames;
+			for (size_t index = 0; index < types.size(); ++index)
+			{
+				if (!failAll && index != failing)
+				{
+					continue;
+				}
+				const std::wstring api = failAll && testCase.step == WfpLoadStep::OpenEngine
+				                             ? std::wstring{L"FwpmEngineOpen0"}
+				                             : std::wstring{types[index].api} + testCase.apiSuffix;
+				apiNames.push_back(api);
+				analysis.loadResults.*(types[index].load) =
+				    WfpObjectLoadResult{testCase.error, testCase.step, apiNames.back().c_str()};
+				clearType(analysis, types[index].name);
+				failedNames.emplace_back(types[index].name);
+			}
+			id += failAll ? L"-all" : std::format(L"-{}", types[failing].name);
+			const bool anyCollected = !failAll;
+			const auto report = WriteWfpJsonReport(outputPath, analysis, false, id);
+			const auto result = GetOnlyResult(report, L"analyze_wfp");
+			const auto collection = result.GetNamedObject(L"data").GetNamedObject(L"collection");
+			const std::wstring expectedStatus = anyCollected ? L"partial" : L"failed";
+			const auto message = std::string("WFP failure scenario: ") + winrt::to_string(id);
+			Check(
+			    collection.GetNamedString(L"status") == expectedStatus && result.GetNamedString(L"status") == expectedStatus &&
+			        report.GetNamedObject(L"run").GetNamedString(L"status") == expectedStatus,
+			    (message + ": collection, result and run status").c_str());
+			const auto diagnostics = collection.GetNamedArray(L"diagnostics");
+			Check(diagnostics.Size() == failedNames.size(), (message + ": one diagnostic per failed type").c_str());
+			for (uint32_t index = 0; index < diagnostics.Size(); ++index)
+			{
+				const auto diagnostic = diagnostics.GetAt(index).GetObject();
+				const auto subject = diagnostic.GetNamedObject(L"subject");
+				Check(
+				    diagnostic.GetNamedString(L"code") == testCase.code &&
+				        subject.GetNamedString(L"objectType") == failedNames[index] &&
+				        subject.GetNamedString(L"inventory") == testCase.inventory &&
+				        diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") ==
+				            std::format(L"0x{:08X}", static_cast<uint32_t>(testCase.error)),
+				    (message + ": diagnostic code, subject and error").c_str());
+			}
+		}
+	}
+
+	// W4: a driver-name failure keeps the callouts and reports the names as incomplete
+	for (const auto& [operation, idSuffix] : {std::pair{L"StartTraceW", L"start-trace"},
+	                                          std::pair{L"EnableTraceEx", L"enable-trace"},
+	                                          std::pair{L"ControlTraceW", L"control-trace"}})
+	{
+		auto analysis = MakeWfpJsonAnalysis();
+		analysis.loadResults.callouts = {WfpGenFailure, WfpLoadStep::ReadDriverNames, operation};
+		const auto report = WriteWfpJsonReport(outputPath, analysis, false, std::format(L"wfp-driver-names-{}", idSuffix));
+		const auto result = GetOnlyResult(report, L"analyze_wfp");
+		const auto diagnostics = result.GetNamedObject(L"data").GetNamedObject(L"collection").GetNamedArray(L"diagnostics");
+		Check(
+		    result.GetNamedString(L"status") == L"partial" && diagnostics.Size() == 1 &&
+		        diagnostics.GetAt(0).GetObject().GetNamedString(L"code") == L"wfp_callout_driver_names_unavailable" &&
+		        diagnostics.GetAt(0).GetObject().GetNamedString(L"operation") == operation &&
+		        diagnostics.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"inventory") == L"incomplete" &&
+		        result.GetNamedObject(L"data").GetNamedObject(L"summary").GetNamedNumber(L"calloutCount") == 3,
+		    "W4: a driver-name failure leaves the result partial with the callouts still counted");
+	}
+}
+
+//
+// TestBatchCPackageAndShieldsUpScenarios
+//
+// Batch C L1-L3, I1, S2, S7: the non-verbose package inventory, the interrupted package and Shields Up commands,
+// and a Shields Up readback that does not match the request.
+//
+static void
+TestBatchCPackageAndShieldsUpScenarios(PCWSTR outputPath)
+{
+	const auto valid = MakeAppPackageJsonTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	struct Inventory
+	{
+		PCWSTR id;
+		AppPackageInventoryResult inventory;
+		PCWSTR status;
+	};
+	const std::array<Inventory, 3> inventories{{
+	    {L"list-app-packages-completed-empty", GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK), L"completed"},
+	    {L"list-app-packages-failed",
+	     GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED, L"IPackageManager::FindPackages"),
+	     L"failed"},
+	    {L"list-app-packages-partial-enumeration",
+	     GetAppPackageInventoryResult({valid}, AppPackageEnumerationStatus::Failed, E_ABORT),
+	     L"partial"}}};
+	for (const auto& scenario : inventories)
+	{
+		InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+		WriteAppPackageInventoryJson(scenario.inventory, JsonCommand::ListAppPackages);
+		FinishTestReport(
+		    scenario.status == std::wstring_view{L"completed"} ? S_OK : E_ACCESSDENIED,
+		    ReportRunOutcome::RanToEnd,
+		    scenario.id,
+		    CaptureClass::Conformance);
+		const auto report = ReadJsonReport(outputPath);
+		const auto result = GetOnlyResult(report, L"list_app_packages");
+		const auto inventory = result.GetNamedObject(L"data").GetNamedObject(L"inventory");
+		Check(
+		    result.GetNamedString(L"status") == scenario.status && report.GetNamedObject(L"run").GetNamedString(L"status") == scenario.status &&
+		        inventory.GetNamedString(L"status") == scenario.status,
+		    "L1-L3: a non-verbose package inventory has the status of its enumeration");
+	}
+
+	// I1: both package commands interrupted before any inventory was written
+	for (const auto command : {L"list_app_packages", L"analyze_app_package_rules"})
+	{
+		const bool listing = command == std::wstring_view{L"list_app_packages"};
+		InitializeProfileJsonReport(outputPath, {listing ? L"-list-app-packages" : L"-analyze-app-package-rules"});
+		RecordReportJsonFailure(E_OUTOFMEMORY, command, "test failure");
+		FinishTestReport(
+		    E_OUTOFMEMORY,
+		    ReportRunOutcome::StoppedEarly,
+		    listing ? L"list-app-packages-interrupted" : L"app-package-rules-interrupted",
+		    CaptureClass::Conformance);
+		const auto report = ReadJsonReport(outputPath);
+		// production creates a package result only when the inventory is written, so nothing exists to fail
+		Check(
+		    report.GetNamedArray(L"results").Size() == 0 && report.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+		        report.GetNamedArray(L"diagnostics").Size() == 1,
+		    "I1: an interrupted package command that wrote nothing has no result and a failed run");
+	}
+
+	// P: a store whose load was still pending is not_collected, with its load diagnostic
+	{
+		InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
+		WriteAppPackageInventoryJson(
+		    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK), JsonCommand::AnalyzeAppPackageRules);
+		FirewallPolicyObjects pendingStore;
+		pendingStore.store_type = FW_STORE_TYPE_GPO;
+		pendingStore.store_type_string = "Group Policy";
+		pendingStore.load_result = E_PENDING;
+		WriteAppPackageReferenceStoreJson(pendingStore, nullptr, JsonCommand::AnalyzeAppPackageRules);
+		FinishTestReport(E_PENDING, ReportRunOutcome::RanToEnd, L"app-package-rules-store-not-collected", CaptureClass::Conformance);
+		const auto report = ReadJsonReport(outputPath);
+		const auto store = GetOnlyResult(report, L"analyze_app_package_rules")
+		                       .GetNamedObject(L"data")
+		                       .GetNamedArray(L"stores")
+		                       .GetAt(0)
+		                       .GetObject();
+		Check(
+		    store.GetNamedString(L"status") == L"not_collected" && store.GetNamedArray(L"diagnostics").Size() >= 1 &&
+		        !store.HasKey(L"packageReferenceAnalysis"),
+		    "P: a pending store is not_collected with a diagnostic and no categories");
+	}
+
+	// S2: an observed state that differs from the request
+	const auto mismatch = WriteShieldsUpJsonReport(
+	    outputPath,
+	    MakeShieldsUpJsonChange(
+	        true,
+	        {MakeShieldsUpJsonProfile(NET_FW_PROFILE2_PUBLIC, S_OK, ShieldsUpObservation::Observed, false)}),
+	    0,
+	    L"shields-up-observed-mismatch");
+	const auto mismatchProfile = GetOnlyResult(mismatch, L"shields_up_change")
+	                                 .GetNamedObject(L"data")
+	                                 .GetNamedObject(L"change")
+	                                 .GetNamedArray(L"profiles")
+	                                 .GetAt(0)
+	                                 .GetObject();
+	Check(
+	    mismatchProfile.GetNamedBoolean(L"observedState") == false &&
+	        mismatchProfile.GetNamedBoolean(L"observedMatchesRequest") == false,
+	    "S2: observedMatchesRequest is false when the observed state differs from the request");
+
+	// the same change in a verbose run
+	const auto verboseReport = WriteShieldsUpJsonReport(
+	    outputPath,
+	    MakeShieldsUpJsonChange(
+	        true,
+	        {MakeShieldsUpJsonProfile(NET_FW_PROFILE2_PUBLIC, S_OK, ShieldsUpObservation::Observed, true)}),
+	    0,
+	    L"shields-up-verbose",
+	    ShieldsUpRecordedFailure::None,
+	    CaptureClass::Conformance,
+	    true);
+	Check(
+	    GetOnlyResult(verboseReport, L"shields_up_change").GetNamedString(L"status") == L"completed" &&
+	        verboseReport.GetNamedObject(L"run").GetNamedBoolean(L"verbose"),
+	    "S: a verbose Shields Up change is completed");
+
+	// S7: interrupted after the set was requested, before any readback
+	InitializeProfileJsonReport(outputPath, {L"-enable-shields-up"});
+	RecordReportJsonFailure(E_OUTOFMEMORY, L"change_shields_up", "test failure");
+	FinishTestReport(E_OUTOFMEMORY, ReportRunOutcome::StoppedEarly, L"shields-up-interrupted", CaptureClass::Conformance);
+	const auto interrupted = ReadJsonReport(outputPath);
+	Check(
+	    interrupted.GetNamedArray(L"results").Size() == 0 &&
+	        interrupted.GetNamedObject(L"run").GetNamedString(L"status") == L"failed",
+	    "S7: an interrupted Shields Up command that wrote no readback has no result and a failed run");
 }
 
 //
@@ -3401,7 +3734,7 @@ TestUserOwnerNameFailureJson(PCWSTR outputPath)
 		WriteFirewallRuleStatusJson(store, 0, {}, command, RuleStatusAnalysis::Performed);
 		WriteUserOwnerAnalysisJson(store, owners, command);
 		const auto section =
-		    ActiveJsonReport().FindStore(command, FW_STORE_TYPE_APP_ISO).GetNamedObject(L"userOwnerAnalysis");
+		    JsonReport::Active().FindStore(command, FW_STORE_TYPE_APP_ISO).GetNamedObject(L"userOwnerAnalysis");
 		Check(
 		    section.GetNamedString(L"status") == L"completed" &&
 		        section.GetNamedString(L"localProfileCheck") == L"completed" &&
@@ -5539,7 +5872,7 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		WriteFirewallRuleStatusJson(store.policy, 0, {}, command, RuleStatusAnalysis::Performed);
 		WriteApplicationAnalysisJson(store.policy, AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed), command);
 		WriteUserOwnerAnalysisJson(store.policy, AnalyzeUserOwnerRules(rules, {}), command);
-		const auto storeJson = ActiveJsonReport().FindStore(command, FW_STORE_TYPE_LOCAL);
+		const auto storeJson = JsonReport::Active().FindStore(command, FW_STORE_TYPE_LOCAL);
 		const auto applications = storeJson.GetNamedObject(L"applicationAnalysis");
 		const auto owners = storeJson.GetNamedObject(L"userOwnerAnalysis");
 
@@ -5598,7 +5931,7 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		WriteFirewallRuleStatusJson(empty.policy, 0, {}, command, RuleStatusAnalysis::Performed);
 		WriteUserOwnerAnalysisJson(empty.policy, AnalyzeUserOwnerRules(empty.policy.normalizedRules, {}), command);
 		const auto emptyOwners =
-		    ActiveJsonReport().FindStore(command, FW_STORE_TYPE_GPO).GetNamedObject(L"userOwnerAnalysis");
+		    JsonReport::Active().FindStore(command, FW_STORE_TYPE_GPO).GetNamedObject(L"userOwnerAnalysis");
 		Check(
 		    emptyOwners.GetNamedString(L"status") == L"completed" &&
 		        emptyOwners.GetNamedNumber(L"uncheckedSidRuleCount") == 0 &&
@@ -7767,8 +8100,9 @@ try
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::RanToEnd, L"analyze-rules-empty-access-denied", CaptureClass::Conformance);
-	// a run with no results keeps the pre-Batch A rule (ITEM14-DESIGN.md section 2.6)
-	Check(readRunStatus() == L"partial", "A recorded failure that did not stop the run was reported as failed.");
+	// Batch C section 1.2: the run rule applies to every run, so a run with no results collected nothing and is failed
+	// (it was partial under the pre-Batch C rule, ITEM14-DESIGN.md section 2.6)
+	Check(readRunStatus() == L"failed", "A run with no results and a recorded failure was not reported as failed.");
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::StoppedEarly, L"analyze-rules-empty-stopped-early", CaptureClass::Conformance);
@@ -8319,7 +8653,7 @@ try
 			                DiagnosticError::Of(E_FAIL)}
 			                .ToJson();
 			        diagnostic.SetNamedValue(L"severity", String(severity));
-			        ActiveJsonReport()
+			        JsonReport::Active()
 			            .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
 			            .GetNamedArray(L"diagnostics")
 			            .Append(diagnostic);
@@ -8593,7 +8927,7 @@ try
 	    L"analyze_packages",
 	    E_OUTOFMEMORY,
 	    "bad allocation");
-	const auto interruptedLocal = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
+	const auto interruptedLocal = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
 	const auto interruptedLocalDiagnostics = interruptedLocal.GetNamedArray(L"diagnostics");
 	Check(
 	    interruptedLocal.GetNamedString(L"status") == L"partial" && interruptedLocal.HasKey(L"applicationAnalysis") &&
@@ -8610,7 +8944,7 @@ try
 	        storeInterruption.GetNamedString(L"message") == interruptedMessage + L" bad allocation",
 	    "The store_analysis_interrupted diagnostic is incorrect.");
 	WriteStoreInterruptedJson(gpoStatusStore, JsonCommand::AnalyzeRules, L"load_firewall_rules", E_FAIL, nullptr);
-	const auto interruptedGpo = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_GPO);
+	const auto interruptedGpo = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_GPO);
 	Check(
 	    interruptedGpo && interruptedGpo.GetNamedString(L"store") == L"group_policy" &&
 	        interruptedGpo.GetNamedString(L"displayName") == L"Group Policy" &&
@@ -8623,7 +8957,7 @@ try
 	Check(
 	    interruptedGpo.GetNamedString(L"status") == L"failed" &&
 	        interruptedGpo.GetNamedArray(L"diagnostics").Size() == 2 &&
-	        ActiveJsonReport()
+	        JsonReport::Active()
 	                .Result(JsonCommand::AnalyzeRules)
 	                .GetNamedObject(L"data")
 	                .GetNamedArray(L"stores")
@@ -8631,7 +8965,7 @@ try
 	    "A second interruption must add a diagnostic to the same failed record.");
 	WriteFirewallRuleStatusJson(absentRsop, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 	WriteStoreInterruptedJson(absentRsop, JsonCommand::AnalyzeRules, L"analyze_rules", E_FAIL, nullptr);
-	const auto interruptedRsop = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_GP_RSOP);
+	const auto interruptedRsop = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_GP_RSOP);
 	Check(
 	    interruptedRsop.GetNamedString(L"status") == L"not_present" &&
 	        interruptedRsop.GetNamedArray(L"diagnostics").Size() == 1,
@@ -8809,7 +9143,7 @@ try
 	WriteUserOwnerAnalysisJson(identityStore, identityOwners, JsonCommand::AnalyzeRules);
 	WriteDuplicateAnalysisJson(identityStore, identityDuplicates, JsonCommand::AnalyzeRules);
 	WriteCleanupJson(identityStore, identityCleanup, JsonCommand::AnalyzeRules, S_OK);
-	const auto identityStoreRecord = ActiveJsonReport().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
+	const auto identityStoreRecord = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL);
 
 	const auto statusRules = identityStoreRecord.GetNamedObject(L"ruleDetails")
 	                             .GetNamedArray(L"categories")
@@ -8929,7 +9263,7 @@ try
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
 	WriteFirewallRuleStatusJson(statusStore, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 	WriteApplicationAnalysisJson(statusStore, uncheckedApplications, JsonCommand::AnalyzeRules);
-	const auto uncheckedSection = ActiveJsonReport()
+	const auto uncheckedSection = JsonReport::Active()
 	                                  .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
 	                                  .GetNamedObject(L"applicationAnalysis");
 	const auto uncheckedRules = uncheckedSection.GetNamedArray(L"uncheckedApplicationRules");
@@ -8956,7 +9290,7 @@ try
 		withSidFailure.sidFailures = {sidFailure};
 		WriteFirewallRuleStatusJson(statusStore, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 		WritePackageAnalysisJson(statusStore, withSidFailure, JsonCommand::AnalyzeRules);
-		const auto sidSection = ActiveJsonReport()
+		const auto sidSection = JsonReport::Active()
 		                            .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
 		                            .GetNamedObject(L"packageAnalysis");
 		const auto sidDiagnostics = sidSection.GetNamedArray(L"diagnostics");
@@ -8997,7 +9331,7 @@ try
 	TestWfpJsonVerbosity(outputPath);
 	TestWfpJsonStatus(outputPath);
 	TestWfpJsonPreflight(outputPath);
-	TestWfpJsonEarlyFailure(outputPath);
+	TestWfpJsonEarlyFailure(outputPath, false);
 	TestWfpJsonDataIsPublishedOnce(outputPath);
 	TestWfpJsonNothingCollectedIsFailed(outputPath);
 	TestShieldsUpChangeJsonShape(outputPath);
@@ -9019,6 +9353,10 @@ try
 	TestRollUpJsonStoreStatus();
 	TestDerivationFailureSectionsProductionOrderJson(outputPath);
 	TestInboundUserResolutionJson(outputPath);
+	// Batch C scenarios run last so the numbering of the earlier captures stays comparable with the base
+	TestWfpJsonEarlyFailure(outputPath, true);
+	TestBatchCWfpFailureScenarios(outputPath);
+	TestBatchCPackageAndShieldsUpScenarios(outputPath);
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set
 	if (g_captureSink.folder.empty())

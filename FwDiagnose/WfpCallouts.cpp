@@ -247,10 +247,24 @@ GetInternalCalloutString(const CalloutDetails& callout)
 
 	return FirewallPlumberCalloutKey(callout.callout_key);
 }
+
+//
+// GetCalloutConsoleName
+//
+// Returns:
+//   "(no name)" for a null name, else the name as loaded (empty for an empty name).
+//
+std::wstring
+GetCalloutConsoleName(const CalloutDetails& callout)
+{
+	return callout.name_is_null ? std::wstring{L"(no name)"} : callout.name;
+}
+
 std::wstring
 PrintCallout(const CalloutDetails& callout)
 {
 	const std::wstring callout_key_string = GetInternalCalloutString(callout);
+	const std::wstring console_name = GetCalloutConsoleName(callout);
 
 	if (!callout_key_string.empty())
 	{
@@ -258,13 +272,13 @@ PrintCallout(const CalloutDetails& callout)
 		    L"%ls : %ls (name : %ls)",
 		    GuidToString(callout.callout_key).c_str(),
 		    callout_key_string.c_str(),
-		    callout.name.empty() ? L"no name" : callout.name.c_str());
+		    console_name.empty() ? L"no name" : console_name.c_str());
 	}
 
 	return wil::str_printf<std::wstring>(
 	    L"%ls : %ls",
 	    GuidToString(callout.callout_key).c_str(),
-	    callout.name.empty() ? L"(no name)" : callout.name.c_str());
+	    console_name.empty() ? L"(no name)" : console_name.c_str());
 }
 
 std::wstring
@@ -389,8 +403,8 @@ try
 			        .applicable_layer = current_fwpm_filter->applicableLayer,
 			        .callout_id = current_fwpm_filter->calloutId,
 			        .layer = FwpmLayerToString(current_fwpm_filter->applicableLayer),
-			        .name =
-			            current_fwpm_filter->displayData.name ? current_fwpm_filter->displayData.name : L"(no name)",
+			        .name = current_fwpm_filter->displayData.name ? current_fwpm_filter->displayData.name : L"",
+			        .name_is_null = current_fwpm_filter->displayData.name == nullptr,
 			        .description = current_fwpm_filter->displayData.description
 			                           ? current_fwpm_filter->displayData.description
 			                           : L"(no description)",
@@ -1149,31 +1163,26 @@ RestoreDeletedFilters() noexcept
 	}
 }
 
-void
-TemporarilyRemoveWfpCalloutFilters()
-try
+//
+// GroupThirdPartyCalloutsByDriver
+//
+// Returns:
+//   One entry per driver (in first-seen order) with the distinct normalized callout names; the name is the console
+//   name, so a null name and a literal "(no name)" merge and an empty name stays separate.
+//
+std::vector<CalloutDriverNames>
+GroupThirdPartyCalloutsByDriver(const std::vector<CalloutDetails>& callouts, const std::wstring& specificDriverName)
 {
-	std::printf(
-	    "\n"
-	    "**************************************************************************************\n"
-	    "               Temporarily Remove Filters for 3rd Party WFP Callouts                  \n"
-	    "**************************************************************************************\n");
-	const auto& specific_callout_driver = RemoveCalloutDriverName();
-	const auto normalized_specific_callout_driver = NormalizedString::Create(specific_callout_driver);
+	const auto normalized_specific_callout_driver = NormalizedString::Create(specificDriverName);
 
-	struct CalloutNames
-	{
-		NormalizedString driver_name;
-		std::vector<NormalizedString> callout_names;
-	};
-	std::vector<CalloutNames> callout_drivers;
-	for (const auto& callout : g_all_callouts)
+	std::vector<CalloutDriverNames> callout_drivers;
+	for (const auto& callout : callouts)
 	{
 		if (callout.is_third_party_callout)
 		{
 			auto normalized_driver_name = NormalizedString::Create(callout.driver_name);
 
-			if (!specific_callout_driver.empty())
+			if (!specificDriverName.empty())
 			{
 				if (!NormalizedString::StrStrComparison(normalized_driver_name, normalized_specific_callout_driver))
 				{
@@ -1190,7 +1199,7 @@ try
 			if (existing_entry != callout_drivers.end())
 			{
 				// add the callout name to the existing entry for this driver
-				auto normalized_callout_name = NormalizedString::Create(callout.name);
+				auto normalized_callout_name = NormalizedString::Create(GetCalloutConsoleName(callout));
 				if (std::ranges::find(existing_entry->callout_names, normalized_callout_name) ==
 				    existing_entry->callout_names.end())
 				{
@@ -1200,10 +1209,26 @@ try
 			else
 			{
 				auto& insertion = callout_drivers.emplace_back(std::move(normalized_driver_name));
-				insertion.callout_names.emplace_back(NormalizedString::Create(callout.name));
+				insertion.callout_names.emplace_back(NormalizedString::Create(GetCalloutConsoleName(callout)));
 			}
 		}
 	}
+
+	return callout_drivers;
+}
+
+void
+TemporarilyRemoveWfpCalloutFilters()
+try
+{
+	std::printf(
+	    "\n"
+	    "**************************************************************************************\n"
+	    "               Temporarily Remove Filters for 3rd Party WFP Callouts                  \n"
+	    "**************************************************************************************\n");
+	const auto& specific_callout_driver = RemoveCalloutDriverName();
+
+	const auto callout_drivers = GroupThirdPartyCalloutsByDriver(g_all_callouts, specific_callout_driver);
 
 	if (callout_drivers.empty())
 	{
@@ -1272,7 +1297,7 @@ try
 			    "    * Temporarily deleting the filters for WFP callout %ls - registered with driver %ls\n"
 			    "       Callout id %u\n"
 			    "       Filter count for this callout id for this driver: %llu\n",
-			    GetEscapedConsoleText(callout.name).c_str(),
+			    GetEscapedConsoleText(GetCalloutConsoleName(callout)).c_str(),
 			    GetEscapedConsoleText(callout.driver_name).c_str(),
 			    callout.callout_id,
 			    callout.referenced_by_filter_count_enabled + callout.referenced_by_filter_count_disabled);

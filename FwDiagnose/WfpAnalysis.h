@@ -21,8 +21,10 @@ struct WfpCalloutEntry
 	GUID layerKey{};
 	// CalloutDetails::layer (FwpmLayerToString at load)
 	std::string layerName;
-	// CalloutDetails::name as loaded; the loader stores "(no name)" for a null name
+	// CalloutDetails::name as loaded (empty for a null or an empty name); the JSON reads it
 	std::wstring name;
+	// GetCalloutConsoleName: "(no name)" for a null name, else name; the console reads it
+	std::wstring consoleName;
 	// GetInternalCalloutString; empty when the callout has none
 	std::wstring symbolicName;
 	// empty when the ETW rundown did not report one
@@ -79,6 +81,25 @@ struct WfpProviderEntry
 	std::wstring consoleText;
 };
 
+// whether the entry is third-party; the console and the JSON report both filter by this
+inline bool
+IsThirdParty(const WfpCalloutEntry& callout) noexcept
+{
+	return callout.isThirdParty;
+}
+
+inline bool
+IsThirdParty(const WfpSublayerEntry& sublayer) noexcept
+{
+	return sublayer.details.is_third_party_sublayer;
+}
+
+inline bool
+IsThirdParty(const WfpProviderEntry& provider) noexcept
+{
+	return provider.details.is_third_party_provider;
+}
+
 // the load result of each WFP object type
 struct WfpLoadResults
 {
@@ -103,6 +124,10 @@ struct WfpAnalysisResult
 	std::vector<WfpProviderEntry> providers;
 	// total of the three filter counts descending (the console's per-provider filter counts)
 	std::vector<WfpProviderEntry> providersByFilterCount;
+	// third-party members of callouts, sublayers and providers (IsThirdParty)
+	size_t thirdPartyCalloutCount{};
+	size_t thirdPartySublayerCount{};
+	size_t thirdPartyProviderCount{};
 	size_t filterCount{};
 	size_t disabledFilterCount{};
 	size_t persistentFilterCount{};

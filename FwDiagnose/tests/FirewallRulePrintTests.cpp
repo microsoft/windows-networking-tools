@@ -79,6 +79,12 @@ GetInternalCalloutString(const CalloutDetails& callout)
 }
 
 std::wstring
+GetCalloutConsoleName(const CalloutDetails& callout)
+{
+	return callout.name_is_null ? std::wstring{L"(no name)"} : callout.name;
+}
+
+std::wstring
 PrintCallout(const CalloutDetails& callout)
 {
 	return L"callout-text " + callout.name;
@@ -7085,7 +7091,13 @@ constexpr auto WfpFiltersBanner =
     L"**************************************************************************************\n";
 
 CalloutDetails
-MakeWfpCallout(const GUID& key, uint32_t calloutId, unsigned long layer, std::wstring name, std::wstring driverName)
+MakeWfpCallout(
+    const GUID& key,
+    uint32_t calloutId,
+    unsigned long layer,
+    std::wstring name,
+    std::wstring driverName,
+    bool nameIsNull = false)
 {
 	return CalloutDetails{
 	    .callout_key = key,
@@ -7093,6 +7105,7 @@ MakeWfpCallout(const GUID& key, uint32_t calloutId, unsigned long layer, std::ws
 	    .callout_id = calloutId,
 	    .layer = FwpmLayerToString(WfpGuid(layer)),
 	    .name = std::move(name),
+	    .name_is_null = nameIsNull,
 	    .driver_name = std::move(driverName),
 	    .is_third_party_callout = !IsBuiltInCalloutKey(key),
 	};
@@ -7942,6 +7955,41 @@ TestWfpPartialCalloutEnumeration()
 	    "only a callout load that failed before enumeration finished leaves the callout inventory incomplete");
 }
 
+// N1: the console prints a null name, an empty name and a literal "(no name)" as "(no name)" (the earlier printf
+// text), while the collected consoleName keeps the empty name empty
+void
+TestWfpCalloutNullEmptyAndLiteralNamesPrintTheSame()
+{
+	WfpFixture fixture;
+	fixture.callouts = {
+	    MakeWfpCallout(WfpGuid(0x810), 1, WfpLayerA, L"", L"null.sys", true),
+	    MakeWfpCallout(WfpGuid(0x811), 2, WfpLayerA, L"", L"empty.sys"),
+	    MakeWfpCallout(WfpGuid(0x812), 3, WfpLayerA, L"(no name)", L"literal.sys")};
+	const auto analysis = AnalyzeWfpFixture(fixture);
+	std::vector<std::pair<uint32_t, std::wstring>> consoleNames;
+	for (const auto& callout : analysis.callouts)
+	{
+		consoleNames.emplace_back(callout.calloutId, callout.consoleName);
+	}
+	std::ranges::sort(consoleNames);
+	Check(
+	    consoleNames.size() == 3 && consoleNames[0].second == L"(no name)" && consoleNames[1].second.empty() &&
+	        consoleNames[2].second == L"(no name)",
+	    "N1: consoleName is (no name) for a null name, empty for an empty name, and the literal for a literal name");
+
+	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	std::wstring text;
+	for (const auto& line : lines)
+	{
+		text += line;
+	}
+	Check(
+	    text.contains(L"       (no name) [callout id: 1] [null.sys]\n") &&
+	        text.contains(L"       (no name) [callout id: 2] [empty.sys]\n") &&
+	        text.contains(L"       (no name) [callout id: 3] [literal.sys]\n"),
+	    "N1: a null, empty and literal callout name print the same console line as before");
+}
+
 // T17: printed through the C runtime, the elements give the same bytes as the 3bbf85e printf calls
 void
 TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
@@ -8728,6 +8776,7 @@ wmain()
 	TestWfpConsoleTextIsEscaped();
 	TestWfpAnalysisLeavesInputsUnchanged();
 	TestWfpPartialCalloutEnumeration();
+	TestWfpCalloutNullEmptyAndLiteralNamesPrintTheSame();
 	TestWfpConsoleBytesMatchTheEarlierPrintfCalls();
 	TestApplyShieldsUpChangeCallsTheSetterPerProfile();
 	TestApplyShieldsUpChangePolicyCreationFailure();

@@ -100,7 +100,7 @@ GetWideLayerName(const std::string& layerName)
 const std::wstring&
 GetConsoleCalloutName(const WfpCalloutEntry& callout) noexcept
 {
-	return callout.symbolicName.empty() ? callout.name : callout.symbolicName;
+	return callout.symbolicName.empty() ? callout.consoleName : callout.symbolicName;
 }
 
 PCWSTR
@@ -114,6 +114,19 @@ size_t
 GetTotalFilterCount(const T& details) noexcept
 {
 	return details.filterCount + details.disabledFilterCount + details.persistentFilterCount;
+}
+
+// the number of entries IsThirdParty reports as third-party
+template <typename T>
+size_t
+CountThirdParty(const std::vector<T>& entries) noexcept
+{
+	return static_cast<size_t>(std::ranges::count_if(
+	    entries,
+	    [](const T& entry) noexcept
+	    {
+		    return IsThirdParty(entry);
+	    }));
 }
 } // namespace
 
@@ -160,6 +173,7 @@ AnalyzeWfp(
 		        .layerKey = callout.applicable_layer,
 		        .layerName = callout.layer,
 		        .name = callout.name,
+		        .consoleName = GetCalloutConsoleName(callout),
 		        .symbolicName = GetInternalCalloutString(callout),
 		        .driverName = callout.driver_name,
 		        .consoleText = PrintCallout(callout),
@@ -227,7 +241,7 @@ AnalyzeWfp(
 			++callout.enabledFilterCount;
 		}
 
-		if (callout.isThirdParty)
+		if (IsThirdParty(callout))
 		{
 			const auto sublayer = GetFirstIndexOfKey(sublayerIndex, filter.subLayerKey);
 			result.thirdPartyCalloutFilters.push_back(
@@ -278,7 +292,7 @@ AnalyzeWfp(
 	{
 		result.enabledCalloutFilterCount += callout.enabledFilterCount;
 		result.disabledCalloutFilterCount += callout.disabledFilterCount;
-		if (callout.isThirdParty)
+		if (IsThirdParty(callout))
 		{
 			result.thirdPartyEnabledCalloutFilterCount += callout.enabledFilterCount;
 			result.thirdPartyDisabledCalloutFilterCount += callout.disabledFilterCount;
@@ -328,6 +342,9 @@ AnalyzeWfp(
 		    return GetTotalFilterCount(left.details) > GetTotalFilterCount(right.details);
 	    });
 
+	result.thirdPartyCalloutCount = CountThirdParty(result.callouts);
+	result.thirdPartySublayerCount = CountThirdParty(result.sublayers);
+	result.thirdPartyProviderCount = CountThirdParty(result.providers);
 	return result;
 }
 
@@ -362,23 +379,18 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 	lines.push_back(
 	    wil::str_printf<std::wstring>(
 	        L"  * Total callouts: %zu\n"
-	        L"  * Total 3rd party callouts: %zd\n",
+	        L"  * Total 3rd party callouts: %zu\n",
 	        analysis.callouts.size(),
-	        std::ranges::count_if(
-	            analysis.callouts,
-	            [](const WfpCalloutEntry& callout) noexcept
-	            {
-		            return callout.isThirdParty;
-	            })));
+	        analysis.thirdPartyCalloutCount));
 	for (const auto& callout : analysis.callouts)
 	{
-		if (callout.isThirdParty)
+		if (IsThirdParty(callout))
 		{
 			const auto escapedDriverName = GetEscapedConsoleText(callout.driverName);
 			lines.push_back(
 			    wil::str_printf<std::wstring>(
 			        L"       %ls [callout id: %u] [%ls]\n",
-			        callout.name.empty() ? L"(no name)" : GetEscapedConsoleText(callout.name).c_str(),
+			        callout.consoleName.empty() ? L"(no name)" : GetEscapedConsoleText(callout.consoleName).c_str(),
 			        callout.calloutId,
 			        GetConsoleDriverName(callout, escapedDriverName)));
 		}
@@ -410,17 +422,12 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 	lines.push_back(
 	    wil::str_printf<std::wstring>(
 	        L"  * Total sublayers: %zu\n"
-	        L"  * Total 3rd party sublayers: %zd\n",
+	        L"  * Total 3rd party sublayers: %zu\n",
 	        analysis.sublayers.size(),
-	        std::ranges::count_if(
-	            analysis.sublayers,
-	            [](const WfpSublayerEntry& sublayer) noexcept
-	            {
-		            return sublayer.details.is_third_party_sublayer;
-	            })));
+	        analysis.thirdPartySublayerCount));
 	for (const auto& sublayer : analysis.sublayers)
 	{
-		if (sublayer.details.is_third_party_sublayer)
+		if (IsThirdParty(sublayer))
 		{
 			lines.push_back(
 			    wil::str_printf<std::wstring>(
@@ -450,17 +457,12 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 	lines.push_back(
 	    wil::str_printf<std::wstring>(
 	        L"  * Total Providers: %zu\n"
-	        L"  * Total 3rd party providers: %zd\n",
+	        L"  * Total 3rd party providers: %zu\n",
 	        analysis.providers.size(),
-	        std::ranges::count_if(
-	            analysis.providers,
-	            [](const WfpProviderEntry& provider) noexcept
-	            {
-		            return provider.details.is_third_party_provider;
-	            })));
+	        analysis.thirdPartyProviderCount));
 	for (const auto& provider : analysis.providers)
 	{
-		if (provider.details.is_third_party_provider)
+		if (IsThirdParty(provider))
 		{
 			lines.push_back(
 			    wil::str_printf<std::wstring>(
@@ -590,7 +592,7 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 	lines.emplace_back(L"    * 3rd party callouts filters\n");
 	for (const auto& callout : analysis.callouts)
 	{
-		if (!callout.isThirdParty)
+		if (!IsThirdParty(callout))
 		{
 			continue;
 		}

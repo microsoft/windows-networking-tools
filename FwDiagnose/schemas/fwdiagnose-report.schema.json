@@ -67,10 +67,9 @@
                   }
                 },
                 "then": {
-                  "$comment": "envelope-only: batch 4b",
                   "properties": {
                     "data": {
-                      "type": "object"
+                      "$ref": "list-app-packages.schema.json#/$defs/data"
                     }
                   }
                 }
@@ -84,10 +83,9 @@
                   }
                 },
                 "then": {
-                  "$comment": "envelope-only: batch 4b",
                   "properties": {
                     "data": {
-                      "type": "object"
+                      "$ref": "analyze-app-package-rules.schema.json#/$defs/data"
                     }
                   }
                 }
@@ -101,10 +99,9 @@
                   }
                 },
                 "then": {
-                  "$comment": "envelope-only: batch 4b",
                   "properties": {
                     "data": {
-                      "type": "object"
+                      "$ref": "analyze-wfp.schema.json#/$defs/data"
                     }
                   }
                 }
@@ -118,12 +115,60 @@
                   }
                 },
                 "then": {
-                  "$comment": "envelope-only: batch 4b",
                   "properties": {
                     "data": {
-                      "type": "object"
+                      "$ref": "shields-up-change.schema.json#/$defs/data"
                     }
                   }
+                }
+              },
+              {
+                "description": "A result that ended without its main data member is not completed; the rule is in each command file.",
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "list_app_packages"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "list-app-packages.schema.json#/$defs/resultStatus"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "analyze_app_package_rules"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "analyze-app-package-rules.schema.json#/$defs/resultStatus"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "analyze_wfp"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "analyze-wfp.schema.json#/$defs/resultStatus"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "shields_up_change"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "shields-up-change.schema.json#/$defs/resultStatus"
                 }
               }
             ]
@@ -184,6 +229,54 @@
                   "then": {
                     "$ref": "analyze-inbound-rules.schema.json#/$defs/verbose"
                   }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_wfp"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-wfp.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_app_package_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-app-package-rules.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "list_app_packages"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "list-app-packages.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "shields_up_change"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "shields-up-change.schema.json#/$defs/verbose"
+                  }
                 }
               ]
             }
@@ -229,6 +322,54 @@
                   },
                   "then": {
                     "$ref": "analyze-inbound-rules.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_wfp"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-wfp.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_app_package_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-app-package-rules.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "list_app_packages"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "list-app-packages.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "shields_up_change"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "shields-up-change.schema.json#/$defs/summary"
                   }
                 }
               ]

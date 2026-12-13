@@ -112,6 +112,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ProfileJsonReport.h" />
+    <ClInclude Include="..\ProfileJsonReportInternal.h" />
     <ClInclude Include="..\ShieldsUpChange.h" />
     <ClInclude Include="..\ApplicationAnalysis.h" />
     <ClInclude Include="..\AnalysisOutput.h" />
