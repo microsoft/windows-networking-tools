@@ -46,22 +46,6 @@
                 "if": {
                   "properties": {
                     "command": {
-                      "const": "analyze_inbound_rules"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "data": {
-                      "$ref": "analyze-inbound-rules.schema.json#/$defs/data"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "command": {
                       "const": "list_app_packages"
                     }
                   }
@@ -70,22 +54,6 @@
                   "properties": {
                     "data": {
                       "$ref": "list-app-packages.schema.json#/$defs/data"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "command": {
-                      "const": "analyze_app_package_rules"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "data": {
-                      "$ref": "analyze-app-package-rules.schema.json#/$defs/data"
                     }
                   }
                 }
@@ -123,6 +91,38 @@
                 }
               },
               {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "wfp_events"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "wfp-events.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "tcpip_events"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "tcpip-events.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
                 "description": "A result that ended without its main data member is not completed; the rule is in each command file.",
                 "if": {
                   "properties": {
@@ -133,18 +133,6 @@
                 },
                 "then": {
                   "$ref": "list-app-packages.schema.json#/$defs/resultStatus"
-                }
-              },
-              {
-                "if": {
-                  "properties": {
-                    "command": {
-                      "const": "analyze_app_package_rules"
-                    }
-                  }
-                },
-                "then": {
-                  "$ref": "analyze-app-package-rules.schema.json#/$defs/resultStatus"
                 }
               },
               {
@@ -222,36 +210,12 @@
                   "if": {
                     "properties": {
                       "command": {
-                        "const": "analyze_inbound_rules"
-                      }
-                    }
-                  },
-                  "then": {
-                    "$ref": "analyze-inbound-rules.schema.json#/$defs/verbose"
-                  }
-                },
-                {
-                  "if": {
-                    "properties": {
-                      "command": {
                         "const": "analyze_wfp"
                       }
                     }
                   },
                   "then": {
                     "$ref": "analyze-wfp.schema.json#/$defs/verbose"
-                  }
-                },
-                {
-                  "if": {
-                    "properties": {
-                      "command": {
-                        "const": "analyze_app_package_rules"
-                      }
-                    }
-                  },
-                  "then": {
-                    "$ref": "analyze-app-package-rules.schema.json#/$defs/verbose"
                   }
                 },
                 {
@@ -276,6 +240,30 @@
                   },
                   "then": {
                     "$ref": "shields-up-change.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "wfp_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "wfp-events.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "tcpip_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "tcpip-events.schema.json#/$defs/verbose"
                   }
                 }
               ]
@@ -316,36 +304,12 @@
                   "if": {
                     "properties": {
                       "command": {
-                        "const": "analyze_inbound_rules"
-                      }
-                    }
-                  },
-                  "then": {
-                    "$ref": "analyze-inbound-rules.schema.json#/$defs/summary"
-                  }
-                },
-                {
-                  "if": {
-                    "properties": {
-                      "command": {
                         "const": "analyze_wfp"
                       }
                     }
                   },
                   "then": {
                     "$ref": "analyze-wfp.schema.json#/$defs/summary"
-                  }
-                },
-                {
-                  "if": {
-                    "properties": {
-                      "command": {
-                        "const": "analyze_app_package_rules"
-                      }
-                    }
-                  },
-                  "then": {
-                    "$ref": "analyze-app-package-rules.schema.json#/$defs/summary"
                   }
                 },
                 {
@@ -371,6 +335,30 @@
                   "then": {
                     "$ref": "shields-up-change.schema.json#/$defs/summary"
                   }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "wfp_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "wfp-events.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "tcpip_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "tcpip-events.schema.json#/$defs/summary"
+                  }
                 }
               ]
             }
@@ -384,11 +372,11 @@
       "enum": [
         "analyze_rules",
         "clean_rules",
-        "analyze_inbound_rules",
         "list_app_packages",
-        "analyze_app_package_rules",
         "analyze_wfp",
-        "shields_up_change"
+        "shields_up_change",
+        "wfp_events",
+        "tcpip_events"
       ]
     },
     "completionStatus": {
@@ -412,7 +400,7 @@
           "$ref": "common.schema.json#/$defs/timestamp"
         },
         "requestedCommands": {
-          "description": "In command-line order. A command given twice is listed twice.",
+          "description": "In command-line order. Report commands given twice are listed twice; event capture commands are deduplicated in first-seen order.",
           "type": "array",
           "minItems": 1,
           "items": {

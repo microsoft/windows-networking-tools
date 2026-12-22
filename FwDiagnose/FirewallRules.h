@@ -35,8 +35,6 @@ GetStoreLoadOperation(const FirewallPolicyObjects& policy) noexcept
 
 HRESULT
 LoadFirewallRules() noexcept;
-HRESULT
-AnalyzeFirewallRulesReferencingAppPackages();
 
 std::vector<std::tuple<std::string, FW_RULE*, WORD>>
 GetRulesWithAppPackages();
@@ -52,7 +50,5 @@ std::vector<FirewallProfileData>
 ProcessFirewallPolicy(JsonCommand command) noexcept;
 void
 ProcessFirewallRules();
-void
-ProcessInboundRules();
 void
 ProcessShieldsUp();

@@ -29,7 +29,7 @@ struct IpAddressDetails
 		address.anycast_address_row = row;
 	}
 
-	enum AddressType
+	enum AddressType : uint8_t
 	{
 		Unicast,
 		Multicast,
@@ -253,65 +253,102 @@ catch (const std::exception& e)
 	std::printf("\n*** An error occurred loading IP properties: %hs\n", e.what());
 }
 
+static InterfaceAnnotation
+BuildInterfaceAnnotation(const IpInterfaceDetails& found_interface, bool is_ipv6)
+{
+	InterfaceAnnotation annotation{};
+	annotation.isIpv6 = is_ipv6;
+
+	if (found_interface.l2_interface_row.has_value())
+	{
+		const auto& row = found_interface.l2_interface_row.value();
+		annotation.kind = InterfaceAnnotation::Kind::L2;
+		annotation.luid = found_interface.interface_luid.Value;
+		annotation.index = row.InterfaceIndex;
+		annotation.guid = row.InterfaceGuid;
+		annotation.ifType = row.Type;
+		annotation.tunnelType = row.TunnelType;
+		annotation.alias = row.Alias;
+		annotation.description = row.Description;
+		annotation.ifTypeName = IfTypeToString(row.Type);
+		if (row.Type == IF_TYPE_TUNNEL)
+		{
+			annotation.tunnelTypeName = IfTunnelTypeToString(row.TunnelType);
+		}
+	}
+	else if (found_interface.l3_interface_row.has_value())
+	{
+		annotation.kind = InterfaceAnnotation::Kind::L3;
+		annotation.luid = found_interface.interface_luid.Value;
+		annotation.index = found_interface.l3_interface_row->InterfaceIndex;
+	}
+	else
+	{
+		annotation.kind = InterfaceAnnotation::Kind::NotLocal;
+	}
+
+	return annotation;
+}
+
+InterfaceAnnotation
+FindInterfaceAnnotation(const in_addr& local_addr) noexcept
+try
+{
+	return BuildInterfaceAnnotation(FindExistingInterfaceObject(local_addr), false);
+}
+catch (...)
+{
+	InterfaceAnnotation annotation{};
+	annotation.kind = InterfaceAnnotation::Kind::NotLocal;
+	annotation.isIpv6 = false;
+	return annotation;
+}
+
+InterfaceAnnotation
+FindInterfaceAnnotation(const in6_addr& local_addr) noexcept
+try
+{
+	return BuildInterfaceAnnotation(FindExistingInterfaceObject(local_addr), true);
+}
+catch (...)
+{
+	InterfaceAnnotation annotation{};
+	annotation.kind = InterfaceAnnotation::Kind::NotLocal;
+	annotation.isIpv6 = true;
+	return annotation;
+}
+
+namespace
+{
+struct IpInterfaceLookupRegistrar
+{
+	IpInterfaceLookupRegistrar() noexcept
+	{
+		detail::g_findIpv4InterfaceAnnotation.store(&FindInterfaceAnnotation, std::memory_order_release);
+		detail::g_findIpv6InterfaceAnnotation.store(&FindInterfaceAnnotation, std::memory_order_release);
+	}
+};
+
+[[maybe_unused]] const IpInterfaceLookupRegistrar g_ipInterfaceLookupRegistrar{};
+} // namespace
+
+namespace detail
+{
+std::atomic<FindIpv4InterfaceAnnotationFn> g_findIpv4InterfaceAnnotation{nullptr};
+std::atomic<FindIpv6InterfaceAnnotationFn> g_findIpv6InterfaceAnnotation{nullptr};
+} // namespace detail
+
 std::wstring
 PrintIPInterfaceInfo(int space_count, const in_addr& local_addr) noexcept
 try
 {
-	std::wstring return_string;
-
-	const auto& found_interface = FindExistingInterfaceObject(local_addr);
-	if (found_interface.l2_interface_row.has_value())
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"Interface: %ls (%ls)\n",
-		    GetEscapedConsoleText(found_interface.l2_interface_row->Alias).c_str(),
-		    GetEscapedConsoleText(found_interface.l2_interface_row->Description).c_str());
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"LUID: 0x%llx, Index: %lu, Guid: %ls\n",
-		    found_interface.interface_luid.Value,
-		    found_interface.l2_interface_row->InterfaceIndex,
-		    GuidToString(found_interface.l2_interface_row->InterfaceGuid).c_str());
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"IfType: %hs (%hs)",
-		    std::to_wstring(found_interface.l2_interface_row->Type).c_str(),
-		    IfTypeToString(found_interface.l2_interface_row->Type).c_str());
-		if (found_interface.l2_interface_row->Type == IF_TYPE_TUNNEL)
-		{
-			return_string += wil::str_printf<std::wstring>(
-			    L" , Tunnel Type: %hs (%hs)",
-			    std::to_wstring(found_interface.l2_interface_row->TunnelType).c_str(),
-			    IfTunnelTypeToString(found_interface.l2_interface_row->TunnelType).c_str());
-		}
-		return_string += L'\n';
-	}
-	else if (found_interface.l3_interface_row.has_value())
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += L"Interface: (no L2 information available)\n";
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"LUID: 0x%llx, Index: %lu\n",
-		    found_interface.interface_luid.Value,
-		    found_interface.l3_interface_row->InterfaceIndex);
-	}
-	else
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += L"Interface: (address is not assigned to a local interface)\n";
-	}
-
-	return return_string;
+	return FormatInterfaceAnnotation(space_count, FindInterfaceAnnotation(local_addr));
 }
 catch (...)
 {
+	const size_t indent = space_count > 0 ? static_cast<size_t>(space_count) : 0;
 	std::wstring return_string;
-	return_string.insert(return_string.size(), space_count, L' ');
+	return_string.insert(return_string.size(), indent, L' ');
 	return_string.append(L"Interface: (address is not assigned to a local interface)\n");
 	return return_string;
 }
@@ -320,62 +357,13 @@ std::wstring
 PrintIPInterfaceInfo(int space_count, const in6_addr& local_addr) noexcept
 try
 {
-	std::wstring return_string;
-	return_string.append(L" ", space_count);
-
-	const auto& found_interface = FindExistingInterfaceObject(local_addr);
-	if (found_interface.l2_interface_row.has_value())
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"Interface: %ls (%ls)\n",
-		    GetEscapedConsoleText(found_interface.l2_interface_row->Alias).c_str(),
-		    GetEscapedConsoleText(found_interface.l2_interface_row->Description).c_str());
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"LUID: 0x%llx (Index: %lu, Guid: %ls)\n",
-		    found_interface.interface_luid.Value,
-		    found_interface.l2_interface_row->InterfaceIndex,
-		    GuidToString(found_interface.l2_interface_row->InterfaceGuid).c_str());
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"IfType: %hs (%hs)",
-		    std::to_wstring(found_interface.l2_interface_row->Type).c_str(),
-		    IfTypeToString(found_interface.l2_interface_row->Type).c_str());
-		if (found_interface.l2_interface_row->Type == IF_TYPE_TUNNEL)
-		{
-			return_string += wil::str_printf<std::wstring>(
-			    L" , Tunnel Type: %hs (%hs)",
-			    std::to_wstring(found_interface.l2_interface_row->TunnelType).c_str(),
-			    IfTunnelTypeToString(found_interface.l2_interface_row->TunnelType).c_str());
-		}
-		return_string += L'\n';
-	}
-	else if (found_interface.l3_interface_row.has_value())
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += L"Interface: (no L2 information available)\n";
-
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += wil::str_printf<std::wstring>(
-		    L"LUID: 0x%llx (Index: %lu)\n",
-		    found_interface.interface_luid.Value,
-		    found_interface.l3_interface_row->InterfaceIndex);
-	}
-	else
-	{
-		return_string.insert(return_string.size(), space_count, L' ');
-		return_string += L"Interface: (address is not assigned to a local interface)\n";
-	}
-
-	return return_string;
+	return FormatInterfaceAnnotation(space_count, FindInterfaceAnnotation(local_addr));
 }
 catch (...)
 {
+	const size_t indent = space_count > 0 ? static_cast<size_t>(space_count) : 0;
 	std::wstring return_string;
-	return_string.insert(return_string.size(), space_count, L' ');
+	return_string.insert(return_string.size(), indent, L' ');
 	return_string.append(L"Interface: (address is not assigned to a local interface)\n");
 	return return_string;
 }

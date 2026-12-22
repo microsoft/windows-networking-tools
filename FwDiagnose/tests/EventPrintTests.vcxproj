@@ -31,7 +31,7 @@
     <VCProjectVersion>17.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{37b30a42-387f-464d-bb90-6cd7730dedb1}</ProjectGuid>
-    <RootNamespace>WfpEventPrintTests</RootNamespace>
+    <RootNamespace>EventPrintTests</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -76,7 +76,7 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <TreatLinkerWarningAsErrors>true</TreatLinkerWarningAsErrors>
-      <AdditionalDependencies>fwpuclnt.lib;ntdll.lib;ole32.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>fwpuclnt.lib;ntdll.lib;ole32.lib;ws2_32.lib;iphlpapi.lib;tdh.lib;advapi32.lib;$(CoreLibraryDependencies);%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
@@ -99,17 +99,24 @@
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="WfpEventPrintTests.cpp" />
-    <ClCompile Include="..\WfpEvents.cpp" />
+    <ClCompile Include="EventPrintTests.cpp" />
+    <ClCompile Include="..\EventSink.cpp" />
+    <ClCompile Include="..\IpProperties.cpp" />
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
+    <ClCompile Include="..\TcpipEvents.cpp" />
+    <ClCompile Include="..\WfpEvents.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\WfpEvents.h" />
-    <ClInclude Include="..\WfpCounters.h" />
+    <ClInclude Include="..\EventRecords.h" />
+    <ClInclude Include="..\EventSink.h" />
     <ClInclude Include="..\FirewallRules.h" />
     <ClInclude Include="..\IpProperties.h" />
     <ClInclude Include="..\NormalizedFirewallRule.h" />
     <ClInclude Include="..\NormalizedString.h" />
+    <ClInclude Include="..\TcpipEvents.h" />
+    <ClInclude Include="..\WfpCounters.h" />
+    <ClInclude Include="..\WfpEvents.h" />
+    <ClInclude Include="..\WilNetworkLocal.h" />
     <ClInclude Include="..\firewall.h" />
   </ItemGroup>
   <ItemGroup>

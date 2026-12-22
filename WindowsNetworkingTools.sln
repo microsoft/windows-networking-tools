@@ -17,7 +17,7 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "ProfileJsonReportTests", "F
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "FirewallRulePrintTests", "FwDiagnose\tests\FirewallRulePrintTests.vcxproj", "{DDB66BC8-141E-47C6-B932-2D78848A9D0A}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "WfpEventPrintTests", "FwDiagnose\tests\WfpEventPrintTests.vcxproj", "{37B30A42-387F-464D-BB90-6CD7730DEDB1}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "EventPrintTests", "FwDiagnose\tests\EventPrintTests.vcxproj", "{37B30A42-387F-464D-BB90-6CD7730DEDB1}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MultipathLatencyAnalyzer", "MultipathLatencyAnalyzer\MultipathLatencyAnalyzer.vcxproj", "{85164DA8-EC9C-41DA-A26F-8B7C0695B810}"
 EndProject

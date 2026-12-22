@@ -1448,6 +1448,7 @@ try
 	    {
 		    std::printf("\n\n --- Press Enter to restore filters to callout drivers ---\n");
 		    std::wstring userInput;
+		    std::fflush(stdout);
 		    std::getline(std::wcin, userInput);
 		    g_callouts_loaded_event.SetEvent();
 		    return 0;

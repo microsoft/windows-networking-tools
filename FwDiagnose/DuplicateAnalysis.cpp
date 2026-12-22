@@ -137,7 +137,7 @@ PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output)
 		return {};
 	}
 
-	std::wstring text = L"  * Summary of duplicate analysis of firewall rules:\n";
+	std::wstring text = L"\n  * Summary of duplicate analysis of firewall rules:\n";
 	text += std::format(L"   - count of sets of duplicate rules: {}\n", analysis.duplicateSets.size());
 	text += std::format(L"   - count of rules in sets of duplicate rules: {}\n", analysis.duplicateRuleCount);
 	if (!verbose || analysis.duplicateSets.empty())
@@ -164,6 +164,33 @@ PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output)
 		text += L'\n';
 	}
 	return text;
+}
+
+//
+// PrintRemainingDuplicates
+//
+// Formats the post-cleanup summary line showing duplicate sets and rules remaining after
+// DeleteDuplicateRules completes.
+//
+// Parameters:
+//   remaining [in] - the remaining duplicate counts, or nullopt when no duplicates existed before
+//                    cleanup or cleanup was interrupted
+//
+// Returns:
+//   The formatted line ending with a line feed, or empty when remaining has no value.
+//
+std::wstring
+PrintRemainingDuplicates(const std::optional<RemainingDuplicateCounts>& remaining)
+{
+	if (!remaining.has_value())
+	{
+		return {};
+	}
+
+	return std::format(
+	    L"  * After cleanup: count of sets of duplicate rules remaining: {} (rules in them: {})\n",
+	    remaining->setCount,
+	    remaining->ruleCount);
 }
 
 //
@@ -283,8 +310,7 @@ DeleteDuplicateRules(
 		}
 		else
 		{
-			const auto response = PromptForDeletion(DuplicateDeletionPrompt, input);
-			switch (response)
+			switch (const auto response = PromptForDeletion(DuplicateDeletionPrompt, input))
 			{
 			case PromptResponse::Yes:
 				// continue to delete the duplicates of this rule
@@ -342,6 +368,7 @@ DeleteDuplicateRules(
 			{
 				std::printf("       Enter the number of the rule to keep: ");
 				userInput.clear();
+				FlushPromptOutput(input);
 				if (!std::getline(input, userInput))
 				{
 					if (AskAgainAtEndOfInput(input, InputIsConsole(input)))

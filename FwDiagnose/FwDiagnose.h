@@ -123,6 +123,25 @@ InputIsConsole(const std::wistream& input) noexcept
 }
 
 //
+// FlushPromptOutput
+//
+// Makes a prompt visible before the tool blocks reading its answer. When standard output is a pipe the
+// C runtime buffers it fully, so a program driving the tool through pipes would not see the prompt.
+// Scripted streams in tests are left alone.
+//
+// Parameters:
+//   input [in] - the stream the prompt reads from
+//
+inline void
+FlushPromptOutput(const std::wistream& input) noexcept
+{
+	if (&input == &std::wcin)
+	{
+		std::fflush(stdout);
+	}
+}
+
+//
 // AskAgainAtEndOfInput
 //
 // Decides whether a prompt whose read failed should ask its question again. At the console an end of
@@ -177,6 +196,7 @@ PromptForDeletion(PCSTR deletion_prompt, std::wistream& input = std::wcin)
 	{
 		std::printf("       %hs (y/n/s/a)? ", deletion_prompt);
 		userInput.clear();
+		FlushPromptOutput(input);
 		if (!std::getline(input, userInput))
 		{
 			if (AskAgainAtEndOfInput(input, InputIsConsole(input)))
@@ -228,6 +248,7 @@ PromptForDeletion(PCWSTR deletion_prompt, bool onlyAllowYesNo = false)
 		}
 
 		userInput.clear();
+		FlushPromptOutput(std::wcin);
 		if (!std::getline(std::wcin, userInput))
 		{
 			if (AskAgainAtEndOfInput(std::wcin, InputIsConsole(std::wcin)))

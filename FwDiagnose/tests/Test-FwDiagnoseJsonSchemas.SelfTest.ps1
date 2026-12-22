@@ -1,21 +1,32 @@
 #Requires -Version 7.4
+
 <#
 .SYNOPSIS
     Self-test for Test-FwDiagnoseJsonSchemas.ps1 (TESTING-PLAN.md, "JSON schemas").
 
 .DESCRIPTION
-    Runs the validator as a black box on copies of the schemas and the coverage manifest in its own temp folder,
-    once unchanged and then once per deliberate break, and checks that the validator passes the unchanged copy and
-    fails each break with a FAIL line that names it. It covers these tester behaviors (JSON-schema plan, section 8):
-      3   every shipped schema file passes the lint (the unchanged copy), and a wrong $id fails it;
-      4   a typo keyword (additionalProperty) fails the lint;
-      5   a $ref to a missing definition fails the bundle step;
-      6   each manifest inconsistency fails the lint;
-      12  uint64String accepts and rejects the lexical edge values (validated directly against the shipped definition);
-      23  a coverage predicate whose where clause omits its enclosing code condition fails the lint;
-      and a coverage predicate that only a -ReportPath real report meets is not covered.
-    The test exe is run once to make a capture folder, which every validator run reads with -CapturePath.
-    Nothing outside the temp folder is written; the folder is deleted at the end.
+    Purpose:
+        Standalone black-box self-test runner (not intended to be dot-sourced; also invoked by
+        Test-FwDiagnoseJsonSchemas.ps1 -SelfTest). Runs the validator on isolated copies of the schemas and
+        coverage manifest, once unchanged and then once per deliberate break, verifying that the unchanged copy
+        passes and each break fails with a matching FAIL line. Covers tester behaviors 3, 4, 5, 6, 12
+        (uint64String lexical bounds), 23 (where-clause code condition), real-report coverage exclusion, and
+        -JsonLinesPath positive and negative stream validation cases.
+
+    Preconditions:
+        - PowerShell 7.4 or later on Windows; uses only built-in cmdlets (Test-Json) and .NET System.Text.Json.
+        - No elevation or administrator privileges required; no network access required.
+        - Mandatory -ValidatorPath points to an existing Test-FwDiagnoseJsonSchemas.ps1.
+        - Shipped schemas at -SchemaPath (default: ..\schemas), coverage manifest at -ManifestPath
+          (default: schema-coverage.json), and built ProfileJsonReportTests.exe at -TestExe
+          (default: <repo>\x64\Debug\ProfileJsonReportTests.exe) all exist.
+
+    Post-conditions:
+        - Prints one PASS or FAIL line per self-test case and exits with the count of failed cases (0 when all pass).
+        - Runs -TestExe once into a temporary folder under [IO.Path]::GetTempPath() with FWDIAGNOSE_JSON_CAPTURE_DIR
+          and FWDIAGNOSE_JSONL_CAPTURE_DIR set, restoring both environment variables in a finally block.
+        - Writes nothing outside its temporary folder and deletes that temporary folder in a finally block; leaves no
+          background processes or jobs running.
 
 .PARAMETER ValidatorPath
     The validator, tests\Test-FwDiagnoseJsonSchemas.ps1.
@@ -56,6 +67,7 @@ $TestExe = (Resolve-Path -LiteralPath $TestExe).Path
 $schemaBase = 'https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/'
 $rootFile = 'fwdiagnose-report.schema.json'
 $commonFile = 'common.schema.json'
+$eventsLineFile = 'fwdiagnose-events-line.schema.json'
 
 $work = Join-Path ([IO.Path]::GetTempPath()) "fwd-schema-selftest-$PID"
 if (Test-Path -LiteralPath $work) { throw "The self-test folder $work already exists." }
@@ -96,22 +108,23 @@ function New-Fixture {
     [pscustomobject]@{ Folder = $folder; Schemas = $schemas; Manifest = $manifest }
 }
 
-# reportPath, when given, is one folder of real reports for -ReportPath
-function Invoke-Validator($fixture, [string] $reportPath) {
+# reportPath, when given, is one folder of real reports for -ReportPath; jsonLinesPath is passed to -JsonLinesPath
+function Invoke-Validator($fixture, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly) {
     $arguments = @(
         '-SchemaPath', $fixture.Schemas,
         '-ManifestPath', $fixture.Manifest,
         '-TestExe', $TestExe,
-        '-WorkPath', (Join-Path $fixture.Folder 'work'),
-        '-CapturePath', $captures)
+        '-WorkPath', (Join-Path $fixture.Folder 'work'))
+    if (-not $JsonLinesOnly) { $arguments += @('-CapturePath', $captures) }
     if ($reportPath) { $arguments += @('-ReportPath', $reportPath) }
+    if ($jsonLinesPath) { $arguments += @('-JsonLinesPath', $jsonLinesPath) }
     $output = & pwsh -NoProfile -File $ValidatorPath @arguments 2>&1 | ForEach-Object { "$_" }
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = @($output) }
 }
 
 # the validator must exit nonzero with a FAIL line that contains every token
-function Test-Rejected([string] $name, $fixture, [string[]] $tokens, [string] $reportPath) {
-    $result = Invoke-Validator $fixture $reportPath
+function Test-Rejected([string] $name, $fixture, [string[]] $tokens, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly) {
+    $result = Invoke-Validator $fixture $reportPath $jsonLinesPath -JsonLinesOnly:$JsonLinesOnly
     $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
     $named = @($failLines | Where-Object {
             $line = $_
@@ -161,15 +174,30 @@ $placeholder = [ordered]@{
 }
 
 try {
-    # one capture folder for every validator run
+    # one capture folder for every validator run (plus JSONL captures for -JsonLinesPath self-test cases)
     $captures = Join-Path $work 'captures'
+    $jsonlCaptures = Join-Path $work 'jsonl-captures'
+    $prevJsonCaptureDir = [Environment]::GetEnvironmentVariable('FWDIAGNOSE_JSON_CAPTURE_DIR', 'Process')
+    $prevJsonlCaptureDir = [Environment]::GetEnvironmentVariable('FWDIAGNOSE_JSONL_CAPTURE_DIR', 'Process')
     $env:FWDIAGNOSE_JSON_CAPTURE_DIR = $captures
+    $env:FWDIAGNOSE_JSONL_CAPTURE_DIR = $jsonlCaptures
     try {
         $null = & $TestExe
         if ($LASTEXITCODE -ne 0) { throw "$TestExe failed with exit code $LASTEXITCODE." }
     }
     finally {
-        Remove-Item Env:FWDIAGNOSE_JSON_CAPTURE_DIR
+        if ($null -ne $prevJsonCaptureDir) {
+            [Environment]::SetEnvironmentVariable('FWDIAGNOSE_JSON_CAPTURE_DIR', $prevJsonCaptureDir, 'Process')
+        }
+        else {
+            Remove-Item Env:FWDIAGNOSE_JSON_CAPTURE_DIR -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $prevJsonlCaptureDir) {
+            [Environment]::SetEnvironmentVariable('FWDIAGNOSE_JSONL_CAPTURE_DIR', $prevJsonlCaptureDir, 'Process')
+        }
+        else {
+            Remove-Item Env:FWDIAGNOSE_JSONL_CAPTURE_DIR -ErrorAction SilentlyContinue
+        }
     }
 
     $baseManifest = Read-Json $ManifestPath
@@ -297,8 +325,8 @@ try {
     Write-Json $file $root
     Test-Rejected 'b6-fully-validated-placeholder' $fixture @($rootFile)
 
-    # 6: an unreferenced definition in common, the root and a fullyValidated command file
-    foreach ($target in @($commonFile, $rootFile, "$($fullyValidated[0] -replace '_', '-').schema.json")) {
+    # 6: an unreferenced definition in common, both roots, and a fullyValidated command file
+    foreach ($target in @($commonFile, $rootFile, $eventsLineFile, "$($fullyValidated[0] -replace '_', '-').schema.json")) {
         $fixture = New-Fixture
         $file = Join-Path $fixture.Schemas $target
         $schema = Read-Json $file
@@ -399,6 +427,84 @@ try {
         $null = New-Item -ItemType Directory -Path $reports
         Write-Json (Join-Path $reports 'real-report.json') $report
         Test-Rejected 'coverage-real-report-only' $fixture @($realOnly['id'], 'not met') $reports
+    }
+
+    # -JsonLinesPath: valid emitted single-source and dual-source streams (completed, partial, failed, urgent close)
+    $jsonlFiles = @(Get-ChildItem -LiteralPath $jsonlCaptures -Filter '*.jsonl' -File | Sort-Object Name)
+    if ($jsonlFiles.Count -eq 0) {
+        Write-CaseResult 'jsonl-valid-streams' $false 'No .jsonl captures emitted by test exe.'
+    }
+    else {
+        $fixture = New-Fixture
+        $result = Invoke-Validator $fixture $null $jsonlCaptures -JsonLinesOnly
+        $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
+        $missingPass = @($jsonlFiles | Where-Object {
+                $full = $_.FullName
+                -not ($result.Lines | Where-Object { $_ -like "PASS *$full*" })
+            })
+        Write-CaseResult 'jsonl-valid-streams' ($result.ExitCode -eq 0 -and $failLines.Count -eq 0 -and $missingPass.Count -eq 0) `
+            "exit $($result.ExitCode); FAIL lines: $($failLines.Count); missing PASS: $($missingPass.Count); first FAIL: $($failLines | Select-Object -First 1)"
+
+        $baseStream = $jsonlFiles | Where-Object { $_.Name -like '*dual*' } | Select-Object -First 1
+        if (-not $baseStream) { $baseStream = $jsonlFiles[0] }
+        $baseLines = @((Get-Content -LiteralPath $baseStream.FullName -Raw) -split "`r?`n" | Where-Object { $_ -ne '' })
+
+        # malformed / truncated trailing line -> FAIL
+        $fixture = New-Fixture
+        $truncated = Join-Path $fixture.Folder 'truncated.jsonl'
+        [IO.File]::WriteAllText($truncated, (($baseLines[0..([Math]::Max(0, $baseLines.Count - 2))] + '{"schemaVersion":"1.0","recordType":"ev') -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        Test-Rejected 'jsonl-malformed-truncated-line' $fixture @('truncated.jsonl', 'does not parse') $null $truncated -JsonLinesOnly
+
+        # non-monotonic / duplicate sequence -> FAIL
+        $fixture = New-Fixture
+        $badSeq = Join-Path $fixture.Folder 'bad-seq.jsonl'
+        $mutatedLines = [string[]]@($baseLines)
+        $line2 = [System.Text.Json.Nodes.JsonNode]::Parse($mutatedLines[1]).AsObject()
+        $line2['sequence'] = [System.Text.Json.Nodes.JsonValue]::Create(1)
+        $mutatedLines[1] = $line2.ToJsonString()
+        [IO.File]::WriteAllText($badSeq, ($mutatedLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        Test-Rejected 'jsonl-duplicate-sequence' $fixture @('bad-seq.jsonl', 'expected sequence 2') $null $badSeq -JsonLinesOnly
+
+        # schema violation (unknown property on an event/record line) -> FAIL
+        $fixture = New-Fixture
+        $badSchema = Join-Path $fixture.Folder 'bad-schema.jsonl'
+        $mutatedLines = [string[]]@($baseLines)
+        $line2 = [System.Text.Json.Nodes.JsonNode]::Parse($mutatedLines[1]).AsObject()
+        $line2['__unknownProperty'] = [System.Text.Json.Nodes.JsonValue]::Create($true)
+        $mutatedLines[1] = $line2.ToJsonString()
+        [IO.File]::WriteAllText($badSchema, ($mutatedLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        Test-Rejected 'jsonl-schema-violation' $fixture @('bad-schema.jsonl', '/line/2') $null $badSchema -JsonLinesOnly
+
+        # capture_finished.eventCount mismatch -> FAIL
+        $fixture = New-Fixture
+        $badCount = Join-Path $fixture.Folder 'bad-event-count.jsonl'
+        $mutatedLines = [string[]]@($baseLines)
+        $lastLine = [System.Text.Json.Nodes.JsonNode]::Parse($mutatedLines[$mutatedLines.Count - 1]).AsObject()
+        $lastLine['eventCount'] = [System.Text.Json.Nodes.JsonValue]::Create([long]($lastLine['eventCount'].ToString()) + 1L)
+        $mutatedLines[$mutatedLines.Count - 1] = $lastLine.ToJsonString()
+        [IO.File]::WriteAllText($badCount, ($mutatedLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        Test-Rejected 'jsonl-event-count-mismatch' $fixture @('bad-event-count.jsonl', 'eventCount') $null $badCount -JsonLinesOnly
+
+        # event source not in capture_started.requestedCommands -> FAIL
+        $fixture = New-Fixture
+        $badSource = Join-Path $fixture.Folder 'bad-source.jsonl'
+        $mutatedLines = [string[]]@($baseLines)
+        $line1 = [System.Text.Json.Nodes.JsonNode]::Parse($mutatedLines[0]).AsObject()
+        $line1['requestedCommands'] = [System.Text.Json.Nodes.JsonNode]::Parse('["wfp_events"]')
+        $mutatedLines[0] = $line1.ToJsonString()
+        [IO.File]::WriteAllText($badSource, ($mutatedLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        Test-Rejected 'jsonl-unrequested-source' $fixture @('bad-source.jsonl', 'not in capture_started.requestedCommands') $null $badSource -JsonLinesOnly
+
+        # valid stream missing capture_finished -> PASS with explicit NOTE
+        $fixture = New-Fixture
+        $noFinish = Join-Path $fixture.Folder 'missing-finish.jsonl'
+        $prefixLines = $baseLines[0..($baseLines.Count - 2)]
+        [IO.File]::WriteAllText($noFinish, ($prefixLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+        $result = Invoke-Validator $fixture $null $noFinish -JsonLinesOnly
+        $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
+        $noteLines = @($result.Lines | Where-Object { $_ -like 'NOTE *missing-finish.jsonl*no capture_finished*' })
+        Write-CaseResult 'jsonl-missing-capture-finished' ($result.ExitCode -eq 0 -and $failLines.Count -eq 0 -and $noteLines.Count -gt 0) `
+            "exit $($result.ExitCode); FAIL lines: $($failLines.Count); matching NOTE lines: $($noteLines.Count)"
     }
 }
 finally {

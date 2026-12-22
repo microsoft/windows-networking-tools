@@ -191,6 +191,12 @@
             "$ref": "#/$defs/summaryCallout"
           }
         },
+        "thirdPartyCalloutDrivers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/calloutDriverGroup"
+          }
+        },
         "thirdPartySublayers": {
           "type": "array",
           "items": {
@@ -225,6 +231,7 @@
         "disabledCalloutFilterCount",
         "thirdPartyDisabledCalloutFilterCount",
         "thirdPartyCallouts",
+        "thirdPartyCalloutDrivers",
         "thirdPartySublayers",
         "thirdPartyProviders",
         "filters"
@@ -250,6 +257,9 @@
         "driverNameResolution": {
           "$ref": "#/$defs/driverNameResolution"
         },
+        "driverImagePath": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
         "layerKey": {
           "$ref": "common.schema.json#/$defs/guid"
         },
@@ -268,6 +278,7 @@
         "calloutId",
         "name",
         "driverName",
+        "driverImagePath",
         "layerKey",
         "layerName",
         "enabledFilterCount",
@@ -325,6 +336,223 @@
                 "properties": {
                   "code": {
                     "const": "wfp_callout_driver_name_unavailable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "calloutDriverGroup": {
+      "description": "Third-party callouts grouped by driver name. When driverName is null (hidden), no SCM or loaded-driver lookup is performed: displayName and driverImagePath are null and no resolution or source keys are present.",
+      "type": "object",
+      "properties": {
+        "driverName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "displayName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "displayNameResolution": {
+          "$ref": "#/$defs/driverDisplayNameResolution"
+        },
+        "driverImagePath": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "driverImagePathSource": {
+          "enum": [
+            "service_config",
+            "loaded_driver_list"
+          ]
+        },
+        "driverImagePathResolution": {
+          "$ref": "#/$defs/driverImagePathResolution"
+        },
+        "calloutIds": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/uint32"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "calloutNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "driverName",
+        "displayName",
+        "driverImagePath",
+        "calloutIds",
+        "calloutNames"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "driverName": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "displayName": {
+                "const": null
+              },
+              "driverImagePath": {
+                "const": null
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "displayNameResolution"
+                  ]
+                },
+                {
+                  "required": [
+                    "driverImagePathSource"
+                  ]
+                },
+                {
+                  "required": [
+                    "driverImagePathResolution"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "displayName": {
+                      "const": null
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "displayNameResolution"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "displayNameResolution"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "driverImagePath": {
+                      "const": null
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "driverImagePathResolution"
+                  ],
+                  "not": {
+                    "required": [
+                      "driverImagePathSource"
+                    ]
+                  }
+                },
+                "else": {
+                  "required": [
+                    "driverImagePathSource"
+                  ],
+                  "not": {
+                    "required": [
+                      "driverImagePathResolution"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "driverDisplayNameResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "diagnostic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostic": {
+                "properties": {
+                  "code": {
+                    "const": "wfp_callout_driver_display_name_unavailable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "driverImagePathResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "diagnostic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostic": {
+                "properties": {
+                  "code": {
+                    "const": "wfp_callout_driver_image_path_unavailable"
                   }
                 }
               }

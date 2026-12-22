@@ -4,14 +4,46 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <Windows.h>
 
 #include "AnalysisOutput.h"
 #include "WfpCounters.h"
+
+// SCM display name and normalized image path of a callout's driver
+struct WfpDriverInfo
+{
+	// nullopt when lookup or @-resource resolution failed
+	std::optional<std::wstring> displayName;
+	// normalized absolute X:\ path; nullopt when not found (never invented)
+	std::optional<std::wstring> imagePath;
+	// L"service_config" or L"loaded_driver_list"; nullptr when imagePath is nullopt
+	PCWSTR imagePathSource{};
+	// L"OpenSCManagerW", L"OpenServiceW", L"QueryServiceConfigW", or L"resolve_display_name"; nullptr on success
+	PCWSTR operation{};
+	HRESULT error{S_OK};
+	// L"QueryServiceConfigW", L"EnumDeviceDrivers", or L"normalize_image_path"; nullptr when imagePath is present
+	PCWSTR imagePathOperation{};
+	HRESULT imagePathError{S_OK};
+};
+
+// third-party callouts grouped by driver, in console order
+struct WfpCalloutDriverGroup
+{
+	// empty when hidden
+	std::wstring driverName;
+	// default-empty (not looked up) when driverName is empty
+	WfpDriverInfo info;
+	// distinct raw console names (empty mapped to "(no name)"), sorted by NormalizedString::AlphabeticalCompare
+	std::vector<std::wstring> calloutNames;
+	// ascending numeric order, deduplicated
+	std::vector<uint32_t> calloutIds;
+};
 
 // one callout, with the referencing-filter counts AnalyzeWfp computed
 struct WfpCalloutEntry
@@ -29,6 +61,8 @@ struct WfpCalloutEntry
 	std::wstring symbolicName;
 	// empty when the ETW rundown did not report one
 	std::wstring driverName;
+	// normalized absolute X:\ image path of driverName; nullopt when driverName is empty or not found
+	std::optional<std::wstring> driverImagePath;
 	// PrintCallout(const CalloutDetails&), for the verbose per-layer list
 	std::wstring consoleText;
 	// !IsBuiltInCalloutKey(calloutKey), not CalloutDetails::is_third_party_callout
@@ -116,6 +150,8 @@ struct WfpAnalysisResult
 	bool calloutInventoryComplete{true};
 	// enabled filter count descending, then GuidToString(calloutKey)
 	std::vector<WfpCalloutEntry> callouts;
+	// third-party callouts grouped by driver, in console order (alphabetical, hidden group last)
+	std::vector<WfpCalloutDriverGroup> thirdPartyCalloutDrivers;
 	// input (load) order
 	std::vector<WfpSublayerEntry> sublayers;
 	// total of the three filter counts descending (the console's per-sublayer filter counts)
@@ -142,6 +178,20 @@ struct WfpAnalysisResult
 	std::vector<WfpUnresolvedCalloutReference> unresolvedCalloutReferences;
 };
 
+// extracts the SCM service name from an ETW callout driver name: strips leading "\Driver\" (ASCII case-insensitive),
+// else the substring after the last '\', else the full trimmed string
+std::wstring
+ExtractWfpDriverServiceName(std::wstring_view driverName);
+
+// normalizes a raw SCM lpBinaryPathName or loaded-driver filename to an absolute X:\ path using systemRoot,
+// or returns nullopt when the path cannot be normalized (never guesses or checks disk existence)
+std::optional<std::wstring>
+NormalizeDriverImagePath(std::wstring_view rawPath, std::wstring_view systemRoot);
+
+// overload using GetSystemWindowsDirectoryW as systemRoot
+std::optional<std::wstring>
+NormalizeDriverImagePath(std::wstring_view rawPath);
+
 // The vectors are the collected WFP objects; none is modified. The result does not depend on the order of the
 // callouts or the filters. Sublayers and providers keep their input order, which the console prints.
 WfpAnalysisResult
@@ -150,7 +200,8 @@ AnalyzeWfp(
     const std::vector<SubLayerDetails>& sublayers,
     const std::vector<ProviderDetails>& providers,
     const std::vector<FilterDetails>& filters,
-    const WfpLoadResults& loadResults);
+    const WfpLoadResults& loadResults,
+    std::function<WfpDriverInfo(const std::wstring& driverName)> lookupDriverInfo = {});
 
 // the -analyze-wfp console text, one element per printf call the text used to be printed with
 std::vector<std::wstring>

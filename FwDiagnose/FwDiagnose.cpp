@@ -5,6 +5,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <format>
+#include <memory>
 #include <numeric>
 #include <thread>
 #include <vector>
@@ -15,24 +17,72 @@
 
 #include "FwDiagnose.h"
 
+#include "EventRecords.h"
+#include "EventSink.h"
 #include "FirewallRules.h"
 #include "TcpipEvents.h"
 #include "WfpCounters.h"
 #include "WfpEvents.h"
 
+#include <ctEtwReader.hpp>
 #include <wil/network.h>
 #include <wil/registry.h>
 #include <wil/resource.h>
 #include <winrt/base.h>
 
 #include "AppContainers.h"
+#include "CommandLine.h"
 #include "IpProperties.h"
 #include "ProfileJsonReport.h"
 
 // set when an exception ended the run, rather than a failure that was reported and recorded
 static bool g_runStoppedByException = false;
 // the step RunFwDiagnose is running, a static literal: an exception that ends the run is reported against it
-static PCWSTR g_runningStep = L"parse_arguments";
+static PCWSTR g_runningStep = L"load_configuration";
+
+// active live-event structured output sessions, owned by GetWmainExitCode
+static std::shared_ptr<EventJsonLinesWriter> g_activeEventJsonlWriter;
+static EventJsonSpoolSession* g_activeEventSpoolSession = nullptr;
+static std::wstring g_activeEventJsonlRunId;
+static std::vector<JsonCommand> g_activeEventJsonlCommands;
+static bool g_activeEventJsonlStartedWritten = false;
+static bool g_activeEventJsonlFinishedWritten = false;
+
+static std::wstring
+UtcTimestampNow()
+{
+	SYSTEMTIME time{};
+	::GetSystemTime(&time);
+	return std::format(
+	    L"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+	    time.wYear,
+	    time.wMonth,
+	    time.wDay,
+	    time.wHour,
+	    time.wMinute,
+	    time.wSecond,
+	    time.wMilliseconds);
+}
+
+static std::wstring
+CreateGuidStringUpper()
+{
+	GUID id{};
+	THROW_IF_FAILED(::CoCreateGuid(&id));
+	return std::format(
+	    L"{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+	    id.Data1,
+	    id.Data2,
+	    id.Data3,
+	    id.Data4[0],
+	    id.Data4[1],
+	    id.Data4[2],
+	    id.Data4[3],
+	    id.Data4[4],
+	    id.Data4[5],
+	    id.Data4[6],
+	    id.Data4[7]);
+}
 
 // atomic because filters can be restored from the console control handler's thread
 static std::atomic<HRESULT> g_firstOperationFailure{S_OK};
@@ -60,105 +110,87 @@ DebugOutputEnabled() noexcept
 	return g_debugOutputEnabled;
 }
 
-static bool g_verboseOutput = false;
+// the validated command line: ParseCommandLine's options, applied once before anything runs
+static CommandLineOptions g_options;
+
 bool
 VerboseOutputEnabled() noexcept
 {
-	return g_verboseOutput;
+	return g_options.verbose;
 }
 
-static bool g_analyzeRules = false;
 bool
 AnalyzeRulesEnabled() noexcept
 {
-	return g_analyzeRules;
+	return g_options.analyzeRules;
 }
 
-static bool g_cleanBrokenRules = false;
 bool
 CleanBrokenRulesEnabled() noexcept
 {
-	return g_cleanBrokenRules;
-}
-
-static bool g_analyzeInboundRules = false;
-static bool
-AnalyzeInboundRulesEnabled() noexcept
-{
-	return g_analyzeInboundRules;
+	return g_options.cleanRules;
 }
 
 DEFINE_ENUM_FLAG_OPERATORS(NET_FW_PROFILE_TYPE2)
 
-static bool g_shieldsUpPublicProfile = false;
-static bool g_shieldsUpPrivateProfile = false;
-static bool g_shieldsUpDomainProfile = false;
 std::vector<NET_FW_PROFILE_TYPE2>
 GetShieldsUpProfiles() noexcept
 {
 	std::vector<NET_FW_PROFILE_TYPE2> enabledProfiles{};
-	if (g_shieldsUpPublicProfile)
+	if (g_options.shieldsUpPublic)
 	{
 		enabledProfiles.push_back(NET_FW_PROFILE2_PUBLIC);
 	}
-	if (g_shieldsUpPrivateProfile)
+	if (g_options.shieldsUpPrivate)
 	{
 		enabledProfiles.push_back(NET_FW_PROFILE2_PRIVATE);
 	}
-	if (g_shieldsUpDomainProfile)
+	if (g_options.shieldsUpDomain)
 	{
 		enabledProfiles.push_back(NET_FW_PROFILE2_DOMAIN);
 	}
 	return enabledProfiles;
 }
 
-static bool g_disableShieldsEnabled = false;
 bool
 TurnOffShieldsUpSet() noexcept
 {
-	return g_disableShieldsEnabled;
+	return g_options.disableShieldsUp;
 }
-static bool g_enableShieldsUpEnabled = false;
 bool
 TurnOnShieldsUpSet() noexcept
 {
-	return g_enableShieldsUpEnabled;
+	return g_options.enableShieldsUp;
 }
 
-static bool g_wfpOutput = false;
 bool
 WfpOutputEnabled() noexcept
 {
-	return g_wfpOutput;
+	return g_options.analyzeWfp;
 }
 
-static bool g_wfpEventEnumeration = false;
 bool
 WfpEventEnumerationEnabled() noexcept
 {
-	return g_wfpEventEnumeration;
+	return g_options.wfpEvents;
 }
 
-static bool g_tcpipEventEnumeration = false;
 static bool
 TcpipEventEnumerationEnabled() noexcept
 {
-	return g_tcpipEventEnumeration;
+	return g_options.tcpipEvents;
 }
 
-static bool g_removeWfpCalloutFilters = false;
-static std::wstring g_removeCalloutDriverName;
 bool
 RemoveWfpCalloutFiltersEnabled() noexcept
 {
-	return g_removeWfpCalloutFilters;
+	return g_options.removeCallouts;
 }
 const std::wstring&
 RemoveCalloutDriverName() noexcept
 {
-	return g_removeCalloutDriverName;
+	return g_options.removeCalloutDriverName;
 }
-
 PCWSTR
 GetNamedEventForRestoringFilters() noexcept
 {
@@ -174,22 +206,22 @@ PrintUsage() noexcept
 	    "\n"
 	    "  This utility provides options to analyze Windows Firewall rules and Windows Filter Platform filters.\n"
 	    "  It also has utility functions for:\n"
-	    "     - analyzing Firewall rules allowing Inbound traffic across Firewall profiles\n"
 	    "     - toggling the Shield's Up Windows Firewall setting (blocking all inbound connections)\n"
-	    "     - listing installed App-Packages and analyzing Firewall rules that reference them\n"
+	    "     - listing installed App-Packages\n"
 	    "     - listening for and writing NetEvents from WFP\n"
 	    "     - temporarily removing filters for 3rd party WFP callout drivers\n"
 	    "\n"
 	    "  -? : Show this help message.\n"
 	    "\n"
-	    "  -analyze-rules : Analyzes firewall rules for potential issues\n"
+	    "  -analyze-rules : Analyzes firewall rules for potential issues (status, applications, app packages and\n"
+	    "                   package references, user targets, SID owners, WFP filter rankings, duplicates, and\n"
+	    "                   inbound allow rules across Firewall profiles)\n"
 	    "  -clean-rules   : Prompts to delete duplicate rules\n"
 	    "                 : Prompts to delete rules with application exes referencing non-existing files\n"
+	    "                 : Prompts to delete rules with a package family name referencing a package confirmed not "
+	    "installed\n"
 	    "                 : Prompts to delete rules referencing unknown SIDs\n"
 	    "                 : Prompts to delete isolation rules with a SIDs referencing non-existing profiles\n"
-	    "\n"
-	    "  -analyze-inbound-rules : Summarizes enabled and disabled rules allowing inbound connectivity across all "
-	    "Firewall profiles\n"
 	    "\n"
 	    "  -enable-shields-up  : Enables the Windows Firewall 'Shields Up' feature which blocks all inbound "
 	    "connections\n"
@@ -200,8 +232,7 @@ PrintUsage() noexcept
 	    "                        By default, disables Shields Up for all profiles\n"
 	    "                        Optionally, specify the profile name - e.g. -disable-shields-up:Public\n"
 	    "\n"
-	    "  -list-app-packages         : Output details of all app-container packages\n"
-	    "  -analyze-app-package-rules : Analyzes Firewall rules referencing app-packages\n"
+	    "  -list-app-packages : Output details of all app-container packages\n"
 	    "\n"
 	    "  -analyze-wfp  : Output details of WFP objects (callouts, sublayers, and filters)\n"
 	    "                : This requires Administrator privileges\n"
@@ -219,434 +250,418 @@ PrintUsage() noexcept
 	    "\n"
 	    "  -verbose : Output additional verbose details of rules and WFP objects\n"
 	    "  -json <path> : Also write the results to UTF-8 JSON (overwrites path)\n"
-	    "                 Supports -analyze-rules, -clean-rules, -analyze-inbound-rules, -list-app-packages,\n"
-	    "                 -analyze-app-package-rules, -analyze-wfp, and Shields Up commands.\n"
-	    "                 -analyze-wfp and the two app-package commands must be used alone (apart from -verbose).\n");
+	    "                 Supports -analyze-rules, -clean-rules, -list-app-packages, -analyze-wfp, Shields Up,\n"
+	    "                 -wfp-events, and -tcpip-events commands.\n"
+	    "                 -analyze-wfp and -list-app-packages must be used alone (apart from -verbose).\n"
+	    "                 Live event commands (-wfp-events, -tcpip-events) cannot be combined with report commands\n"
+	    "                 and spool to <path>.spool.jsonl before assembling <path> on clean stop.\n"
+	    "  -jsonl <path> : Stream live event records as UTF-8 JSON Lines (cannot be combined with -json)\n"
+	    "                  Supports -wfp-events and -tcpip-events (plus -verbose).\n");
 }
 
+static HRESULT
+RunLiveEventCapture(std::wstring_view contextCollectedAt)
+{
+	const bool captureWfp = WfpEventEnumerationEnabled();
+	const bool captureTcpip = TcpipEventEnumerationEnabled();
+	if (!captureWfp && !captureTcpip)
+	{
+		return S_OK;
+	}
+
+	g_runningStep = (captureWfp && captureTcpip) ? L"listen_events"
+	                : captureWfp                 ? L"listen_wfp_events"
+	                                             : L"listen_tcpip_events";
+
+	const std::wstring startedAt =
+	    g_activeEventSpoolSession ? g_activeEventSpoolSession->StartedAt() : UtcTimestampNow();
+	if (g_activeEventSpoolSession)
+	{
+		g_activeEventSpoolSession->SetContextCollectedAt(contextCollectedAt);
+	}
+
+	std::shared_ptr<EventJsonLinesWriter> activeWriter =
+	    g_activeEventJsonlWriter                                             ? g_activeEventJsonlWriter
+	    : (g_activeEventSpoolSession && g_activeEventSpoolSession->IsOpen()) ? g_activeEventSpoolSession->SharedWriter()
+	                                                                         : nullptr;
+
+	if (g_activeEventJsonlWriter && !g_activeEventJsonlStartedWritten)
+	{
+		const HRESULT startLineHr = g_activeEventJsonlWriter->WriteCaptureStarted(
+		    g_activeEventJsonlRunId,
+		    g_activeEventJsonlCommands,
+		    VerboseOutputEnabled(),
+		    contextCollectedAt);
+		if (FAILED(startLineHr))
+		{
+			return startLineHr;
+		}
+		g_activeEventJsonlStartedWritten = true;
+	}
+
+	// Route WFP admin-privilege check through structured output so -jsonl / -json record a valid failed capture.
+	if (captureWfp && !HasFirewallAdminAccess())
+	{
+		constexpr HRESULT accessDeniedHr = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+		const std::wstring message =
+		    L"Administrative privileges required to subscribe to WFP NetEvents; try running from an elevated "
+		    L"Administrator command prompt.";
+		std::printf(
+		    "  %ls failed (0x%08X): administrative privileges required - try running from an elevated Administrator "
+		    "command prompt.\n",
+		    c_firewallAdminAccessOperation,
+		    static_cast<uint32_t>(accessDeniedHr));
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Failed;
+		summary.stopReason = EventStopReason::Error;
+		summary.exitCode = static_cast<int>(accessDeniedHr);
+		summary.startedAt = startedAt;
+		summary.finishedAt = UtcTimestampNow();
+		summary.contextCollectedAt = std::wstring(contextCollectedAt);
+
+		if (g_activeEventJsonlWriter)
+		{
+			(void)g_activeEventJsonlWriter->WriteAdminAccessDeniedDiagnostic(
+			    L"wfp_events",
+			    accessDeniedHr,
+			    c_firewallAdminAccessOperation,
+			    message);
+			if (captureTcpip)
+			{
+				(void)g_activeEventJsonlWriter->WriteCaptureCallbackFailedDiagnostic(
+				    L"tcpip_events",
+				    accessDeniedHr,
+				    L"subscribe_tcpip_events",
+				    L"TCPIP event capture did not start because WFP event capture failed its privilege check.");
+			}
+			summary.diagnosticCount = g_activeEventJsonlWriter->DiagnosticsWritten();
+			(void)g_activeEventJsonlWriter->WriteCaptureFinished(summary);
+			(void)g_activeEventJsonlWriter->Flush();
+			g_activeEventJsonlWriter->Close();
+			g_activeEventJsonlFinishedWritten = true;
+		}
+		else if (g_activeEventSpoolSession)
+		{
+			(void)g_activeEventSpoolSession->RecordSourceStartupFailure(
+			    JsonCommand::WfpEvents,
+			    true,
+			    accessDeniedHr,
+			    c_firewallAdminAccessOperation,
+			    message);
+			if (captureTcpip)
+			{
+				(void)g_activeEventSpoolSession->RecordSourceStartupFailure(
+				    JsonCommand::TcpipEvents,
+				    false,
+				    accessDeniedHr,
+				    L"subscribe_tcpip_events",
+				    L"TCPIP event capture did not start because WFP event capture failed its privilege check.");
+			}
+			summary.diagnosticCount = activeWriter ? activeWriter->DiagnosticsWritten() : 0;
+			(void)g_activeEventSpoolSession->AssembleFinalReport(summary, false);
+		}
+		return accessDeniedHr;
+	}
+
+	std::atomic<uint64_t> etwLostCount{0};
+	std::optional<JsonCommand> failedStartupSource;
+	HRESULT startupError = S_OK;
+	std::wstring startupErrorMessage;
+
+	const std::wstring contextCopy{contextCollectedAt};
+	EventCaptureStopper stopper{};
+	EventSink sink{
+	    [activeWriter, contextCopy](const EventItem& item) -> HRESULT
+	    {
+		    if (const auto* wfp = std::get_if<WfpEventRecord>(&item.payload))
+		    {
+			    std::printf("%ls", RenderWfpEventConsole(*wfp).c_str());
+			    if (activeWriter)
+			    {
+				    return activeWriter->WriteWfpEvent(*wfp, contextCopy);
+			    }
+		    }
+		    else if (const auto* tcpip = std::get_if<TcpipEventRecord>(&item.payload))
+		    {
+			    std::printf("%ls", RenderTcpipEventConsole(*tcpip).c_str());
+			    if (activeWriter)
+			    {
+				    return activeWriter->WriteTcpipEvent(*tcpip);
+			    }
+		    }
+		    else if (const auto* diag = std::get_if<EventDiagnostic>(&item.payload))
+		    {
+			    std::printf("%ls", RenderEventDiagnosticConsole(*diag).c_str());
+			    if (activeWriter)
+			    {
+				    const std::wstring_view source =
+				        (diag->code == EventDiagnosticCode::EtwEventsLost) ? L"tcpip_events" : L"capture";
+				    return activeWriter->WriteEventDiagnostic(source, *diag);
+			    }
+		    }
+		    return S_OK;
+	    },
+	    c_eventQueueCapacity,
+	    c_eventQueueBlockTimeoutMs,
+	    stopper.MakeErrorStopCallback()};
+
+	WfpEventSubscription wfpSubscription{};
+	TcpipEventSubscription tcpipSubscription{};
+	std::vector<EventCaptureSource> sources;
+
+	if (captureWfp)
+	{
+		sources.push_back(
+		    EventCaptureSource{
+		        .name = L"wfp",
+		        .start = [&]() -> HRESULT
+		        {
+			        const HRESULT hr = wfpSubscription.Start(
+			            [&sink](const FWPM_NET_EVENT5& event) noexcept
+			            {
+				            try
+				            {
+					            sink.Enqueue(CaptureWfpEvent(event));
+				            }
+				            catch (...)
+				            {
+				            }
+			            });
+			        if (FAILED(hr))
+			        {
+				        failedStartupSource = JsonCommand::WfpEvents;
+				        startupError = hr;
+				        startupErrorMessage = L"Failed to subscribe to WFP NetEvents.";
+			        }
+			        else
+			        {
+				        std::printf(
+				            "\n"
+				            "**************************************************************************************\n"
+				            "                            Subscribed to WFP NetEvents                               \n"
+				            "                      ( press Ctrl-C to stop processing events )                      \n"
+				            "**************************************************************************************\n");
+			        }
+			        return hr;
+		        },
+		        .stop =
+		            [&wfpSubscription]() noexcept
+		        {
+			        wfpSubscription.Stop();
+		        }});
+	}
+
+	if (captureTcpip)
+	{
+		sources.push_back(
+		    EventCaptureSource{
+		        .name = L"tcpip",
+		        .start = [&]() -> HRESULT
+		        {
+			        const HRESULT hr = tcpipSubscription.Start(
+			            [&sink](const EVENT_RECORD& eventRecord, const EtwClockReference& clockRef) noexcept
+			            {
+				            try
+				            {
+					            auto captured = CaptureTcpipEvent(eventRecord, clockRef);
+					            if (captured.has_value())
+					            {
+						            sink.Enqueue(std::move(*captured));
+					            }
+				            }
+				            catch (...)
+				            {
+				            }
+			            });
+			        if (FAILED(hr))
+			        {
+				        failedStartupSource = JsonCommand::TcpipEvents;
+				        startupError = hr;
+				        startupErrorMessage = L"Failed to start TCPIP ETW trace session.";
+			        }
+			        else
+			        {
+				        std::printf(
+				            "\n"
+				            "**************************************************************************************\n"
+				            "                           Subscribed to TCPIP ETW Events                             \n"
+				            "                      ( press Ctrl-C to stop processing events )                      \n"
+				            "**************************************************************************************\n");
+			        }
+			        return hr;
+		        },
+		        .stop =
+		            [&tcpipSubscription, &sink, &etwLostCount]() noexcept
+		        {
+			        tcpipSubscription.Stop(
+			            &sink,
+			            [&etwLostCount](PCWSTR name) noexcept -> std::optional<ULONG>
+			            {
+				            const auto lost = QueryTcpipSessionEventsLost(name);
+				            if (lost.has_value() && *lost > 0)
+				            {
+					            etwLostCount.store(*lost, std::memory_order_relaxed);
+				            }
+				            return lost;
+			            });
+		        }});
+	}
+
+	const auto captureResult = RunEventCapture(
+	    sink,
+	    stopper,
+	    sources,
+	    [&](const EventCaptureResult& res) -> HRESULT
+	    {
+		    std::fflush(stdout);
+
+		    const bool urgentClose = stopper.IsUrgentClosing();
+		    const uint64_t lost = etwLostCount.load(std::memory_order_relaxed);
+
+		    if (failedStartupSource.has_value())
+		    {
+			    const PCWSTR op = (*failedStartupSource == JsonCommand::WfpEvents) ? L"subscribe_wfp_events"
+			                                                                       : L"subscribe_tcpip_events";
+			    const std::wstring_view src =
+			        (*failedStartupSource == JsonCommand::WfpEvents) ? L"wfp_events" : L"tcpip_events";
+			    if (g_activeEventJsonlWriter)
+			    {
+				    (void)g_activeEventJsonlWriter
+				        ->WriteCaptureCallbackFailedDiagnostic(src, startupError, op, startupErrorMessage);
+				    if (*failedStartupSource == JsonCommand::WfpEvents && captureTcpip)
+				    {
+					    (void)g_activeEventJsonlWriter->WriteCaptureCallbackFailedDiagnostic(
+					        L"tcpip_events",
+					        startupError,
+					        L"subscribe_tcpip_events",
+					        L"TCPIP event capture did not start because WFP event capture failed to subscribe.");
+				    }
+			    }
+			    else if (g_activeEventSpoolSession)
+			    {
+				    (void)g_activeEventSpoolSession->RecordSourceStartupFailure(
+				        *failedStartupSource,
+				        false,
+				        startupError,
+				        op,
+				        startupErrorMessage);
+				    if (*failedStartupSource == JsonCommand::WfpEvents && captureTcpip)
+				    {
+					    (void)g_activeEventSpoolSession->RecordSourceStartupFailure(
+					        JsonCommand::TcpipEvents,
+					        false,
+					        startupError,
+					        L"subscribe_tcpip_events",
+					        L"TCPIP event capture did not start because WFP event capture failed to subscribe.");
+				    }
+			    }
+		    }
+
+		    EventCaptureFinishedSummary summary{};
+		    summary.stopReason = failedStartupSource.has_value() ? EventStopReason::Error : res.stopReason;
+		    summary.exitCode = static_cast<int>(res.status);
+		    summary.eventCount = res.sinkStats.written;
+		    summary.droppedCount = res.sinkStats.dropped;
+		    summary.etwLostCount = lost;
+		    summary.diagnosticCount =
+		        activeWriter ? activeWriter->DiagnosticsWritten() : res.sinkStats.diagnosticsWritten;
+		    summary.abandonedOnCloseCount = res.sinkStats.abandonedOnCloseCount;
+		    summary.startedAt = startedAt;
+		    summary.finishedAt = UtcTimestampNow();
+		    summary.contextCollectedAt = contextCopy;
+
+		    const bool hasStatusLoweringDiagnostic =
+		        activeWriter ? activeWriter->HadStatusLoweringDiagnostic() : (res.sinkStats.diagnosticsWritten > 0);
+		    if (failedStartupSource.has_value() || FAILED(res.sinkStats.writerError))
+		    {
+			    summary.status = EventCaptureStatus::Failed;
+		    }
+		    else if (
+		        summary.droppedCount > 0 || summary.etwLostCount > 0 || summary.abandonedOnCloseCount > 0 ||
+		        hasStatusLoweringDiagnostic || urgentClose || FAILED(res.status))
+		    {
+			    summary.status = EventCaptureStatus::Partial;
+		    }
+		    else
+		    {
+			    summary.status = EventCaptureStatus::Completed;
+		    }
+
+		    HRESULT finalizeHr = S_OK;
+		    if (g_activeEventJsonlWriter)
+		    {
+			    if (SUCCEEDED(res.sinkStats.writerError))
+			    {
+				    finalizeHr = g_activeEventJsonlWriter->WriteCaptureFinished(summary);
+				    const HRESULT flushHr = g_activeEventJsonlWriter->Flush();
+				    if (SUCCEEDED(finalizeHr))
+				    {
+					    finalizeHr = flushHr;
+				    }
+				    g_activeEventJsonlFinishedWritten = SUCCEEDED(finalizeHr);
+			    }
+			    g_activeEventJsonlWriter->Close();
+		    }
+		    else if (g_activeEventSpoolSession)
+		    {
+			    const bool mustPreserveSpool = urgentClose || FAILED(res.sinkStats.writerError);
+			    finalizeHr = g_activeEventSpoolSession->AssembleFinalReport(summary, mustPreserveSpool);
+		    }
+
+		    stopper.SignalFinalized();
+		    return finalizeHr;
+	    });
+
+	if (!captureResult.writerQuiesced)
+	{
+		// Detached EventSink writer thread may still be inside WriteFile; abandon lock-free without Flush/Close
+		// while the detached thread's by-value shared_ptr<EventJsonLinesWriter> keeps the writer alive until exit.
+		if (g_activeEventSpoolSession)
+		{
+			g_activeEventSpoolSession->AbandonDetachedWriterPreserveSpool();
+		}
+		else if (activeWriter)
+		{
+			activeWriter->AbandonNoClose();
+		}
+		stopper.SignalFinalized();
+	}
+
+	return captureResult.status;
+}
+
+// Acts on the signal-restore-callouts command: unblocks another FwDiagnose instance waiting to restore filters
 static int
-RunFwDiagnose(int argc, PCWSTR argv[])
+SignalRestoreCallouts()
+{
+	const auto restore_filters_event{OpenEventW(EVENT_MODIFY_STATE, FALSE, GetNamedEventForRestoringFilters())};
+	if (!restore_filters_event)
+	{
+		std::printf(
+		    "Failed to open event to signal restore of callouts. Error: 0x%lx\n",
+		    HRESULT_FROM_WIN32(GetLastError()));
+		return ERROR_INTERNAL_ERROR;
+	}
+
+	SetEvent(restore_filters_event);
+	std::printf(
+	    "Signaled another instance of FwDiagnose to restore filters to callouts (named event: %ws)\n",
+	    GetNamedEventForRestoringFilters());
+	CloseHandle(restore_filters_event);
+	return 0;
+}
+
+// Runs the commands in g_options, which ParseCommandLine has already validated
+static int
+RunFwDiagnose()
 try
 {
-	g_runningStep = L"parse_arguments";
+	g_runningStep = L"load_configuration";
 	const auto wsa_startup = wil::network::WSAStartup();
 
-	if (argc < 2)
+	if (g_options.listAppPackages)
 	{
-		PrintUsage();
-		return E_INVALIDARG;
-	}
-
-	std::vector<PCWSTR> args(argv + 1, argv + argc);
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-?") == 0;
-	        }) != args.end())
-	{
-		PrintUsage();
-		return 0;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-verbose") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-verbose") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_verboseOutput = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-signal-restore-callouts") == 0;
-	        }) != args.end())
-	{
-		if (args.size() != 1)
-		{
-			std::printf("The -signal-restore-callouts option cannot be specified with any other options\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-
-		const auto restore_filters_event{OpenEventW(EVENT_MODIFY_STATE, FALSE, GetNamedEventForRestoringFilters())};
-		if (!restore_filters_event)
-		{
-			std::printf(
-			    "Failed to open event to signal restore of callouts. Error: 0x%lx\n",
-			    HRESULT_FROM_WIN32(GetLastError()));
-			return ERROR_INTERNAL_ERROR;
-		}
-
-		SetEvent(restore_filters_event);
-		std::printf(
-		    "Signaled another instance of FwDiagnose to restore filters to callouts (named event: %ws)\n",
-		    GetNamedEventForRestoringFilters());
-		CloseHandle(restore_filters_event);
-		return 0;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-analyze-rules") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-analyze-rules") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_analyzeRules = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-clean-rules") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-clean-rules") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_cleanBrokenRules = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-analyze-wfp") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-analyze-wfp") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_wfpOutput = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-wfp-events") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-wfp-events") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_wfpEventEnumeration = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-tcpip-events") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-tcpip-events") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_tcpipEventEnumeration = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-analyze-inbound-rules") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-analyze-inbound-rules") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_analyzeInboundRules = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-disable-shields-up") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-disable-shields-up") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_disableShieldsEnabled = true;
-		g_shieldsUpPublicProfile = true;
-		g_shieldsUpPrivateProfile = true;
-		g_shieldsUpDomainProfile = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-disable-shields-up:private") == 0;
-	        }) != args.end())
-	{
-		if (g_disableShieldsEnabled)
-		{
-			std::printf("-disable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-disable-shields-up:private") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpPrivateProfile = true;
-		g_disableShieldsEnabled = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-disable-shields-up:public") == 0;
-	        }) != args.end())
-	{
-		if (g_disableShieldsEnabled)
-		{
-			std::printf("-disable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-disable-shields-up:public") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpPublicProfile = true;
-		g_disableShieldsEnabled = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-disable-shields-up:domain") == 0;
-	        }) != args.end())
-	{
-		if (g_disableShieldsEnabled)
-		{
-			std::printf("-disable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-disable-shields-up:domain") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpDomainProfile = true;
-		g_disableShieldsEnabled = true;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-enable-shields-up") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-enable-shields-up") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_enableShieldsUpEnabled = true;
-		g_shieldsUpPublicProfile = true;
-		g_shieldsUpPrivateProfile = true;
-		g_shieldsUpDomainProfile = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-enable-shields-up:private") == 0;
-	        }) != args.end())
-	{
-		if (g_enableShieldsUpEnabled)
-		{
-			std::printf("-enable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-enable-shields-up:private") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpPrivateProfile = true;
-		g_enableShieldsUpEnabled = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-enable-shields-up:public") == 0;
-	        }) != args.end())
-	{
-		if (g_enableShieldsUpEnabled)
-		{
-			std::printf("-enable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-enable-shields-up:public") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpPublicProfile = true;
-		g_enableShieldsUpEnabled = true;
-	}
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-enable-shields-up:domain") == 0;
-	        }) != args.end())
-	{
-		if (g_enableShieldsUpEnabled)
-		{
-			std::printf("-enable-shields-up was already specified - cannot specify this more than once\n");
-			PrintUsage();
-			return E_INVALIDARG;
-		}
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-enable-shields-up:domain") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_shieldsUpDomainProfile = true;
-		g_enableShieldsUpEnabled = true;
-	}
-
-	if (g_enableShieldsUpEnabled && g_disableShieldsEnabled)
-	{
-		std::printf("-enable-shields-up and -disable-shields-up cannot be specified together\n");
-		PrintUsage();
-		return E_INVALIDARG;
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-remove-callouts") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-remove-callouts") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_removeWfpCalloutFilters = true;
-
-		if (auto found_driver_iter = std::ranges::find_if(
-		        args,
-		        [](const auto* lhs)
-		        {
-			        return _wcsicmp(lhs, L"-driver") == 0;
-		        });
-		    found_driver_iter != args.end())
-		{
-			auto driver_name_iter = std::next(found_driver_iter);
-			if (driver_name_iter != args.end())
-			{
-				g_removeCalloutDriverName = *driver_name_iter;
-				// remove the driver name as well so that we don't have any unrecognized arguments later
-				args.erase(driver_name_iter, std::next(driver_name_iter));
-			}
-			else
-			{
-				std::printf("A driver name must be specified after -driver\n");
-				PrintUsage();
-				return E_INVALIDARG;
-			}
-			std::printf("* Temporarily removing filters for callout driver: %ws\n", g_removeCalloutDriverName.c_str());
-
-			auto removed_driver_args = std::ranges::remove_if(
-			    args,
-			    [](const auto* lhs)
-			    {
-				    return _wcsicmp(lhs, L"-driver") == 0;
-			    });
-			args.erase(removed_driver_args.cbegin(), args.end());
-		}
-	}
-
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-list-app-packages") == 0;
-	        }) != args.end())
-	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-list-app-packages") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
 		g_runningStep = L"list_app_packages";
 		LoadAllAppPackages();
 		PrintAllAppPackages();
@@ -655,42 +670,12 @@ try
 		return FirstOperationFailure();
 	}
 
-	if (std::ranges::find_if(
-	        args,
-	        [](const auto* lhs)
-	        {
-		        return _wcsicmp(lhs, L"-analyze-app-package-rules") == 0;
-	        }) != args.end())
+	if (RemoveWfpCalloutFiltersEnabled() && g_options.driverSpecified)
 	{
-		auto removed_args = std::ranges::remove_if(
-		    args,
-		    [](const auto* lhs)
-		    {
-			    return _wcsicmp(lhs, L"-analyze-app-package-rules") == 0;
-		    });
-		args.erase(removed_args.cbegin(), args.end());
-		g_runningStep = L"analyze_app_package_rules";
-		LoadAllAppPackages();
-		LoadFirewallRules();
-		AnalyzeFirewallRulesReferencingAppPackages();
-		return FirstOperationFailure();
-	}
-
-	if (!args.empty())
-	{
-		std::printf("Unrecognized arguments: ");
-		for (const auto& arg : args)
-		{
-			std::printf(" %ws ", arg);
-		}
-
-		std::printf("\n");
-		PrintUsage();
-		return ERROR_BAD_ARGUMENTS;
+		std::printf("* Temporarily removing filters for callout driver: %ws\n", RemoveCalloutDriverName().c_str());
 	}
 
 	// load Firewall, WFP, and AppContainer details
-	g_runningStep = L"load_configuration";
 	auto wfp_thread = std::thread{[]
 	                              {
 		                              LoadWfpCallouts();
@@ -729,18 +714,13 @@ try
 	firewall_thread.join();
 	network_properties_thread.join();
 	wfp_thread.join();
+	const std::wstring contextCollectedAt = UtcTimestampNow();
 
 	if (AnalyzeRulesEnabled() || CleanBrokenRulesEnabled())
 	{
 		g_runningStep = CleanBrokenRulesEnabled() ? L"clean_rules" : L"analyze_rules";
 		ProcessFirewallPolicy(CleanBrokenRulesEnabled() ? JsonCommand::CleanRules : JsonCommand::AnalyzeRules);
 		ProcessFirewallRules();
-	}
-
-	if (AnalyzeInboundRulesEnabled())
-	{
-		g_runningStep = L"analyze_inbound_rules";
-		ProcessInboundRules();
 	}
 
 	if (TurnOnShieldsUpSet() || TurnOffShieldsUpSet())
@@ -755,16 +735,10 @@ try
 		OutputWfpDetails();
 	}
 
-	if (WfpEventEnumerationEnabled())
+	if (WfpEventEnumerationEnabled() || TcpipEventEnumerationEnabled())
 	{
-		g_runningStep = L"listen_wfp_events";
-		ListenForWfpNetEvents();
-	}
-
-	if (TcpipEventEnumerationEnabled())
-	{
-		g_runningStep = L"listen_tcpip_events";
-		ListenForTcpipEvents();
+		const HRESULT eventHr = RunLiveEventCapture(contextCollectedAt);
+		RecordOperationFailure(eventHr);
 	}
 
 	return FirstOperationFailure();
@@ -795,9 +769,11 @@ catch (const std::exception& ex)
 //
 // GetWmainExitCode
 //
-// Removes -json <path> from the arguments, opens the JSON report, runs the requested commands, and writes the
-// report. wmain calls this while COM is initialized, so these handlers, and the destruction of the exceptions they
-// catch, happen before COM is uninitialized.
+// Parses and validates the whole command line, then opens the JSON report, runs the requested commands, and writes
+// the report. A rejected command line, and -?, print and return before any file is created, and
+// -signal-restore-callouts signals only after the whole command line is validated. wmain calls this while COM is
+// initialized, so these handlers, and the destruction of the exceptions they catch, happen before COM is
+// uninitialized.
 //
 // Returns:
 //   The process exit code: the run's result, or the error code of an exception that stopped it.
@@ -806,30 +782,166 @@ static int
 GetWmainExitCode(int argc, wchar_t* argv[])
 try
 {
-	std::vector<PCWSTR> arguments(argv, argv + argc);
-	PCWSTR jsonPath = nullptr;
-	for (size_t index = 1; index < arguments.size();)
+	const auto parsed = ParseCommandLine(argc, argv);
+	switch (parsed.action)
 	{
-		if (_wcsicmp(arguments[index], L"-json") != 0)
+	case CommandLineAction::ShowUsage:
+	{
+		PrintUsage();
+		return parsed.exitCode;
+	}
+	case CommandLineAction::Reject:
+	{
+		if (parsed.rejection == CommandLineRejection::RemovedCommand)
 		{
-			++index;
-			continue;
+			std::printf("%ls has been removed: its analysis is now part of -analyze-rules.\n", parsed.removedCommand);
 		}
-		THROW_HR_IF_MSG(E_INVALIDARG, jsonPath != nullptr, "-json cannot be specified more than once.");
-		THROW_HR_IF_MSG(
-		    E_INVALIDARG,
-		    index + 1 == arguments.size() || arguments[index + 1][0] == L'\0' || arguments[index + 1][0] == L'-',
-		    "-json requires an output path.");
-		jsonPath = arguments[index + 1];
-		arguments.erase(
-		    arguments.begin() + static_cast<ptrdiff_t>(index),
-		    arguments.begin() + static_cast<ptrdiff_t>(index + 2));
+		else if (parsed.rejection == CommandLineRejection::UnrecognizedArguments)
+		{
+			std::printf("Unrecognized arguments: ");
+			for (const auto* argument : parsed.unrecognizedArguments)
+			{
+				std::printf(" %ws ", argument);
+			}
+			std::printf("\n");
+		}
+		else
+		{
+			std::printf("%s", GetCommandLineRejectionMessage(parsed.rejection));
+		}
+		PrintUsage();
+		return parsed.exitCode;
 	}
-	if (jsonPath)
+	case CommandLineAction::SignalRestoreCallouts:
 	{
-		InitializeProfileJsonReport(jsonPath, std::vector<PCWSTR>(arguments.begin() + 1, arguments.end()));
+		return SignalRestoreCallouts();
 	}
-	const auto exitCode = RunFwDiagnose(static_cast<int>(arguments.size()), arguments.data());
+	case CommandLineAction::Run:
+	{
+		break;
+	}
+	}
+
+	g_options = parsed.options;
+
+	std::shared_ptr<EventJsonLinesWriter> eventJsonlWriter;
+	std::unique_ptr<EventJsonSpoolSession> eventSpoolSession;
+	const auto clearEventOutputGlobals = wil::scope_exit(
+	    []() noexcept
+	    {
+		    g_activeEventJsonlWriter.reset();
+		    g_activeEventSpoolSession = nullptr;
+		    g_activeEventJsonlRunId.clear();
+		    g_activeEventJsonlCommands.clear();
+		    g_activeEventJsonlStartedWritten = false;
+		    g_activeEventJsonlFinishedWritten = false;
+	    });
+
+	if (g_options.jsonPath)
+	{
+		if (IsEventCaptureJsonRequest(g_options.jsonArguments))
+		{
+			eventSpoolSession = std::make_unique<EventJsonSpoolSession>();
+			eventSpoolSession->Open(g_options.jsonPath, g_options.jsonArguments);
+			g_activeEventSpoolSession = eventSpoolSession.get();
+		}
+		else
+		{
+			InitializeProfileJsonReport(g_options.jsonPath, g_options.jsonArguments);
+		}
+	}
+	else if (g_options.jsonlPath)
+	{
+		eventJsonlWriter = std::make_shared<EventJsonLinesWriter>();
+		eventJsonlWriter->Open(g_options.jsonlPath);
+		g_activeEventJsonlWriter = eventJsonlWriter;
+		g_activeEventJsonlRunId = CreateGuidStringUpper();
+		g_activeEventJsonlCommands.clear();
+		for (const auto* arg : g_options.jsonlArguments)
+		{
+			if (_wcsicmp(arg, L"-wfp-events") == 0 &&
+			    std::ranges::find(g_activeEventJsonlCommands, JsonCommand::WfpEvents) ==
+			        g_activeEventJsonlCommands.end())
+			{
+				g_activeEventJsonlCommands.push_back(JsonCommand::WfpEvents);
+			}
+			else if (
+			    _wcsicmp(arg, L"-tcpip-events") == 0 &&
+			    std::ranges::find(g_activeEventJsonlCommands, JsonCommand::TcpipEvents) ==
+			        g_activeEventJsonlCommands.end())
+			{
+				g_activeEventJsonlCommands.push_back(JsonCommand::TcpipEvents);
+			}
+		}
+		g_activeEventJsonlStartedWritten = false;
+		g_activeEventJsonlFinishedWritten = false;
+	}
+
+	const auto exitCode = RunFwDiagnose();
+
+	// If an exception stopped the run before RunLiveEventCapture finalized -jsonl or -json spool, finalize cleanly.
+	// Never touch Flush()/Close() if the EventSink writer thread was detached and abandoned on urgent close.
+	if (eventJsonlWriter && !eventJsonlWriter->IsAbandoned() && eventJsonlWriter->IsOpen() &&
+	    !g_activeEventJsonlFinishedWritten)
+	{
+		if (!g_activeEventJsonlStartedWritten)
+		{
+			(void)eventJsonlWriter
+			    ->WriteCaptureStarted(g_activeEventJsonlRunId, g_activeEventJsonlCommands, VerboseOutputEnabled(), {});
+		}
+		const HRESULT failureHr = FAILED(static_cast<HRESULT>(exitCode)) ? static_cast<HRESULT>(exitCode) : E_FAIL;
+		for (const auto cmd : g_activeEventJsonlCommands)
+		{
+			const auto fallbackSource = (cmd == JsonCommand::TcpipEvents) ? L"tcpip_events" : L"wfp_events";
+			const auto fallbackOp =
+			    (cmd == JsonCommand::TcpipEvents) ? L"subscribe_tcpip_events" : L"subscribe_wfp_events";
+			(void)eventJsonlWriter->WriteCaptureCallbackFailedDiagnostic(
+			    fallbackSource,
+			    failureHr,
+			    fallbackOp,
+			    L"Event capture stopped before starting due to an unhandled error.");
+		}
+
+		EventCaptureFinishedSummary failedSummary{};
+		failedSummary.status = EventCaptureStatus::Failed;
+		failedSummary.stopReason = EventStopReason::Error;
+		failedSummary.exitCode = exitCode;
+		failedSummary.diagnosticCount = eventJsonlWriter->DiagnosticsWritten();
+		failedSummary.finishedAt = UtcTimestampNow();
+		(void)eventJsonlWriter->WriteCaptureFinished(failedSummary);
+		(void)eventJsonlWriter->Flush();
+		eventJsonlWriter->Close();
+	}
+	else if (eventSpoolSession && !eventSpoolSession->IsWriterAbandoned() && eventSpoolSession->IsOpen())
+	{
+		const HRESULT failureHr = FAILED(static_cast<HRESULT>(exitCode)) ? static_cast<HRESULT>(exitCode) : E_FAIL;
+		if (WfpEventEnumerationEnabled())
+		{
+			(void)eventSpoolSession->RecordSourceStartupFailure(
+			    JsonCommand::WfpEvents,
+			    false,
+			    failureHr,
+			    L"subscribe_wfp_events",
+			    L"WFP event capture stopped before starting due to an unhandled error.");
+		}
+		if (TcpipEventEnumerationEnabled())
+		{
+			(void)eventSpoolSession->RecordSourceStartupFailure(
+			    JsonCommand::TcpipEvents,
+			    false,
+			    failureHr,
+			    L"subscribe_tcpip_events",
+			    L"TCPIP event capture stopped before starting due to an unhandled error.");
+		}
+		EventCaptureFinishedSummary failedSummary{};
+		failedSummary.status = EventCaptureStatus::Failed;
+		failedSummary.stopReason = EventStopReason::Error;
+		failedSummary.exitCode = exitCode;
+		failedSummary.diagnosticCount = eventSpoolSession->Writer().DiagnosticsWritten();
+		failedSummary.startedAt = eventSpoolSession->StartedAt();
+		failedSummary.finishedAt = UtcTimestampNow();
+		(void)eventSpoolSession->AssembleFinalReport(failedSummary, false);
+	}
 
 	// the exit code only matches the first recorded failure if the run continued to the end
 	const auto outcome = !g_runStoppedByException && exitCode == FirstOperationFailure()

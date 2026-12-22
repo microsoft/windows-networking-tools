@@ -30,7 +30,10 @@ GetTestGuid(GUID* guid) noexcept
 #include "..\ProfileJsonReportAppPackages.cpp"
 #include "..\ProfileJsonReportWfp.cpp"
 #include "..\ProfileJsonReportShieldsUp.cpp"
+#include "..\ProfileJsonReportEvents.cpp"
 #undef CoCreateGuid
+#include "..\CommandLine.h"
+#include "..\RuleTargetAnalysis.h"
 #include "..\ShieldsUpChange.h"
 #include "..\FwDiagnose.h"
 
@@ -53,6 +56,7 @@ FirstReportResult()
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cwctype>
 #include <deque>
 #include <filesystem>
@@ -66,6 +70,7 @@ FirstReportResult()
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 
 // NormalizedFirewallRule.cpp, compiled into this test, reads the command-line output flags
@@ -123,6 +128,8 @@ struct JsonCaptureSink
 
 // the collection sink, set from FWDIAGNOSE_JSON_CAPTURE_DIR at startup; empty when the variable is not set
 static JsonCaptureSink g_captureSink;
+// the JSONL collection sink, set from FWDIAGNOSE_JSONL_CAPTURE_DIR at startup; empty when the variable is not set
+static JsonCaptureSink g_jsonlCaptureSink;
 
 //
 // IsValidScenarioId
@@ -193,15 +200,55 @@ FinishTestReport(
 	}
 	Check(reportPath.has_value(), "The path of a finished report could not be read for its capture.");
 	const auto number = sink.written + 1;
-	const auto target =
-	    sink.folder / std::format(
-	                      L"{:04}-{}-{}.json",
-	                      number,
-	                      captureClass == CaptureClass::Conformance ? L"conformance" : L"helper",
-	                      scenarioId);
+	const auto target = sink.folder / std::format(
+	                                      L"{:04}-{}-{}.json",
+	                                      number,
+	                                      captureClass == CaptureClass::Conformance ? L"conformance" : L"helper",
+	                                      scenarioId);
 	Check(
 	    CopyFileW(reportPath->c_str(), target.c_str(), TRUE) != FALSE,
 	    "A finished report could not be copied into the capture folder.");
+	sink.written = number;
+}
+
+static void
+CaptureEventJsonReport(
+    const std::filesystem::path& reportPath,
+    std::wstring_view scenarioId,
+    CaptureClass captureClass = CaptureClass::Conformance,
+    JsonCaptureSink& sink = g_captureSink)
+{
+	Check(IsValidScenarioId(scenarioId), "An event capture scenario ID does not match ^[a-z0-9][a-z0-9-]{0,79}$.");
+	if (sink.folder.empty())
+	{
+		return;
+	}
+	const auto number = sink.written + 1;
+	const auto target = sink.folder / std::format(
+	                                      L"{:04}-{}-{}.json",
+	                                      number,
+	                                      captureClass == CaptureClass::Conformance ? L"conformance" : L"helper",
+	                                      scenarioId);
+	Check(
+	    CopyFileW(reportPath.c_str(), target.c_str(), TRUE) != FALSE,
+	    "An assembled event report could not be copied into the capture folder.");
+	sink.written = number;
+}
+
+static void
+CaptureEventJsonlStream(
+    const std::filesystem::path& jsonlPath, std::wstring_view scenarioId, JsonCaptureSink& sink = g_jsonlCaptureSink)
+{
+	Check(IsValidScenarioId(scenarioId), "A JSONL capture scenario ID does not match ^[a-z0-9][a-z0-9-]{0,79}$.");
+	if (sink.folder.empty())
+	{
+		return;
+	}
+	const auto number = sink.written + 1;
+	const auto target = sink.folder / std::format(L"{:04}-conformance-{}.jsonl", number, scenarioId);
+	Check(
+	    CopyFileW(jsonlPath.c_str(), target.c_str(), TRUE) != FALSE,
+	    "A JSONL stream could not be copied into the JSONL capture folder.");
 	sink.written = number;
 }
 
@@ -423,8 +470,8 @@ LowercaseAscii(std::wstring_view text)
 //
 // RenderInboundConsoleFromJson
 //
-// Writes the console text documented for -analyze-inbound-rules from an inboundRuleAnalysis section alone, so
-// comparing it with PrintInboundProfileAnalysis checks that the console and JSON agree on every count, every
+// Writes the console text documented for the inbound section of -analyze-rules from an inboundRuleAnalysis section
+// alone, so comparing it with PrintInboundProfileAnalysis checks that the console and JSON agree on every count, every
 // listed rule, every match, and every rule content line.
 //
 // Parameters:
@@ -475,25 +522,8 @@ RenderInboundConsoleFromJson(const winrt::Windows::Data::Json::JsonObject& secti
 		return text.empty() ? std::wstring(L"<empty>") : text;
 	};
 
-	std::wstring text = L"\nAnalysis of Firewall rules allowing inbound connectivity\n";
+	std::wstring text = L"\n  * Summary of inbound analysis of firewall rules:\n";
 	const auto total = count(section, L"totalRuleCount");
-	if (total > 0)
-	{
-		text +=
-		    L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to "
-		    L"Public\n"
-		    L"- Equivalent means the rules match on every setting except rule ID, name, description, schema "
-		    L"version,\n"
-		    L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with "
-		    L"the\n"
-		    L"  same target (application, System, NT Service, or neither) are compared\n"
-		    L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n"
-		    L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address "
-		    L"keyword\n"
-		    L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's "
-		    L"deployments)\n"
-		    L"\n";
-	}
 	text += std::format(L"Total Firewall rules allowing inbound connectivity: {}\n", total);
 	const auto excluded = count(section, L"excludedDeletedRuleCount");
 	if (excluded > 0)
@@ -719,9 +749,10 @@ WriteInboundOutputs(const std::vector<NormalizedFirewallRule>& rules, const Fire
 	for (const bool verbose : {false, true})
 	{
 		SetReportVerbose(verbose);
-		WriteInboundProfileAnalysisJson(store, analysis, JsonCommand::AnalyzeInboundRules);
+		WriteFirewallRuleStatusJson(store, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
+		WriteInboundProfileAnalysisJson(store, analysis, JsonCommand::AnalyzeRules);
 		outputs[verbose ? 3 : 2] =
-		    PrettifyJson(JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, store.store_type));
+		    PrettifyJson(JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, store.store_type));
 	}
 	return outputs;
 }
@@ -744,7 +775,7 @@ TestInboundConsoleAndJsonAgree(PCWSTR outputPath)
 	store.store_type_string = "Local";
 	store.load_result = S_OK;
 
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-verbose"});
 	const auto outputs = WriteInboundOutputs(rules, store);
 	const auto summarySection = JsonObject::Parse(outputs[2]).GetNamedObject(L"inboundRuleAnalysis");
 	const auto verboseSection = JsonObject::Parse(outputs[3]).GetNamedObject(L"inboundRuleAnalysis");
@@ -884,7 +915,7 @@ TestInboundOutputIsIndependentOfRuleOrder(PCWSTR outputPath)
 	store.store_type_string = "Local";
 	store.load_result = S_OK;
 
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-verbose"});
 	const auto inputOrder = fixture.InputOrder();
 	std::array<std::wstring, 4> expected;
 	{
@@ -950,13 +981,16 @@ GetOnlyResult(const winrt::Windows::Data::Json::JsonObject& report, std::wstring
 	return results.GetAt(0).GetObject();
 }
 
+static std::vector<AppPackageRuleInput>
+BuildPackageReferenceInputs(const std::vector<NormalizedFirewallRule>& rules);
+
 //
 // TestInboundStoreRecords
 //
-// Checks the -analyze-inbound-rules result and store records: an absent store is not_present with a zero-count
-// analysis and no diagnostic and leaves the result completed; a store that could not be loaded is not analyzed;
-// an interruption is store_analysis_interrupted with the inbound step that was running; and -analyze-rules with
-// -analyze-inbound-rules writes two results.
+// Checks folded inboundRuleAnalysis, userAnalysis, and packageReferenceAnalysis store records under -analyze-rules:
+// an empty store or absent store has no folded analysis sections; a store that failed to load is not analyzed; and
+// an interruption at check_rule_targets or check_inbound_profiles is store_analysis_interrupted with the running step
+// and only the sections written before the stop.
 //
 static void
 TestInboundStoreRecords(PCWSTR outputPath)
@@ -970,165 +1004,192 @@ TestInboundStoreRecords(PCWSTR outputPath)
 		store.load_result = loadResult;
 		return store;
 	};
-	const auto local = makeStore(FW_STORE_TYPE_LOCAL, "Local", S_OK);
+	auto local = makeStore(FW_STORE_TYPE_LOCAL, "Local", S_OK);
 	const auto gpo = makeStore(FW_STORE_TYPE_GPO, "Group Policy", S_OK);
 	const auto absentRsop =
 	    makeStore(FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
-	const std::vector<NormalizedFirewallRule> noRules;
-	const auto emptyAnalysis = AnalyzeInboundProfiles(noRules);
 	InboundFixtureRules fixture;
 	AddInboundFixture(fixture);
-	const auto rules = fixture.Normalize(fixture.InputOrder());
-	const auto analysis = AnalyzeInboundProfiles(rules);
+	auto& pfnRule = fixture.Add(
+	    L"{pfn-outbound-block}",
+	    L"Installed Outbound Block",
+	    FW_PROFILE_TYPE_PUBLIC,
+	    InboundFixtureTarget::None,
+	    8020);
+	pfnRule.Direction = FW_DIR_OUT;
+	pfnRule.Action = FW_RULE_ACTION_BLOCK;
+	pfnRule.wszPackageFamilyName = fixture.Text(L"Contoso.App_8wekyb3d8bbwe");
+	pfnRule.wszPackageId = fixture.Text(L"S-1-15-2-1-2-3-4-5-6-7");
+	auto& idOnlyRule =
+	    fixture.Add(L"{id-only}", L"Package Id Only", FW_PROFILE_TYPE_PUBLIC, InboundFixtureTarget::None, 8021);
+	idOnlyRule.Direction = FW_DIR_OUT;
+	idOnlyRule.Action = FW_RULE_ACTION_BLOCK;
+	idOnlyRule.wszPackageId = fixture.Text(L"S-1-15-2-9-8-7-6-5-4-3");
+	auto& pkgLikeRule = fixture.Add(
+	    L"{pkg-like}",
+	    L"@{Contoso.App?ms-resource://Name}",
+	    FW_PROFILE_TYPE_PUBLIC,
+	    InboundFixtureTarget::None,
+	    8022);
+	pkgLikeRule.Direction = FW_DIR_OUT;
+	pkgLikeRule.Action = FW_RULE_ACTION_BLOCK;
 
-	// a store that is not present: zero counts, no diagnostic, and the result is completed
+	local.normalizedRules = fixture.Normalize(fixture.InputOrder());
+	const auto analysis = AnalyzeInboundProfiles(local.normalizedRules);
+	const auto targetAnalysis = AnalyzeRuleTargets(local.normalizedRules);
+	const auto packageRefAnalysis = GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(local.normalizedRules));
+
+	// a populated store carries all three folded sections, while an empty store and an absent RSOP store carry none
 	for (const bool verbose : {false, true})
 	{
 		InitializeProfileJsonReport(
 		    outputPath,
-		    verbose ? std::vector<PCWSTR>{L"-analyze-inbound-rules", L"-verbose"}
-		            : std::vector<PCWSTR>{L"-analyze-inbound-rules"});
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
 		SetReportVerbose(verbose);
-		WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeInboundRules);
-		WriteInboundProfileAnalysisJson(absentRsop, emptyAnalysis, JsonCommand::AnalyzeInboundRules);
-		// ReportRuleTextResolutionFailures writes the failure lists for every inbound store; an absent store has no
-		// rules to fill them, so they are left out
-		WriteRuleTextResolutionFailuresJson(
-		    absentRsop,
-		    GetRuleTextResolutionFailures(noRules),
-		    JsonCommand::AnalyzeInboundRules);
-		WritePropertyFailuresJson(
-		    absentRsop,
-		    GetPropertyFailures(noRules, PropertyFailureScope::PackageIdAndLocalUserOwner),
-		    JsonCommand::AnalyzeInboundRules);
-		FinishTestReport(0, ReportRunOutcome::RanToEnd, std::format(L"inbound-store-not-present-{}", verbose ? L"verbose" : L"summary"), CaptureClass::Conformance);
+		WriteFirewallRuleStatusJson(
+		    local,
+		    local.normalizedRules.size(),
+		    {},
+		    JsonCommand::AnalyzeRules,
+		    RuleStatusAnalysis::Performed);
+		WritePackageReferenceAnalysisJson(local, packageRefAnalysis, JsonCommand::AnalyzeRules);
+		WriteUserAnalysisJson(local, targetAnalysis, JsonCommand::AnalyzeRules);
+		WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeRules);
+		WriteFirewallRuleStatusJson(gpo, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::NotPerformed);
+		WriteFirewallRuleStatusJson(absentRsop, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::NotPerformed);
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    std::format(L"analyze-rules-folded-sections-{}", verbose ? L"verbose" : L"summary"),
+		    CaptureClass::Conformance);
 		const auto report = ReadJsonReport(outputPath);
 		const auto results = report.GetNamedArray(L"results");
-		Check(results.Size() == 1, "-analyze-inbound-rules did not write one result.");
+		Check(results.Size() == 1, "-analyze-rules did not write one result.");
 		const auto result = results.GetAt(0).GetObject();
 		const auto stores = result.GetNamedObject(L"data").GetNamedArray(L"stores");
 		Check(
-		    result.GetNamedString(L"command") == L"analyze_inbound_rules" &&
-		        result.GetNamedString(L"status") == L"completed" && result.GetNamedArray(L"diagnostics").Size() == 0 &&
-		        !result.GetNamedObject(L"data").HasKey(L"firewallProfiles") && stores.Size() == 2 &&
+		    result.GetNamedString(L"command") == L"analyze_rules" && result.GetNamedString(L"status") == L"completed" &&
+		        result.GetNamedArray(L"diagnostics").Size() == 0 && stores.Size() == 3 &&
 		        report.GetNamedObject(L"run").GetNamedString(L"status") == L"completed",
-		    "An -analyze-inbound-rules result with an absent store is not completed.");
-		const auto absent = stores.GetAt(1).GetObject();
-		const auto absentSection = absent.GetNamedObject(L"inboundRuleAnalysis");
+		    "An -analyze-rules result with folded sections, an empty store, and an absent store is not completed.");
+		const auto localJson = stores.GetAt(0).GetObject();
+		const auto localRuleDetails = localJson.GetNamedObject(L"ruleDetails");
 		Check(
-		    absent.GetNamedString(L"store") == L"group_policy_rsop" &&
-		        absent.GetNamedString(L"status") == L"not_present" &&
-		        absent.GetNamedArray(L"diagnostics").Size() == 0 && !absent.HasKey(L"ruleTextResolutionFailures") &&
-		        !absent.HasKey(L"propertyFailures") && absentSection.GetNamedString(L"status") == L"completed" &&
-		        absentSection.GetNamedNumber(L"totalRuleCount") == 0 &&
-		        absentSection.GetNamedNumber(L"excludedDeletedRuleCount") == 0 &&
-		        absentSection.GetNamedArray(L"groups").Size() == 4,
-		    "An absent store is not not_present with a zero-count inbound analysis, its diagnostics, and no failure "
-		    "lists.");
-		for (const auto& value : absentSection.GetNamedArray(L"groups"))
-		{
-			const auto group = value.GetObject();
-			for (const auto& entry : group)
-			{
-				Check(
-				    entry.Value().ValueType() != JsonValueType::Number || entry.Value().GetNumber() == 0,
-				    "An absent store's inbound group has a count that is not 0.");
-			}
-			Check(
-			    group.HasKey(L"ruleLists") == verbose && (!verbose || group.GetNamedArray(L"ruleLists").Size() == 0),
-			    "An absent store's verbose inbound groups do not have empty rule lists.");
-		}
+		    localJson.GetNamedString(L"status") == L"completed" &&
+		        localRuleDetails.GetNamedNumber(L"totalRuleCount") ==
+		            static_cast<double>(local.normalizedRules.size()) &&
+		        localRuleDetails.GetNamedNumber(L"errorRuleCount") == 0 &&
+		        localJson.GetNamedObject(L"packageReferenceAnalysis").GetNamedString(L"status") == L"completed" &&
+		        localJson.GetNamedObject(L"userAnalysis").GetNamedString(L"status") == L"completed" &&
+		        localJson.GetNamedObject(L"userAnalysis").GetNamedNumber(L"ruleCount") ==
+		            static_cast<double>(local.normalizedRules.size()) &&
+		        localJson.GetNamedObject(L"inboundRuleAnalysis").GetNamedNumber(L"totalRuleCount") == 15,
+		    "The populated store does not carry consistent ruleDetails and all three folded analysis sections.");
+		const auto emptyJson = stores.GetAt(1).GetObject();
 		Check(
-		    RenderInboundConsoleFromJson(absentSection, verbose) ==
-		        PrintInboundProfileAnalysis(emptyAnalysis, verbose ? AnalysisOutput::Verbose : AnalysisOutput::Summary),
-		    "The console and JSON disagree for an absent store.");
+		    emptyJson.GetNamedString(L"status") == L"completed" && emptyJson.GetNamedNumber(L"ruleCount") == 0 &&
+		        !emptyJson.HasKey(L"packageReferenceAnalysis") && !emptyJson.HasKey(L"userAnalysis") &&
+		        !emptyJson.HasKey(L"inboundRuleAnalysis"),
+		    "An empty store has one of the folded analysis sections.");
+		const auto absentJson = stores.GetAt(2).GetObject();
 		Check(
-		    stores.GetAt(0).GetObject().GetNamedString(L"status") == L"completed" &&
-		        stores.GetAt(0).GetObject().GetNamedObject(L"inboundRuleAnalysis").GetNamedNumber(L"totalRuleCount") ==
-		            15,
-		    "The local store's inbound record is not completed.");
+		    absentJson.GetNamedString(L"store") == L"group_policy_rsop" &&
+		        absentJson.GetNamedString(L"status") == L"not_present" && !absentJson.HasKey(L"diagnostics") &&
+		        !absentJson.HasKey(L"packageReferenceAnalysis") && !absentJson.HasKey(L"userAnalysis") &&
+		        !absentJson.HasKey(L"inboundRuleAnalysis"),
+		    "An absent store has diagnostics or a folded analysis section.");
 	}
 
 	// stores that could not be loaded are not analyzed
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules"});
-	WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeInboundRules);
-	WriteInboundStoreUnavailableJson(
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
+	WriteFirewallRuleStatusJson(
+	    local,
+	    local.normalizedRules.size(),
+	    {},
+	    JsonCommand::AnalyzeRules,
+	    RuleStatusAnalysis::Performed);
+	WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeRules);
+	WriteFirewallRuleStatusJson(
 	    makeStore(FW_STORE_TYPE_GPO, "Group Policy", E_ACCESSDENIED),
-	    JsonCommand::AnalyzeInboundRules);
-	WriteInboundStoreUnavailableJson(makeStore(FW_STORE_TYPE_MDM, "MDM", E_PENDING), JsonCommand::AnalyzeInboundRules);
-	const auto failedStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_GPO);
-	const auto pendingStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, FW_STORE_TYPE_MDM);
+	    0,
+	    {},
+	    JsonCommand::AnalyzeRules,
+	    RuleStatusAnalysis::NotPerformed);
+	WriteFirewallRuleStatusJson(
+	    makeStore(FW_STORE_TYPE_MDM, "MDM", E_PENDING),
+	    0,
+	    {},
+	    JsonCommand::AnalyzeRules,
+	    RuleStatusAnalysis::NotPerformed);
+	const auto failedStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_GPO);
+	const auto pendingStore = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_MDM);
 	Check(
 	    failedStore.GetNamedString(L"status") == L"failed" && !failedStore.HasKey(L"inboundRuleAnalysis") &&
+	        !failedStore.HasKey(L"userAnalysis") && !failedStore.HasKey(L"packageReferenceAnalysis") &&
 	        failedStore.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
 	            L"firewall_store_collection_unavailable" &&
 	        pendingStore.GetNamedString(L"status") == L"not_collected" &&
-	        !pendingStore.HasKey(L"inboundRuleAnalysis") &&
+	        !pendingStore.HasKey(L"inboundRuleAnalysis") && !pendingStore.HasKey(L"userAnalysis") &&
+	        !pendingStore.HasKey(L"packageReferenceAnalysis") &&
 	        pendingStore.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
 	            L"firewall_store_collection_unavailable",
-	    "A store that could not be loaded is not failed or not_collected with no inbound analysis.");
-	FinishTestReport(0, ReportRunOutcome::RanToEnd, L"inbound-store-unavailable", CaptureClass::Conformance);
+	    "A store that could not be loaded is not failed or not_collected with no folded analysis sections.");
+	FinishTestReport(0, ReportRunOutcome::RanToEnd, L"analyze-rules-store-unavailable", CaptureClass::Conformance);
 	Check(
 	    ReadJsonReport(outputPath).GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") ==
 	        L"partial",
 	    "A result with a store that could not be loaded is not partial.");
 
-	// an exception during the analysis of a store
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules"});
-	WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeInboundRules);
-	WriteStoreInterruptedJson(
+	// exceptions during check_rule_targets and check_inbound_profiles
+	auto interruptedGpo = makeStore(FW_STORE_TYPE_GPO, "Group Policy", S_OK);
+	interruptedGpo.normalizedRules = fixture.Normalize(fixture.InputOrder());
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
+	WriteFirewallRuleStatusJson(
 	    local,
-	    JsonCommand::AnalyzeInboundRules,
-	    L"report_rule_text_failures",
-	    E_OUTOFMEMORY,
-	    "bad allocation");
-	WriteStoreInterruptedJson(gpo, JsonCommand::AnalyzeInboundRules, L"analyze_inbound_profiles", E_FAIL, nullptr);
-	for (const auto& [type, status, hasSection, step] :
-	     {std::tuple{FW_STORE_TYPE_LOCAL, L"partial", true, L"report_rule_text_failures"},
-	      std::tuple{FW_STORE_TYPE_GPO, L"failed", false, L"analyze_inbound_profiles"}})
+	    local.normalizedRules.size(),
+	    {},
+	    JsonCommand::AnalyzeRules,
+	    RuleStatusAnalysis::Performed);
+	WritePackageReferenceAnalysisJson(local, packageRefAnalysis, JsonCommand::AnalyzeRules);
+	WriteStoreInterruptedJson(local, JsonCommand::AnalyzeRules, L"check_rule_targets", E_OUTOFMEMORY, "bad allocation");
+	WriteFirewallRuleStatusJson(
+	    interruptedGpo,
+	    interruptedGpo.normalizedRules.size(),
+	    {},
+	    JsonCommand::AnalyzeRules,
+	    RuleStatusAnalysis::Performed);
+	WritePackageReferenceAnalysisJson(interruptedGpo, packageRefAnalysis, JsonCommand::AnalyzeRules);
+	WriteUserAnalysisJson(interruptedGpo, targetAnalysis, JsonCommand::AnalyzeRules);
+	WriteStoreInterruptedJson(interruptedGpo, JsonCommand::AnalyzeRules, L"check_inbound_profiles", E_FAIL, nullptr);
+	for (const auto& [type, hasUserAnalysis, step] :
+	     {std::tuple{FW_STORE_TYPE_LOCAL, false, L"check_rule_targets"},
+	      std::tuple{FW_STORE_TYPE_GPO, true, L"check_inbound_profiles"}})
 	{
-		const auto interrupted = JsonReport::Active().FindStore(JsonCommand::AnalyzeInboundRules, type);
+		const auto interrupted = JsonReport::Active().FindStore(JsonCommand::AnalyzeRules, type);
 		const auto diagnostics = interrupted.GetNamedArray(L"diagnostics");
 		const auto diagnostic = diagnostics.GetAt(diagnostics.Size() - 1).GetObject();
 		Check(
-		    interrupted.GetNamedString(L"status") == status &&
-		        interrupted.HasKey(L"inboundRuleAnalysis") == hasSection &&
+		    interrupted.GetNamedString(L"status") == L"partial" && interrupted.HasKey(L"packageReferenceAnalysis") &&
+		        interrupted.HasKey(L"userAnalysis") == hasUserAnalysis && !interrupted.HasKey(L"inboundRuleAnalysis") &&
 		        diagnostic.GetNamedString(L"code") == L"store_analysis_interrupted" &&
 		        diagnostic.GetNamedString(L"operation") == step,
-		    "An interrupted inbound analysis is not store_analysis_interrupted with the step that was running.");
+		    "An interrupted store analysis does not record store_analysis_interrupted with the step that was running.");
 	}
-	FinishTestReport(1, ReportRunOutcome::RanToEnd, L"inbound-store-interrupted", CaptureClass::Conformance);
+	FinishTestReport(
+	    1,
+	    ReportRunOutcome::RanToEnd,
+	    L"analyze-rules-folded-steps-interrupted",
+	    CaptureClass::Conformance);
 	Check(
 	    ReadJsonReport(outputPath).GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") ==
 	        L"partial",
 	    "A result with an interrupted store is not partial.");
-
-	// -analyze-rules with -analyze-inbound-rules: a separate result for each
-	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-analyze-inbound-rules"});
-	WriteFirewallRuleStatusJson(local, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
-	WriteInboundProfileAnalysisJson(local, analysis, JsonCommand::AnalyzeInboundRules);
-	FinishTestReport(0, ReportRunOutcome::RanToEnd, L"inbound-with-analyze-rules", CaptureClass::Conformance);
-	const auto combined = ReadJsonReport(outputPath).GetNamedArray(L"results");
-	Check(
-	    combined.Size() == 2 && combined.GetAt(0).GetObject().GetNamedString(L"command") == L"analyze_rules" &&
-	        combined.GetAt(1).GetObject().GetNamedString(L"command") == L"analyze_inbound_rules",
-	    "-analyze-rules with -analyze-inbound-rules does not write two results.");
-	const auto analyzeRulesStore =
-	    combined.GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
-	const auto inboundStore =
-	    combined.GetAt(1).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores").GetAt(0).GetObject();
-	Check(
-	    !analyzeRulesStore.HasKey(L"inboundRuleAnalysis") && inboundStore.HasKey(L"inboundRuleAnalysis") &&
-	        !inboundStore.HasKey(L"ruleDetails") &&
-	        combined.GetAt(0).GetObject().GetNamedObject(L"data").HasKey(L"firewallProfiles") &&
-	        !combined.GetAt(1).GetObject().GetNamedObject(L"data").HasKey(L"firewallProfiles"),
-	    "The inbound analysis is not only in the analyze_inbound_rules result.");
 }
 
 //
 // TestInboundRuleTextIsEscapedOnlyOnTheConsole
 //
-// Checks SDL-1 for -analyze-inbound-rules -verbose: rule text with CR, LF, and other control characters prints
+// Checks SDL-1 for -analyze-rules -verbose inbound output: rule text with CR, LF, and other control characters prints
 // escaped on the console, adding no console lines, while the JSON written from the same analysis holds the
 // original text.
 //
@@ -1162,7 +1223,7 @@ TestInboundRuleTextIsEscapedOnlyOnTheConsole(PCWSTR outputPath)
 	store.store_type_string = "Local";
 	store.load_result = S_OK;
 
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-verbose"});
 	const auto outputs = WriteInboundOutputs(rules, store);
 	const auto& console = outputs[1];
 	Check(
@@ -1251,7 +1312,11 @@ GetFakeStringResourceLoader()
 		    {
 			    return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
 		    }
-		    loaded = StringResourceModule{&module, [](void*) noexcept {}};
+		    loaded = StringResourceModule{
+		        &module,
+		        [](void*) noexcept
+		        {
+		        }};
 		    return S_OK;
 	    },
 	    .loadString = [](HMODULE, UINT id, std::wstring& text) -> HRESULT
@@ -1296,17 +1361,20 @@ struct ExpectedRuleTextJson
 //
 static bool
 RuleTextDiagnosticIs(
-    const winrt::Windows::Data::Json::JsonObject& diagnostic, PCWSTR property, const ExpectedRuleTextDiagnostic& expected)
+    const winrt::Windows::Data::Json::JsonObject& diagnostic,
+    PCWSTR property,
+    const ExpectedRuleTextDiagnostic& expected)
 {
-	const bool errorIs = expected.hex == nullptr
-	                         ? !diagnostic.HasKey(L"error")
-	                         : diagnostic.HasKey(L"error") &&
-	                               diagnostic.GetNamedObject(L"error").GetNamedString(L"domain") == L"hresult" &&
-	                               diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == expected.hex &&
-	                               std::format(
-	                                   L"0x{:08X}",
-	                                   static_cast<uint32_t>(
-	                                       diagnostic.GetNamedObject(L"error").GetNamedNumber(L"code"))) == expected.hex;
+	const bool errorIs =
+	    expected.hex == nullptr
+	        ? !diagnostic.HasKey(L"error")
+	        : diagnostic.HasKey(L"error") &&
+	              diagnostic.GetNamedObject(L"error").GetNamedString(L"domain") == L"hresult" &&
+	              diagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == expected.hex &&
+	              std::format(
+	                  L"0x{:08X}",
+	                  static_cast<uint32_t>(diagnostic.GetNamedObject(L"error").GetNamedNumber(L"code"))) ==
+	                  expected.hex;
 	return diagnostic.GetNamedString(L"severity") == L"warning" &&
 	       diagnostic.GetNamedString(L"code") == expected.code &&
 	       diagnostic.GetNamedString(L"operation") == expected.operation &&
@@ -1334,7 +1402,8 @@ RuleTextJsonIs(const winrt::Windows::Data::Json::JsonObject& entry, const Expect
 		return value == nullptr ? member.ValueType() == JsonValueType::Null
 		                        : member.ValueType() == JsonValueType::String && member.GetString() == value;
 	};
-	const auto resolutionIs = [&entry](PCWSTR key, PCWSTR property, const std::optional<ExpectedRuleTextDiagnostic>& failure)
+	const auto resolutionIs =
+	    [&entry](PCWSTR key, PCWSTR property, const std::optional<ExpectedRuleTextDiagnostic>& failure)
 	{
 		if (!failure.has_value())
 		{
@@ -1378,8 +1447,8 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	fixture.Add(L"{rt-pub}", L"@%DIR%\\res.dll,999", FW_PROFILE_TYPE_PUBLIC, InboundFixtureTarget::Application, 7200)
 	    .wszDescription = fixture.Text(L"@%DIR%\\res.dll,-121");
 	fixture.Add(L"{rt-plain}", L"Plain", FW_PROFILE_TYPE_DOMAIN, InboundFixtureTarget::Application, 7300);
-	fixture.Add(L"{rt-bad}", L"@bad", FW_PROFILE_TYPE_PRIVATE, InboundFixtureTarget::Application, 7400)
-	    .wszDescription = fixture.Text(L"@%FAIL%\\x.dll,1");
+	fixture.Add(L"{rt-bad}", L"@bad", FW_PROFILE_TYPE_PRIVATE, InboundFixtureTarget::Application, 7400).wszDescription =
+	    fixture.Text(L"@%FAIL%\\x.dll,1");
 	std::vector<NormalizedFirewallRule> rules;
 	for (const auto& fwRule : fixture.fwRules)
 	{
@@ -1396,7 +1465,9 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	    L"0x8007007E"};
 	const ExpectedRuleTextDiagnostic notFound{L"string_resource_not_found", L"LoadStringW", L"0x80070716"};
 	const ExpectedRuleTextDiagnostic invalidReference{
-	    L"string_resource_invalid_reference", L"parse_string_resource_reference", nullptr};
+	    L"string_resource_invalid_reference",
+	    L"parse_string_resource_reference",
+	    nullptr};
 	const ExpectedRuleTextDiagnostic pathExpansionFailed{
 	    L"string_resource_path_expansion_failed",
 	    L"ExpandEnvironmentStringsW",
@@ -1526,9 +1597,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	        4),
 	    "A rule-status entry does not have its rule's raw and resolved name and description and failures.");
 	Check(
-	    entriesAre(
-	        record.GetNamedObject(L"applicationAnalysis").GetNamedArray(L"missingApplicationRules"),
-	        1) &&
+	    entriesAre(record.GetNamedObject(L"applicationAnalysis").GetNamedArray(L"missingApplicationRules"), 1) &&
 	        entriesAre(record.GetNamedObject(L"packageAnalysis").GetNamedArray(L"missingPackageFamilyNameRules"), 1) &&
 	        entriesAre(record.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"unresolvedSidRules"), 1) &&
 	        entriesAre(record.GetNamedObject(L"userOwnerAnalysis").GetNamedArray(L"missingLocalProfileRules"), 1),
@@ -1609,7 +1678,11 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 		Check(position != std::wstring::npos, "The console failure list does not agree with the JSON.");
 		consoleNext = position + line.size();
 	}
-	FinishTestReport(0, ReportRunOutcome::RanToEnd, L"rule-text-resolution-failures-summary", CaptureClass::Conformance);
+	FinishTestReport(
+	    0,
+	    ReportRunOutcome::RanToEnd,
+	    L"rule-text-resolution-failures-summary",
+	    CaptureClass::Conformance);
 
 	// a healthy store lists none; a rule with no ID lists a null ID
 	FW_RULE noIdFwRule{};
@@ -1640,7 +1713,7 @@ TestRuleTextResolutionJson(PCWSTR outputPath)
 	FinishTestReport(0, ReportRunOutcome::RanToEnd, L"rule-text-resolution-healthy-then-no-id", CaptureClass::Helper);
 
 	// inbound: the rule and its matched Public rule have their text; the contents' description is unchanged
-	InitializeProfileJsonReport(outputPath, {L"-analyze-inbound-rules", L"-verbose"});
+	InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-verbose"});
 	const auto outputs = WriteInboundOutputs(rules, store);
 	const auto equivalent = JsonObject::Parse(outputs[3])
 	                            .GetNamedObject(L"inboundRuleAnalysis")
@@ -1770,9 +1843,7 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
 
-	auto valid = MakeAppPackageJsonTestRecord(
-	    L"Contoso.App_8wekyb3d8bbwe",
-	    L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	auto valid = MakeAppPackageJsonTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
 	auto fullSidFailure = valid;
 	fullSidFailure.fullNameSid.reset();
 	fullSidFailure.fullNameSidError = E_INVALIDARG;
@@ -1848,8 +1919,7 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	{
 		InitializeProfileJsonReport(outputPath, {L"-list-app-packages", L"-verbose"});
 		WriteAppPackageInventoryJson(scenario.inventory, JsonCommand::ListAppPackages);
-		const auto exitCode =
-		    scenario.expectedInventoryStatus == std::wstring_view{L"failed"} ? E_ACCESSDENIED : S_OK;
+		const auto exitCode = scenario.expectedInventoryStatus == std::wstring_view{L"failed"} ? E_ACCESSDENIED : S_OK;
 		FinishTestReport(exitCode, ReportRunOutcome::RanToEnd, scenarioIds[scenarioIndex++], CaptureClass::Conformance);
 
 		const auto report = ReadJsonReport(outputPath);
@@ -1857,12 +1927,11 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
 		const auto inventory = result.GetNamedObject(L"data").GetNamedObject(L"inventory");
 		const auto expectedRunStatus = scenario.expectedResultStatus == std::wstring_view{L"completed"} ? L"completed"
-		                               : scenario.expectedResultStatus == std::wstring_view{L"failed"} ? L"failed"
+		                               : scenario.expectedResultStatus == std::wstring_view{L"failed"}  ? L"failed"
 		                                                                                                : L"partial";
 		Check(
-		    run.GetNamedString(L"status") == expectedRunStatus &&
-		        run.HasKey(L"finishedAt") && run.GetNamedNumber(L"exitCode") == exitCode &&
-		        run.GetNamedArray(L"requestedCommands").Size() == 1 &&
+		    run.GetNamedString(L"status") == expectedRunStatus && run.HasKey(L"finishedAt") &&
+		        run.GetNamedNumber(L"exitCode") == exitCode && run.GetNamedArray(L"requestedCommands").Size() == 1 &&
 		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"list_app_packages" &&
 		        result.GetNamedString(L"command") == L"list_app_packages" &&
 		        result.GetNamedString(L"status") == scenario.expectedResultStatus &&
@@ -1901,7 +1970,11 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 
 	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
 	WriteAppPackageInventoryJson(scenarios[4].inventory, JsonCommand::ListAppPackages);
-	FinishTestReport(S_OK, ReportRunOutcome::StoppedEarly, L"list-app-packages-stopped-early", CaptureClass::Conformance);
+	FinishTestReport(
+	    S_OK,
+	    ReportRunOutcome::StoppedEarly,
+	    L"list-app-packages-stopped-early",
+	    CaptureClass::Conformance);
 	const auto stopped = ReadJsonReport(outputPath);
 	Check(
 	    stopped.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
@@ -1923,7 +1996,11 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	        fullDiagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == L"installedPackages" &&
 	        fullDiagnostic.GetNamedObject(L"subject").GetNamedString(L"packageFullName") == valid.fullName,
 	    "full-name SID failure serializes as null with its existing informational diagnostic");
-	FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, L"list-app-packages-full-sid-failure", CaptureClass::Conformance);
+	FinishTestReport(
+	    S_OK,
+	    ReportRunOutcome::RanToEnd,
+	    L"list-app-packages-full-sid-failure",
+	    CaptureClass::Conformance);
 
 	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
 	WriteAppPackageInventoryJson(scenarios[4].inventory, JsonCommand::ListAppPackages);
@@ -1939,7 +2016,11 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	        familyDiagnostic.GetNamedObject(L"subject").GetNamedString(L"property") == L"installedPackages" &&
 	        familyDiagnostic.GetNamedObject(L"subject").GetNamedString(L"packageFamilyName") == valid.familyName,
 	    "family-name SID failure serializes as null with its existing error diagnostic");
-	FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, L"list-app-packages-family-sid-failure", CaptureClass::Conformance);
+	FinishTestReport(
+	    S_OK,
+	    ReportRunOutcome::RanToEnd,
+	    L"list-app-packages-family-sid-failure",
+	    CaptureClass::Conformance);
 
 	InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
 	WriteAppPackageInventoryJson(scenarios[5].inventory, JsonCommand::ListAppPackages);
@@ -1950,7 +2031,11 @@ TestAppPackageInventoryJsonStatuses(PCWSTR outputPath)
 	        nullAndEmptyPackage.GetNamedValue(L"familyNameSid").ValueType() == JsonValueType::Null &&
 	        serializedNullAndEmpty.GetNamedArray(L"diagnostics").Size() == 2,
 	    "failed and empty SID values serialize as JSON null, never as an empty string");
-	FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, L"list-app-packages-null-and-empty-sid", CaptureClass::Conformance);
+	FinishTestReport(
+	    S_OK,
+	    ReportRunOutcome::RanToEnd,
+	    L"list-app-packages-null-and-empty-sid",
+	    CaptureClass::Conformance);
 
 	// a family-name SID that was derived but could not be converted to a string names ConvertSidToStringSidW
 	auto convertFailure = valid;
@@ -1984,157 +2069,174 @@ static void
 TestAppPackageReferenceJsonStores(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
-	const std::vector<AppPackageRuleInput> references{
-	    {L"{rule-pfn}", L"Contoso App", L"Contoso.App_8wekyb3d8bbwe", L"Package.Id"},
-	    {L"{rule-id}", L"Package App", std::nullopt, L"Package.Id"},
-	    {L"{rule-like}", L"@{Contoso.App?ms-resource:AppName}", std::nullopt, std::nullopt}};
-	const auto analysis = GetAppPackageReferenceAnalysis(references);
-	const AppPackageReferenceAnalysisResult emptyAnalysis{};
-	const auto failedInventory =
-	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED);
+	InboundFixtureRules localFixture;
+	localFixture.Add(L"{rule-plain}", L"Plain App", FW_PROFILE_TYPE_PRIVATE, InboundFixtureTarget::Application, 8050);
+	FirewallPolicyObjects localPolicy;
+	localPolicy.store_type = FW_STORE_TYPE_LOCAL;
+	localPolicy.store_type_string = "Local";
+	localPolicy.load_result = S_OK;
+	localPolicy.normalizedRules = localFixture.Normalize(localFixture.InputOrder());
+	const auto emptyAnalysis = GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(localPolicy.normalizedRules));
+
+	InboundFixtureRules gpoFixture;
+	auto& pfnRule =
+	    gpoFixture.Add(L"{rule-pfn}", L"Contoso App", FW_PROFILE_TYPE_PUBLIC, InboundFixtureTarget::None, 8051);
+	pfnRule.wszPackageFamilyName = gpoFixture.Text(L"Contoso.App_8wekyb3d8bbwe");
+	pfnRule.wszPackageId = gpoFixture.Text(L"S-1-15-2-1-2-3-4-5-6-7");
+	auto& idRule =
+	    gpoFixture.Add(L"{rule-id}", L"Package App", FW_PROFILE_TYPE_PUBLIC, InboundFixtureTarget::None, 8052);
+	idRule.wszPackageId = gpoFixture.Text(L"S-1-15-2-9-8-7-6-5-4-3");
+	gpoFixture.Add(
+	    L"{rule-like}",
+	    L"@{Contoso.App?ms-resource://AppName}",
+	    FW_PROFILE_TYPE_PUBLIC,
+	    InboundFixtureTarget::None,
+	    8053);
+	FirewallPolicyObjects gpoPolicy;
+	gpoPolicy.store_type = FW_STORE_TYPE_GPO;
+	gpoPolicy.store_type_string = "Group Policy";
+	gpoPolicy.load_result = S_OK;
+	gpoPolicy.normalizedRules = gpoFixture.Normalize(gpoFixture.InputOrder());
+	const auto analysis = GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(gpoPolicy.normalizedRules));
+
+	FirewallPolicyObjects rsopPolicy;
+	rsopPolicy.store_type = FW_STORE_TYPE_GP_RSOP;
+	rsopPolicy.store_type_string = "Group Policy (RSOP)";
+	rsopPolicy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+
+	FirewallPolicyObjects wshPolicy;
+	wshPolicy.store_type = FW_STORE_TYPE_WSH_STATIC;
+	wshPolicy.store_type_string = "Windows Service Hardening (Static)";
+	wshPolicy.load_result = E_ACCESSDENIED;
+
 	struct StoreInput
 	{
-		FW_STORE_TYPE type;
-		PCSTR displayName;
-		HRESULT loadResult;
+		const FirewallPolicyObjects* policy;
 		const AppPackageReferenceAnalysisResult* analysis;
 		PCWSTR expectedStatus;
 	};
-	const std::array<StoreInput, 10> stores{{
-	    {FW_STORE_TYPE_LOCAL, "Local", S_OK, &emptyAnalysis, L"completed"},
-	    {FW_STORE_TYPE_GPO, "Group Policy", S_OK, &analysis, L"completed"},
-	    {FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)", HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND), nullptr, L"not_present"},
-	    {FW_STORE_TYPE_WSH_STATIC, "Windows Service Hardening (Static)", E_ACCESSDENIED, nullptr, L"failed"},
-	    {FW_STORE_TYPE_WSH_CONFIGURABLE, "Windows Service Hardening (Configurable)", S_OK, &emptyAnalysis, L"completed"},
-	    {FW_STORE_TYPE_IF_ISO, "Interface-Isolation", S_OK, &emptyAnalysis, L"completed"},
-	    {FW_STORE_TYPE_IF_ISO_DYNAMIC, "Interface-Isolation (Dynamic)", S_OK, &emptyAnalysis, L"completed"},
-	    {FW_STORE_TYPE_APP_ISO, "Application-Isolation", S_OK, &emptyAnalysis, L"completed"},
-	    {FW_STORE_TYPE_MDM, "Mobile-Device-Management (MDM)", E_ACCESSDENIED, nullptr, L"failed"},
-	    {FW_STORE_TYPE_TENANT_RESTRICTIONS, "Tenant Restrictions", S_OK, &emptyAnalysis, L"completed"}}};
+	const std::array<StoreInput, 4> stores{
+	    {{&localPolicy, &emptyAnalysis, L"completed"},
+	     {&gpoPolicy, &analysis, L"completed"},
+	     {&rsopPolicy, nullptr, L"not_present"},
+	     {&wshPolicy, nullptr, L"failed"}}};
 
-	InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules", L"-verbose"});
-	WriteAppPackageInventoryJson(failedInventory, JsonCommand::AnalyzeAppPackageRules);
-	for (const auto& input : stores)
+	for (const bool verbose : {false, true})
 	{
-		FirewallPolicyObjects policy;
-		policy.store_type = input.type;
-		policy.store_type_string = input.displayName;
-		policy.load_result = input.loadResult;
-		WriteAppPackageReferenceStoreJson(policy, input.analysis, JsonCommand::AnalyzeAppPackageRules);
-	}
-	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::RanToEnd, L"app-package-rules-failed-inventory-verbose", CaptureClass::Conformance);
-
-	const auto report = ReadJsonReport(outputPath);
-	const auto run = report.GetNamedObject(L"run");
-	const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
-	const auto data = result.GetNamedObject(L"data");
-	const auto inventory = data.GetNamedObject(L"appPackageInventory");
-	const auto outputStores = data.GetNamedArray(L"stores");
-	Check(
-	    run.GetNamedString(L"status") == L"partial" &&
-	        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"analyze_app_package_rules" &&
-	        result.GetNamedString(L"status") == L"partial" && !data.HasKey(L"packageAnalysis") &&
-	        inventory.GetNamedString(L"status") == L"failed" && outputStores.Size() == stores.size(),
-	    "reference classification remains a separate result when package inventory loading fails");
-
-	for (uint32_t index = 0; index < outputStores.Size(); ++index)
-	{
-		const auto store = outputStores.GetAt(index).GetObject();
-		Check(
-		    store.GetNamedString(L"status") == stores[index].expectedStatus &&
-		        store.GetNamedString(L"displayName") == winrt::to_hstring(stores[index].displayName),
-		    "the reference report does not preserve each configured store's identity and load status");
-		if (stores[index].loadResult == S_OK)
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		SetReportVerbose(verbose);
+		for (const auto& input : stores)
 		{
-			const auto categories = store.GetNamedObject(L"packageReferenceAnalysis").GetNamedArray(L"categories");
-			Check(categories.Size() == 3, "a loaded store does not report all three reference categories");
-			Check(!store.HasKey(L"diagnostics"), "a completed package-reference store has a diagnostics key");
-			if (index == 1)
+			if (input.analysis != nullptr)
 			{
+				WriteFirewallRuleStatusJson(
+				    *input.policy,
+				    input.policy->normalizedRules.size(),
+				    {},
+				    JsonCommand::AnalyzeRules,
+				    RuleStatusAnalysis::Performed);
+				WritePackageReferenceAnalysisJson(*input.policy, *input.analysis, JsonCommand::AnalyzeRules);
+			}
+			else
+			{
+				WriteFirewallRuleStatusJson(
+				    *input.policy,
+				    0,
+				    {},
+				    JsonCommand::AnalyzeRules,
+				    RuleStatusAnalysis::NotPerformed);
+			}
+		}
+		FinishTestReport(
+		    E_ACCESSDENIED,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-package-reference-verbose" : L"analyze-rules-package-reference-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto run = report.GetNamedObject(L"run");
+		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto outputStores = result.GetNamedObject(L"data").GetNamedArray(L"stores");
+		Check(
+		    run.GetNamedString(L"status") == L"partial" &&
+		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == L"analyze_rules" &&
+		        result.GetNamedString(L"status") == L"partial" && outputStores.Size() == stores.size(),
+		    "packageReferenceAnalysis attaches to analyzed stores under analyze_rules");
+
+		for (uint32_t index = 0; index < outputStores.Size(); ++index)
+		{
+			const auto store = outputStores.GetAt(index).GetObject();
+			Check(
+			    store.GetNamedString(L"status") == stores[index].expectedStatus &&
+			        store.GetNamedString(L"displayName") == winrt::to_hstring(stores[index].policy->store_type_string),
+			    "packageReferenceAnalysis preserves each store's identity and load status");
+			if (stores[index].analysis != nullptr)
+			{
+				const auto ruleDetails = store.GetNamedObject(L"ruleDetails");
 				Check(
-				    categories.GetAt(0).GetObject().GetNamedNumber(L"count") == 1 &&
-				        categories.GetAt(1).GetObject().GetNamedNumber(L"count") == 1 &&
-				        categories.GetAt(2).GetObject().GetNamedNumber(L"count") == 1 &&
-				        categories.GetAt(0).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-pfn}" &&
-				        categories.GetAt(1).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-id}" &&
-				        categories.GetAt(2).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() == L"{rule-like}",
-				    "verbose reference categories include the matching sorted IDs");
+				    ruleDetails.GetNamedNumber(L"totalRuleCount") ==
+				            static_cast<double>(stores[index].policy->normalizedRules.size()) &&
+				        ruleDetails.GetNamedNumber(L"errorRuleCount") == 0,
+				    "an analyzed store reports ruleDetails.totalRuleCount matching its normalized rules");
+				const auto section = store.GetNamedObject(L"packageReferenceAnalysis");
+				const auto categories = section.GetNamedArray(L"categories");
+				Check(
+				    section.GetNamedString(L"status") == L"completed" && categories.Size() == 3,
+				    "an analyzed store carries completed packageReferenceAnalysis with three categories");
 				Check(
 				    categories.GetAt(0).GetObject().GetNamedString(L"category") == L"package_family_name" &&
 				        categories.GetAt(1).GetObject().GetNamedString(L"category") ==
 				            L"package_id_without_family_name" &&
 				        categories.GetAt(2).GetObject().GetNamedString(L"category") == L"package_like_name",
-				    "reference JSON preserves the fixed PFN, package-ID, and package-like category order");
+				    "packageReferenceAnalysis preserves the fixed PFN, package-ID, and package-like category order");
+				if (index == 1)
+				{
+					Check(
+					    categories.GetAt(0).GetObject().GetNamedNumber(L"count") == 1 &&
+					        categories.GetAt(1).GetObject().GetNamedNumber(L"count") == 1 &&
+					        categories.GetAt(2).GetObject().GetNamedNumber(L"count") == 1,
+					    "packageReferenceAnalysis reports the matching counts");
+					for (uint32_t catIndex = 0; catIndex < 3; ++catIndex)
+					{
+						Check(
+						    categories.GetAt(catIndex).GetObject().HasKey(L"ruleIds") == verbose,
+						    "packageReferenceAnalysis ruleIds are present only in verbose mode");
+					}
+					if (verbose)
+					{
+						Check(
+						    categories.GetAt(0).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() ==
+						            L"{rule-pfn}" &&
+						        categories.GetAt(1).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() ==
+						            L"{rule-id}" &&
+						        categories.GetAt(2).GetObject().GetNamedArray(L"ruleIds").GetAt(0).GetString() ==
+						            L"{rule-like}",
+						    "verbose reference categories include the matching sorted IDs");
+					}
+				}
+				else
+				{
+					for (const auto& value : categories)
+					{
+						const auto category = value.GetObject();
+						Check(
+						    category.GetNamedNumber(L"count") == 0 && category.HasKey(L"ruleIds") == verbose &&
+						        (!verbose || category.GetNamedArray(L"ruleIds").Size() == 0),
+						    "a zero-match analyzed store has zero counts and verbose-only empty ID lists");
+					}
+				}
 			}
 			else
 			{
-				for (const auto& value : categories)
-				{
-					const auto category = value.GetObject();
-					Check(
-					    category.GetNamedNumber(L"count") == 0 &&
-					        category.GetNamedArray(L"ruleIds").Size() == 0,
-					    "a zero-match store has zero counts and verbose empty ID lists");
-				}
+				Check(
+				    !store.HasKey(L"packageReferenceAnalysis") &&
+				        store.HasKey(L"diagnostics") ==
+				            (stores[index].expectedStatus != std::wstring_view{L"not_present"}) &&
+				        (!store.HasKey(L"diagnostics") || store.GetNamedArray(L"diagnostics").Size() >= 1),
+				    "an absent or failed store has no packageReferenceAnalysis");
 			}
-
-			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
-			FirewallPolicyObjects emptyStore;
-			emptyStore.store_type = FW_STORE_TYPE_LOCAL;
-			emptyStore.store_type_string = "Local";
-			emptyStore.load_result = S_OK;
-			WriteAppPackageReferenceStoreJson(emptyStore, &emptyAnalysis, JsonCommand::AnalyzeAppPackageRules);
-			const auto nonVerboseCategories = FirstReportResult()
-			                                      .GetNamedObject(L"data")
-			                                      .GetNamedArray(L"stores")
-			                                      .GetAt(0)
-			                                      .GetObject()
-			                                      .GetNamedObject(L"packageReferenceAnalysis")
-			                                      .GetNamedArray(L"categories");
-			Check(
-			    nonVerboseCategories.Size() == 3 &&
-			        nonVerboseCategories.GetAt(0).GetObject().GetNamedNumber(L"count") == 0 &&
-			        !nonVerboseCategories.GetAt(0).GetObject().HasKey(L"ruleIds"),
-			    "non-verbose reference JSON retains zero counts but omits rule ID arrays");
-			// helper: writes a store with no inventory; production writes the inventory before the stores
-			FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, std::format(L"app-package-rules-no-inventory-{}", index), CaptureClass::Helper);
-
-			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
-			const auto completedInventory =
-			    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
-			WriteAppPackageInventoryJson(completedInventory, JsonCommand::AnalyzeAppPackageRules);
-			WriteAppPackageReferenceStoreJson(emptyStore, &emptyAnalysis, JsonCommand::AnalyzeAppPackageRules);
-			FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, std::format(L"app-package-rules-completed-{}", index), CaptureClass::Conformance);
-			const auto completedReport = ReadJsonReport(outputPath);
-			Check(
-			    completedReport.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
-			        completedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"completed" &&
-			        completedReport.GetNamedObject(L"run").HasKey(L"finishedAt"),
-			    "a completed app-package reference command finalizes its result and run status");
-
-			InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
-			WriteAppPackageInventoryJson(failedInventory, JsonCommand::AnalyzeAppPackageRules);
-			FirewallPolicyObjects failedStore;
-			failedStore.store_type = FW_STORE_TYPE_GPO;
-			failedStore.store_type_string = "Group Policy";
-			failedStore.load_result = E_ACCESSDENIED;
-			WriteAppPackageReferenceStoreJson(failedStore, nullptr, JsonCommand::AnalyzeAppPackageRules);
-			FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::StoppedEarly, std::format(L"app-package-rules-stopped-{}", index), CaptureClass::Conformance);
-			const auto stoppedReport = ReadJsonReport(outputPath);
-			Check(
-			    stoppedReport.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
-			        stoppedReport.GetNamedObject(L"run").GetNamedNumber(L"exitCode") == E_ACCESSDENIED &&
-			        stoppedReport.GetNamedObject(L"run").HasKey(L"finishedAt") &&
-			        stoppedReport.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedString(L"status") == L"failed",
-			    "an interrupted package-reference command with no inventory and no store collected is failed");
-		}
-		else
-		{
-			Check(
-			    !store.HasKey(L"packageReferenceAnalysis") &&
-			        store.HasKey(L"diagnostics") == (stores[index].expectedStatus != std::wstring_view{L"not_present"}) &&
-			        (!store.HasKey(L"diagnostics") || store.GetNamedArray(L"diagnostics").Size() >= 1),
-			    "an absent store has no diagnostics, and a failed store has at least one and no fabricated categories");
 		}
 	}
 }
@@ -2145,9 +2247,7 @@ TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
 	using namespace winrt::Windows::Data::Json;
 	for (const auto& [argument, expectedCommand, verbose] :
 	     {std::tuple{L"-list-app-packages", L"list_app_packages", false},
-	      std::tuple{L"-list-app-packages", L"list_app_packages", true},
-	      std::tuple{L"-analyze-app-package-rules", L"analyze_app_package_rules", false},
-	      std::tuple{L"-analyze-app-package-rules", L"analyze_app_package_rules", true}})
+	      std::tuple{L"-list-app-packages", L"list_app_packages", true}})
 	{
 		const std::vector<PCWSTR> arguments =
 		    verbose ? std::vector<PCWSTR>{argument, L"-verbose"} : std::vector<PCWSTR>{argument};
@@ -2158,18 +2258,19 @@ TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
 		        run.GetNamedArray(L"requestedCommands").GetAt(0).GetString() == expectedCommand &&
 		        run.GetNamedBoolean(L"verbose") == verbose,
 		    "a supported package JSON command and optional verbose flag produce the expected request token");
-		FinishTestReport(S_OK, ReportRunOutcome::RanToEnd, std::format(L"package-options-{}-{}", argument + 1, verbose ? L"verbose" : L"summary"), CaptureClass::Conformance);
+		FinishTestReport(
+		    S_OK,
+		    ReportRunOutcome::RanToEnd,
+		    std::format(L"package-options-{}-{}", argument + 1, verbose ? L"verbose" : L"summary"),
+		    CaptureClass::Conformance);
 	}
 
 	{
 		std::ofstream sentinel(outputPath, std::ios::binary | std::ios::trunc);
 		sentinel << "existing output must survive preflight rejection";
 	}
-	const std::array<std::vector<PCWSTR>, 4> invalidArguments{{
-	    {L"-list-app-packages", L"-analyze-app-package-rules"},
-	    {L"-list-app-packages", L"-analyze-rules"},
-	    {L"-analyze-app-package-rules", L"-analyze-inbound-rules"},
-	    {L"-analyze-app-package-rules", L"-list-app-packages", L"-verbose"}}};
+	const std::array<std::vector<PCWSTR>, 2> invalidArguments{
+	    {{L"-list-app-packages", L"-analyze-rules"}, {L"-list-app-packages", L"-clean-rules", L"-verbose"}}};
 	for (const auto& arguments : invalidArguments)
 	{
 		bool rejected = false;
@@ -2177,9 +2278,12 @@ TestAppPackageJsonOptionsAndPreflight(PCWSTR outputPath)
 		{
 			InitializeProfileJsonReport(outputPath, arguments);
 		}
-		catch (const wil::ResultException&)
+		catch (const wil::ResultException& ex)
 		{
-			rejected = true;
+			rejected = ex.GetErrorCode() == E_INVALIDARG &&
+			           std::string_view(ex.what()).find(
+			               "-list-app-packages JSON cannot be combined with another report command.") !=
+			               std::string_view::npos;
 		}
 		Check(rejected && IsProfileJsonReportClosed(), "an incompatible package-command combination is rejected");
 		std::ifstream file(outputPath, std::ios::binary);
@@ -2238,6 +2342,7 @@ MakeWfpJsonAnalysis()
 	        .layerName = "LAYER_A1",
 	        .name = L"Contoso Inspect",
 	        .driverName = L"contoso.sys",
+	        .driverImagePath = L"C:\\Windows\\System32\\drivers\\contoso.sys",
 	        .isThirdParty = true,
 	        .enabledFilterCount = 2,
 	        .disabledFilterCount = 1},
@@ -2256,6 +2361,21 @@ MakeWfpJsonAnalysis()
 	        .layerName = "LAYER_A2",
 	        .name = L"Fabrikam Filter",
 	        .isThirdParty = true}};
+	analysis.thirdPartyCalloutDrivers = {
+	    WfpCalloutDriverGroup{
+	        .driverName = L"contoso.sys",
+	        .info =
+	            WfpDriverInfo{
+	                .displayName = L"Contoso Firewall Driver",
+	                .imagePath = L"C:\\Windows\\System32\\drivers\\contoso.sys",
+	                .imagePathSource = L"service_config"},
+	        .calloutNames = {L"Contoso Inspect"},
+	        .calloutIds = {101}},
+	    WfpCalloutDriverGroup{
+	        .driverName = L"",
+	        .info = {},
+	        .calloutNames = {L"Fabrikam Filter"},
+	        .calloutIds = {103}}};
 	analysis.sublayers = {
 	    WfpSublayerEntry{
 	        .details =
@@ -2301,7 +2421,8 @@ MakeWfpJsonAnalysis()
 	                .persistentFilterCount = 1,
 	                .is_third_party_provider = true}},
 	    WfpProviderEntry{
-	        .details = ProviderDetails{.providerKey = WfpJsonGuid(0x80, 1), .displayName = L"Zed built-in", .filterCount = 1},
+	        .details =
+	            ProviderDetails{.providerKey = WfpJsonGuid(0x80, 1), .displayName = L"Zed built-in", .filterCount = 1},
 	        .symbolicName = L"FWPM_PROVIDER_X"}};
 	analysis.thirdPartyCalloutCount = 2;
 	analysis.thirdPartySublayerCount = 2;
@@ -2416,6 +2537,7 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	            L"disabledCalloutFilterCount",
 	            L"thirdPartyDisabledCalloutFilterCount",
 	            L"thirdPartyCallouts",
+	            L"thirdPartyCalloutDrivers",
 	            L"thirdPartySublayers",
 	            L"thirdPartyProviders",
 	            L"filters"},
@@ -2446,39 +2568,42 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	const auto contoso = callouts.GetAt(0).GetObject();
 	Check(
 	    GetTopLevelJsonKeys(contoso) ==
-	        std::vector<std::wstring>{
-	            L"calloutKey",
-	            L"calloutId",
-	            L"name",
-	            L"driverName",
-	            L"layerKey",
-	            L"layerName",
-	            L"toolClassification",
-	            L"enabledFilterCount",
-	            L"disabledFilterCount"} &&
-	        contoso.GetNamedNumber(L"calloutId") == 101 &&
-	        contoso.GetNamedString(L"driverName") == L"contoso.sys" &&
+	            std::vector<std::wstring>{
+	                L"calloutKey",
+	                L"calloutId",
+	                L"name",
+	                L"driverName",
+	                L"driverImagePath",
+	                L"layerKey",
+	                L"layerName",
+	                L"toolClassification",
+	                L"enabledFilterCount",
+	                L"disabledFilterCount"} &&
+	        contoso.GetNamedNumber(L"calloutId") == 101 && contoso.GetNamedString(L"driverName") == L"contoso.sys" &&
+	        contoso.GetNamedString(L"driverImagePath") == L"C:\\Windows\\System32\\drivers\\contoso.sys" &&
 	        contoso.GetNamedString(L"layerKey") == GuidToString(WfpJsonGuid(0xA1)) &&
 	        contoso.GetNamedString(L"layerName") == L"LAYER_A1" &&
 	        contoso.GetNamedString(L"toolClassification") == L"third_party" &&
 	        contoso.GetNamedNumber(L"enabledFilterCount") == 2 && contoso.GetNamedNumber(L"disabledFilterCount") == 1,
-	    "a WFP callout with a driver name has no driverNameResolution");
+	    "a WFP callout with a driver name has driverImagePath and no driverNameResolution");
 	const auto fabrikam = callouts.GetAt(1).GetObject();
 	Check(
 	    GetTopLevelJsonKeys(fabrikam) ==
-	        std::vector<std::wstring>{
-	            L"calloutKey",
-	            L"calloutId",
-	            L"name",
-	            L"driverName",
-	            L"driverNameResolution",
-	            L"layerKey",
-	            L"layerName",
-	            L"toolClassification",
-	            L"enabledFilterCount",
-	            L"disabledFilterCount"} &&
-	        fabrikam.GetNamedValue(L"driverName").ValueType() == JsonValueType::Null,
-	    "a WFP callout without a driver name has a null driverName and a driverNameResolution");
+	            std::vector<std::wstring>{
+	                L"calloutKey",
+	                L"calloutId",
+	                L"name",
+	                L"driverName",
+	                L"driverNameResolution",
+	                L"driverImagePath",
+	                L"layerKey",
+	                L"layerName",
+	                L"toolClassification",
+	                L"enabledFilterCount",
+	                L"disabledFilterCount"} &&
+	        fabrikam.GetNamedValue(L"driverName").ValueType() == JsonValueType::Null &&
+	        fabrikam.GetNamedValue(L"driverImagePath").ValueType() == JsonValueType::Null,
+	    "a WFP callout without a driver name has null driverName/driverImagePath and a driverNameResolution");
 	const auto resolution = fabrikam.GetNamedObject(L"driverNameResolution");
 	const auto resolutionDiagnostic = resolution.GetNamedObject(L"diagnostic");
 	Check(
@@ -2491,6 +2616,46 @@ TestWfpJsonShapeAndOrder(PCWSTR outputPath)
 	        resolutionDiagnostic.GetNamedObject(L"subject").GetNamedNumber(L"calloutId") == 103 &&
 	        resolutionDiagnostic.GetNamedValue(L"error").ValueType() == JsonValueType::Null,
 	    "the driverNameResolution diagnostic names the callout");
+
+	const auto driverGroups = summary.GetNamedArray(L"thirdPartyCalloutDrivers");
+	Check(driverGroups.Size() == 2, "the WFP summary includes thirdPartyCalloutDrivers in console order");
+	const auto contosoGroup = driverGroups.GetAt(0).GetObject();
+	const auto hiddenGroup = driverGroups.GetAt(1).GetObject();
+	Check(
+	    GetTopLevelJsonKeys(contosoGroup) ==
+	            std::vector<std::wstring>{
+	                L"driverName",
+	                L"displayName",
+	                L"driverImagePath",
+	                L"driverImagePathSource",
+	                L"calloutIds",
+	                L"calloutNames"} &&
+	        contosoGroup.GetNamedString(L"driverName") == L"contoso.sys" &&
+	        contosoGroup.GetNamedString(L"displayName") == L"Contoso Firewall Driver" &&
+	        contosoGroup.GetNamedString(L"driverImagePath") == L"C:\\Windows\\System32\\drivers\\contoso.sys" &&
+	        contosoGroup.GetNamedString(L"driverImagePathSource") == L"service_config" &&
+	        contosoGroup.GetNamedArray(L"calloutIds").Size() == 1 &&
+	        contosoGroup.GetNamedArray(L"calloutIds").GetAt(0).GetNumber() == 101 &&
+	        contosoGroup.GetNamedArray(L"calloutNames").Size() == 1 &&
+	        contosoGroup.GetNamedArray(L"calloutNames").GetAt(0).GetString() == L"Contoso Inspect",
+	    "a resolved calloutDriverGroup has keys in documented order with displayName, imagePath, source, IDs, and "
+	    "names");
+	Check(
+	    GetTopLevelJsonKeys(hiddenGroup) ==
+	            std::vector<std::wstring>{
+	                L"driverName",
+	                L"displayName",
+	                L"driverImagePath",
+	                L"calloutIds",
+	                L"calloutNames"} &&
+	        hiddenGroup.GetNamedValue(L"driverName").ValueType() == JsonValueType::Null &&
+	        hiddenGroup.GetNamedValue(L"displayName").ValueType() == JsonValueType::Null &&
+	        hiddenGroup.GetNamedValue(L"driverImagePath").ValueType() == JsonValueType::Null &&
+	        hiddenGroup.GetNamedArray(L"calloutIds").Size() == 1 &&
+	        hiddenGroup.GetNamedArray(L"calloutIds").GetAt(0).GetNumber() == 103 &&
+	        hiddenGroup.GetNamedArray(L"calloutNames").Size() == 1 &&
+	        hiddenGroup.GetNamedArray(L"calloutNames").GetAt(0).GetString() == L"Fabrikam Filter",
+	    "a hidden calloutDriverGroup has null driverName/displayName/driverImagePath and no resolution or source keys");
 
 	const auto sublayers = summary.GetNamedArray(L"thirdPartySublayers");
 	Check(
@@ -2563,13 +2728,13 @@ TestWfpJsonVerbosity(PCWSTR outputPath)
 	const auto data = verbose.GetNamedObject(L"data");
 	Check(
 	    GetTopLevelJsonKeys(data) ==
-	        std::vector<std::wstring>{
-	            L"collection",
-	            L"summary",
-	            L"callouts",
-	            L"sublayers",
-	            L"providers",
-	            L"filtersWithoutProviderCount"} &&
+	            std::vector<std::wstring>{
+	                L"collection",
+	                L"summary",
+	                L"callouts",
+	                L"sublayers",
+	                L"providers",
+	                L"filtersWithoutProviderCount"} &&
 	        data.GetNamedNumber(L"filtersWithoutProviderCount") == 3,
 	    "verbose WFP data adds the inventories and filtersWithoutProviderCount, in order");
 
@@ -2582,9 +2747,13 @@ TestWfpJsonVerbosity(PCWSTR outputPath)
 	                GuidToString(WfpJsonGuid(0x30))} &&
 	        GetJsonStrings(callouts, L"toolClassification") ==
 	            std::vector<std::wstring>{L"third_party", L"built_in", L"third_party"} &&
+	        callouts.GetAt(0).GetObject().GetNamedString(L"driverImagePath") ==
+	            L"C:\\Windows\\System32\\drivers\\contoso.sys" &&
 	        callouts.GetAt(1).GetObject().GetNamedString(L"symbolicName") == L"FWPM_CALLOUT_X" &&
-	        callouts.GetAt(1).GetObject().HasKey(L"driverNameResolution"),
-	    "verbose WFP callouts list every callout in analysis order");
+	        callouts.GetAt(1).GetObject().HasKey(L"driverNameResolution") &&
+	        callouts.GetAt(1).GetObject().GetNamedValue(L"driverImagePath").ValueType() == JsonValueType::Null &&
+	        callouts.GetAt(2).GetObject().GetNamedValue(L"driverImagePath").ValueType() == JsonValueType::Null,
+	    "verbose WFP callouts list every callout in analysis order with driverImagePath");
 
 	const auto sublayers = data.GetNamedArray(L"sublayers");
 	Check(
@@ -2654,7 +2823,8 @@ TestWfpJsonVerbosity(PCWSTR outputPath)
 	    GetOnlyResult(WriteWfpJsonReport(outputPath, WfpAnalysisResult{}, true, L"wfp-empty-verbose"), L"analyze_wfp");
 	const auto emptyData = empty.GetNamedObject(L"data");
 	Check(
-	    emptyData.GetNamedArray(L"callouts").Size() == 0 && emptyData.GetNamedArray(L"sublayers").Size() == 0 &&
+	    emptyData.GetNamedObject(L"summary").GetNamedArray(L"thirdPartyCalloutDrivers").Size() == 0 &&
+	        emptyData.GetNamedArray(L"callouts").Size() == 0 && emptyData.GetNamedArray(L"sublayers").Size() == 0 &&
 	        emptyData.GetNamedArray(L"providers").Size() == 0 &&
 	        emptyData.GetNamedNumber(L"filtersWithoutProviderCount") == 0 &&
 	        empty.GetNamedString(L"status") == L"completed",
@@ -2852,8 +3022,7 @@ TestWfpJsonStatus(PCWSTR outputPath)
 	Check(
 	    notCollected.GetNamedString(L"status") == L"partial" && notCollectedDiagnostics.Size() == 2 &&
 	        notCollectedDiagnostics.GetAt(0).GetObject().GetNamedString(L"code") == L"wfp_object_enumeration_failed" &&
-	        notCollectedDiagnostics.GetAt(1).GetObject().GetNamedString(L"code") ==
-	            L"referenced_callout_not_collected",
+	        notCollectedDiagnostics.GetAt(1).GetObject().GetNamedString(L"code") == L"referenced_callout_not_collected",
 	    "with an incomplete callout inventory an unresolved reference is referenced_callout_not_collected");
 }
 
@@ -2888,9 +3057,7 @@ TestWfpJsonPreflight(PCWSTR outputPath)
 	for (const auto* other :
 	     {L"-analyze-rules",
 	      L"-clean-rules",
-	      L"-analyze-inbound-rules",
 	      L"-list-app-packages",
-	      L"-analyze-app-package-rules",
 	      L"-enable-shields-up",
 	      L"-disable-shields-up:public"})
 	{
@@ -3028,7 +3195,7 @@ TestWfpJsonNothingCollectedIsFailed(PCWSTR outputPath)
 	      L"wfp_object_enumeration_failed",
 	      L"wfp_object_enumeration_failed"},
 	     {L"open_wfp_engine", L"open_wfp_engine", L"create_wfp_enum_handle", L"open_wfp_engine"}},
-    L"wfp-status-nothing-collected");
+	    L"wfp-status-nothing-collected");
 }
 
 // what RecordProfileJsonFailure adds to a Shields Up report, relative to the change
@@ -3060,8 +3227,9 @@ WriteShieldsUpJsonReport(
 {
 	InitializeProfileJsonReport(
 	    outputPath,
-	    verbose ? std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up", L"-verbose"}
-	            : std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up"});
+	    verbose
+	        ? std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up", L"-verbose"}
+	        : std::vector<PCWSTR>{change.requestedState ? L"-enable-shields-up" : L"-disable-shields-up"});
 	for (const auto* name : {L"Public", L"Private", L"Domain"})
 	{
 		FirewallProfileData readback;
@@ -3165,7 +3333,8 @@ CheckShieldsUpJsonProfiles(
 		        (observedAndKnown ? matches.ValueType() == JsonValueType::Boolean &&
 		                                matches.GetBoolean() == (*want.observedState == requestedState)
 		                          : matches.ValueType() == JsonValueType::Null),
-		    (message + ": observedMatchesRequest compares the observed state with the request, and is null unless observed")
+		    (message +
+		     ": observedMatchesRequest compares the observed state with the request, and is null unless observed")
 		        .c_str());
 	}
 }
@@ -3420,14 +3589,23 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 	const auto emptyResult = GetOnlyResult(empty, L"analyze_wfp");
 	Check(
 	    emptyResult.GetNamedString(L"status") == L"completed" &&
-	        GetTopLevelJsonKeys(emptyResult.GetNamedObject(L"data")) == std::vector<std::wstring>{L"collection", L"summary"},
+	        GetTopLevelJsonKeys(emptyResult.GetNamedObject(L"data")) ==
+	            std::vector<std::wstring>{L"collection", L"summary"},
 	    "W1: an empty non-verbose WFP collection is completed with only the collection and summary");
 
 	// W2: a callout with an empty name and no driver reports driverNameResolution; a null name is not reported
 	auto namelessAnalysis = MakeWfpJsonAnalysis();
 	namelessAnalysis.callouts[0].name = L"";
 	namelessAnalysis.callouts[0].driverName = L"";
-	const auto nameless = GetOnlyResult(WriteWfpJsonReport(outputPath, namelessAnalysis, true, L"wfp-nameless-callout-verbose"), L"analyze_wfp");
+	namelessAnalysis.callouts[0].driverImagePath = std::nullopt;
+	namelessAnalysis.thirdPartyCalloutDrivers = {WfpCalloutDriverGroup{
+	    .driverName = L"",
+	    .info = {},
+	    .calloutNames = {L"(no name)", L"Fabrikam Filter"},
+	    .calloutIds = {101, 103}}};
+	const auto nameless = GetOnlyResult(
+	    WriteWfpJsonReport(outputPath, namelessAnalysis, true, L"wfp-nameless-callout-verbose"),
+	    L"analyze_wfp");
 	bool foundNameless = false;
 	for (const auto& value : nameless.GetNamedObject(L"data").GetNamedArray(L"callouts"))
 	{
@@ -3435,7 +3613,9 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 		if (callout.GetNamedString(L"name").empty())
 		{
 			foundNameless = true;
-			Check(callout.HasKey(L"driverNameResolution"), "W2: a nameless callout without a driver has driverNameResolution");
+			Check(
+			    callout.HasKey(L"driverNameResolution"),
+			    "W2: a nameless callout without a driver has driverNameResolution");
 		}
 	}
 	Check(foundNameless, "W2: the empty callout name is kept as an empty string");
@@ -3443,20 +3623,21 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 	struct ObjectType
 	{
 		PCWSTR name;
-		WfpObjectLoadResult WfpLoadResults::*load;
+		WfpObjectLoadResult WfpLoadResults::* load;
 		PCWSTR api;
 	};
-	const std::array<ObjectType, 4> types{{
-	    {L"callouts", &WfpLoadResults::callouts, L"FwpmCallout"},
-	    {L"sublayers", &WfpLoadResults::sublayers, L"FwpmSubLayer"},
-	    {L"providers", &WfpLoadResults::providers, L"FwpmProvider"},
-	    {L"filters", &WfpLoadResults::filters, L"FwpmFilter"}}};
+	const std::array<ObjectType, 4> types{
+	    {{L"callouts", &WfpLoadResults::callouts, L"FwpmCallout"},
+	     {L"sublayers", &WfpLoadResults::sublayers, L"FwpmSubLayer"},
+	     {L"providers", &WfpLoadResults::providers, L"FwpmProvider"},
+	     {L"filters", &WfpLoadResults::filters, L"FwpmFilter"}}};
 
 	const auto clearType = [](WfpAnalysisResult& analysis, std::wstring_view name)
 	{
 		if (name == L"callouts")
 		{
 			analysis.callouts.clear();
+			analysis.thirdPartyCalloutDrivers.clear();
 			analysis.calloutInventoryComplete = false;
 		}
 		else if (name == L"sublayers")
@@ -3483,10 +3664,25 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 		PCWSTR code;
 		PCWSTR inventory;
 	};
-	const std::array<Case, 3> cases{{
-	    {L"wfp-enumerate-failed", WfpLoadStep::Enumerate, WfpGenFailure, L"Enum0", L"wfp_object_enumeration_failed", L"incomplete"},
-	    {L"wfp-enum-handle-failed", WfpLoadStep::CreateEnumHandle, WfpRpcUnavailable, L"CreateEnumHandle0", L"wfp_object_enumeration_failed", L"unavailable"},
-	    {L"wfp-open-denied", WfpLoadStep::OpenEngine, WfpAccessDenied, L"Open0", L"wfp_access_denied", L"unavailable"}}};
+	const std::array<Case, 3> cases{
+	    {{L"wfp-enumerate-failed",
+	      WfpLoadStep::Enumerate,
+	      WfpGenFailure,
+	      L"Enum0",
+	      L"wfp_object_enumeration_failed",
+	      L"incomplete"},
+	     {L"wfp-enum-handle-failed",
+	      WfpLoadStep::CreateEnumHandle,
+	      WfpRpcUnavailable,
+	      L"CreateEnumHandle0",
+	      L"wfp_object_enumeration_failed",
+	      L"unavailable"},
+	     {L"wfp-open-denied",
+	      WfpLoadStep::OpenEngine,
+	      WfpAccessDenied,
+	      L"Open0",
+	      L"wfp_access_denied",
+	      L"unavailable"}}};
 
 	for (const auto& testCase : cases)
 	{
@@ -3525,7 +3721,8 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 			const std::wstring expectedStatus = anyCollected ? L"partial" : L"failed";
 			const auto message = std::string("WFP failure scenario: ") + winrt::to_string(id);
 			Check(
-			    collection.GetNamedString(L"status") == expectedStatus && result.GetNamedString(L"status") == expectedStatus &&
+			    collection.GetNamedString(L"status") == expectedStatus &&
+			        result.GetNamedString(L"status") == expectedStatus &&
 			        report.GetNamedObject(L"run").GetNamedString(L"status") == expectedStatus,
 			    (message + ": collection, result and run status").c_str());
 			const auto diagnostics = collection.GetNamedArray(L"diagnostics");
@@ -3546,22 +3743,352 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 	}
 
 	// W4: a driver-name failure keeps the callouts and reports the names as incomplete
-	for (const auto& [operation, idSuffix] : {std::pair{L"StartTraceW", L"start-trace"},
-	                                          std::pair{L"EnableTraceEx", L"enable-trace"},
-	                                          std::pair{L"ControlTraceW", L"control-trace"}})
+	for (const auto& [operation, idSuffix] :
+	     {std::pair{L"StartTraceW", L"start-trace"},
+	      std::pair{L"EnableTraceEx", L"enable-trace"},
+	      std::pair{L"ControlTraceW", L"control-trace"}})
 	{
 		auto analysis = MakeWfpJsonAnalysis();
 		analysis.loadResults.callouts = {WfpGenFailure, WfpLoadStep::ReadDriverNames, operation};
-		const auto report = WriteWfpJsonReport(outputPath, analysis, false, std::format(L"wfp-driver-names-{}", idSuffix));
+		const auto report =
+		    WriteWfpJsonReport(outputPath, analysis, false, std::format(L"wfp-driver-names-{}", idSuffix));
 		const auto result = GetOnlyResult(report, L"analyze_wfp");
-		const auto diagnostics = result.GetNamedObject(L"data").GetNamedObject(L"collection").GetNamedArray(L"diagnostics");
+		const auto diagnostics =
+		    result.GetNamedObject(L"data").GetNamedObject(L"collection").GetNamedArray(L"diagnostics");
 		Check(
 		    result.GetNamedString(L"status") == L"partial" && diagnostics.Size() == 1 &&
 		        diagnostics.GetAt(0).GetObject().GetNamedString(L"code") == L"wfp_callout_driver_names_unavailable" &&
 		        diagnostics.GetAt(0).GetObject().GetNamedString(L"operation") == operation &&
-		        diagnostics.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"inventory") == L"incomplete" &&
+		        diagnostics.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"inventory") ==
+		            L"incomplete" &&
 		        result.GetNamedObject(L"data").GetNamedObject(L"summary").GetNamedNumber(L"calloutCount") == 3,
 		    "W4: a driver-name failure leaves the result partial with the callouts still counted");
+	}
+}
+
+//
+// TestWfpDriverGroupingAndResolutionJson
+//
+// Conformance captures and key-order checks for summary.thirdPartyCalloutDrivers,
+// displayNameResolution (all four operations), driverImagePathSource (both sources),
+// driverImagePathResolution (all three operations), and verbose per-callout driverImagePath.
+//
+static void
+TestWfpDriverGroupingAndResolutionJson(PCWSTR outputPath)
+{
+	// Capture 1: displayNameResolution covering all four operations plus a hidden driver group
+	{
+		WfpAnalysisResult analysis;
+		analysis.callouts = {
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x51),
+		        .calloutId = 201,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Alpha Callout",
+		        .driverName = L"\\Driver\\Alpha",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\alpha.sys",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x52),
+		        .calloutId = 202,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Beta Callout",
+		        .driverName = L"\\Driver\\Beta",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\beta.sys",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x53),
+		        .calloutId = 203,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Delta Callout",
+		        .driverName = L"\\Driver\\Delta",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\delta.sys",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x54),
+		        .calloutId = 204,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Gamma Callout",
+		        .driverName = L"\\Driver\\Gamma",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x55),
+		        .calloutId = 205,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Hidden Callout",
+		        .isThirdParty = true}};
+		analysis.thirdPartyCalloutDrivers = {
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\Alpha",
+		        .info =
+		            WfpDriverInfo{
+		                .imagePath = L"C:\\Windows\\System32\\drivers\\alpha.sys",
+		                .imagePathSource = L"service_config",
+		                .operation = L"OpenSCManagerW",
+		                .error = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)},
+		        .calloutNames = {L"Alpha Callout"},
+		        .calloutIds = {201}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\Beta",
+		        .info =
+		            WfpDriverInfo{
+		                .imagePath = L"C:\\Windows\\System32\\drivers\\beta.sys",
+		                .imagePathSource = L"loaded_driver_list",
+		                .operation = L"OpenServiceW",
+		                .error = HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST)},
+		        .calloutNames = {L"Beta Callout"},
+		        .calloutIds = {202}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\Delta",
+		        .info =
+		            WfpDriverInfo{
+		                .imagePath = L"C:\\Windows\\System32\\drivers\\delta.sys",
+		                .imagePathSource = L"loaded_driver_list",
+		                .operation = L"QueryServiceConfigW",
+		                .error = HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)},
+		        .calloutNames = {L"Delta Callout"},
+		        .calloutIds = {203}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\Gamma",
+		        .info =
+		            WfpDriverInfo{
+		                .operation = L"resolve_display_name",
+		                .error = E_FAIL,
+		                .imagePathOperation = L"EnumDeviceDrivers",
+		                .imagePathError = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)},
+		        .calloutNames = {L"Gamma Callout"},
+		        .calloutIds = {204}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"",
+		        .info = {},
+		        .calloutNames = {L"Hidden Callout"},
+		        .calloutIds = {205}}};
+		analysis.thirdPartyCalloutCount = 5;
+
+		const auto report = WriteWfpJsonReport(outputPath, analysis, false, L"wfp-driver-display-name-unavailable");
+		const auto result = GetOnlyResult(report, L"analyze_wfp");
+		const auto groups =
+		    result.GetNamedObject(L"data").GetNamedObject(L"summary").GetNamedArray(L"thirdPartyCalloutDrivers");
+		Check(
+		    result.GetNamedString(L"status") == L"completed" && groups.Size() == 5,
+		    "wfp-driver-display-name-unavailable writes all 5 thirdPartyCalloutDrivers groups");
+
+		const std::array<std::pair<PCWSTR, PCWSTR>, 4> expectedOps{
+		    {{L"\\Driver\\Alpha", L"OpenSCManagerW"},
+		     {L"\\Driver\\Beta", L"OpenServiceW"},
+		     {L"\\Driver\\Delta", L"QueryServiceConfigW"},
+		     {L"\\Driver\\Gamma", L"resolve_display_name"}}};
+		for (uint32_t i = 0; i < expectedOps.size(); ++i)
+		{
+			const auto group = groups.GetAt(i).GetObject();
+			const std::vector<std::wstring> expectedKeys =
+			    i < 3
+			        ? std::vector<
+			              std::
+			                  wstring>{L"driverName", L"displayName", L"displayNameResolution", L"driverImagePath", L"driverImagePathSource", L"calloutIds", L"calloutNames"}
+			        : std::vector<std::wstring>{
+			              L"driverName",
+			              L"displayName",
+			              L"displayNameResolution",
+			              L"driverImagePath",
+			              L"driverImagePathResolution",
+			              L"calloutIds",
+			              L"calloutNames"};
+			const auto res = group.GetNamedObject(L"displayNameResolution");
+			const auto diag = res.GetNamedObject(L"diagnostic");
+			Check(
+			    GetTopLevelJsonKeys(group) == expectedKeys &&
+			        group.GetNamedString(L"driverName") == expectedOps[i].first &&
+			        group.GetNamedValue(L"displayName").ValueType() == JsonValueType::Null &&
+			        res.GetNamedString(L"status") == L"unavailable" && diag.GetNamedString(L"severity") == L"info" &&
+			        diag.GetNamedString(L"code") == L"wfp_callout_driver_display_name_unavailable" &&
+			        diag.GetNamedString(L"operation") == expectedOps[i].second &&
+			        diag.GetNamedObject(L"subject").GetNamedString(L"driverName") == expectedOps[i].first &&
+			        diag.GetNamedObject(L"error").HasKey(L"hex"),
+			    "displayNameResolution group has exact key order and diagnostic shape");
+		}
+		const auto hidden = groups.GetAt(4).GetObject();
+		Check(
+		    GetTopLevelJsonKeys(hidden) ==
+		            std::vector<std::wstring>{
+		                L"driverName",
+		                L"displayName",
+		                L"driverImagePath",
+		                L"calloutIds",
+		                L"calloutNames"} &&
+		        hidden.GetNamedValue(L"driverName").ValueType() == JsonValueType::Null,
+		    "hidden driver group omits resolution and source keys in exact key order");
+	}
+
+	// Capture 2: driverImagePathSource (both values), driverImagePathResolution (all three operations),
+	// and verbose built-in callout driverImagePath excluded from thirdPartyCalloutDrivers
+	{
+		WfpAnalysisResult analysis;
+		analysis.callouts = {
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x61),
+		        .calloutId = 301,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Contoso Svc Callout",
+		        .driverName = L"\\Driver\\ContosoSvc",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\contososvc.sys",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x62),
+		        .calloutId = 302,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Fabrikam Loaded Callout",
+		        .driverName = L"\\Driver\\FabrikamLoaded",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\fabrikamloaded.sys",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x63),
+		        .calloutId = 303,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Northwind Cfg Callout",
+		        .driverName = L"\\Driver\\NorthwindCfg",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x64),
+		        .calloutId = 304,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Tailspin Enum Callout",
+		        .driverName = L"\\Driver\\TailspinEnum",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x65),
+		        .calloutId = 305,
+		        .layerKey = WfpJsonGuid(0xA1),
+		        .layerName = "LAYER_A1",
+		        .name = L"Woodgrove Norm Callout",
+		        .driverName = L"\\Driver\\WoodgroveNorm",
+		        .isThirdParty = true},
+		    WfpCalloutEntry{
+		        .calloutKey = WfpJsonGuid(0x66, 1),
+		        .calloutId = 306,
+		        .layerKey = WfpJsonGuid(0xA2),
+		        .layerName = "LAYER_A2",
+		        .name = L"Built-in Tcpip Callout",
+		        .symbolicName = L"FWPM_CALLOUT_TCPIP",
+		        .driverName = L"\\Driver\\Tcpip",
+		        .driverImagePath = L"C:\\Windows\\System32\\drivers\\tcpip.sys",
+		        .isThirdParty = false}};
+		analysis.thirdPartyCalloutDrivers = {
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\ContosoSvc",
+		        .info =
+		            WfpDriverInfo{
+		                .displayName = L"Contoso Service Driver",
+		                .imagePath = L"C:\\Windows\\System32\\drivers\\contososvc.sys",
+		                .imagePathSource = L"service_config"},
+		        .calloutNames = {L"Contoso Svc Callout"},
+		        .calloutIds = {301}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\FabrikamLoaded",
+		        .info =
+		            WfpDriverInfo{
+		                .displayName = L"Fabrikam Loaded Driver",
+		                .imagePath = L"C:\\Windows\\System32\\drivers\\fabrikamloaded.sys",
+		                .imagePathSource = L"loaded_driver_list"},
+		        .calloutNames = {L"Fabrikam Loaded Callout"},
+		        .calloutIds = {302}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\NorthwindCfg",
+		        .info =
+		            WfpDriverInfo{
+		                .displayName = L"Northwind Config Driver",
+		                .imagePathOperation = L"QueryServiceConfigW",
+		                .imagePathError = HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)},
+		        .calloutNames = {L"Northwind Cfg Callout"},
+		        .calloutIds = {303}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\TailspinEnum",
+		        .info =
+		            WfpDriverInfo{
+		                .displayName = L"Tailspin Enum Driver",
+		                .imagePathOperation = L"EnumDeviceDrivers",
+		                .imagePathError = HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)},
+		        .calloutNames = {L"Tailspin Enum Callout"},
+		        .calloutIds = {304}},
+		    WfpCalloutDriverGroup{
+		        .driverName = L"\\Driver\\WoodgroveNorm",
+		        .info =
+		            WfpDriverInfo{
+		                .displayName = L"Woodgrove Norm Driver",
+		                .imagePathOperation = L"normalize_image_path",
+		                .imagePathError = E_INVALIDARG},
+		        .calloutNames = {L"Woodgrove Norm Callout"},
+		        .calloutIds = {305}}};
+		analysis.thirdPartyCalloutCount = 5;
+
+		const auto report = WriteWfpJsonReport(outputPath, analysis, true, L"wfp-driver-image-path");
+		const auto result = GetOnlyResult(report, L"analyze_wfp");
+		const auto data = result.GetNamedObject(L"data");
+		const auto groups = data.GetNamedObject(L"summary").GetNamedArray(L"thirdPartyCalloutDrivers");
+		const auto callouts = data.GetNamedArray(L"callouts");
+		Check(
+		    result.GetNamedString(L"status") == L"completed" && groups.Size() == 5 && callouts.Size() == 6,
+		    "wfp-driver-image-path has 5 third-party driver groups and 6 verbose callouts");
+
+		const auto svcGroup = groups.GetAt(0).GetObject();
+		const auto loadedGroup = groups.GetAt(1).GetObject();
+		const std::vector<std::wstring> resolvedImageKeys{
+		    L"driverName",
+		    L"displayName",
+		    L"driverImagePath",
+		    L"driverImagePathSource",
+		    L"calloutIds",
+		    L"calloutNames"};
+		Check(
+		    GetTopLevelJsonKeys(svcGroup) == resolvedImageKeys &&
+		        svcGroup.GetNamedString(L"driverImagePathSource") == L"service_config" &&
+		        GetTopLevelJsonKeys(loadedGroup) == resolvedImageKeys &&
+		        loadedGroup.GetNamedString(L"driverImagePathSource") == L"loaded_driver_list",
+		    "resolved driverImagePath groups emit exact key order and both driverImagePathSource values");
+
+		const std::array<std::pair<PCWSTR, PCWSTR>, 3> expectedImageOps{
+		    {{L"\\Driver\\NorthwindCfg", L"QueryServiceConfigW"},
+		     {L"\\Driver\\TailspinEnum", L"EnumDeviceDrivers"},
+		     {L"\\Driver\\WoodgroveNorm", L"normalize_image_path"}}};
+		const std::vector<std::wstring> unavailableImageKeys{
+		    L"driverName",
+		    L"displayName",
+		    L"driverImagePath",
+		    L"driverImagePathResolution",
+		    L"calloutIds",
+		    L"calloutNames"};
+		for (uint32_t i = 0; i < expectedImageOps.size(); ++i)
+		{
+			const auto group = groups.GetAt(i + 2).GetObject();
+			const auto res = group.GetNamedObject(L"driverImagePathResolution");
+			const auto diag = res.GetNamedObject(L"diagnostic");
+			Check(
+			    GetTopLevelJsonKeys(group) == unavailableImageKeys &&
+			        group.GetNamedString(L"driverName") == expectedImageOps[i].first &&
+			        group.GetNamedValue(L"driverImagePath").ValueType() == JsonValueType::Null &&
+			        res.GetNamedString(L"status") == L"unavailable" && diag.GetNamedString(L"severity") == L"info" &&
+			        diag.GetNamedString(L"code") == L"wfp_callout_driver_image_path_unavailable" &&
+			        diag.GetNamedString(L"operation") == expectedImageOps[i].second &&
+			        diag.GetNamedObject(L"subject").GetNamedString(L"driverName") == expectedImageOps[i].first &&
+			        diag.GetNamedObject(L"error").HasKey(L"hex"),
+			    "driverImagePathResolution group has exact key order and diagnostic shape");
+		}
+
+		const auto builtInCallout = callouts.GetAt(5).GetObject();
+		Check(
+		    builtInCallout.GetNamedString(L"toolClassification") == L"built_in" &&
+		        builtInCallout.GetNamedString(L"driverName") == L"\\Driver\\Tcpip" &&
+		        builtInCallout.GetNamedString(L"driverImagePath") == L"C:\\Windows\\System32\\drivers\\tcpip.sys",
+		    "verbose built-in callout carries driverImagePath while staying excluded from thirdPartyCalloutDrivers");
 	}
 }
 
@@ -3574,21 +4101,28 @@ TestBatchCWfpFailureScenarios(PCWSTR outputPath)
 static void
 TestBatchCPackageAndShieldsUpScenarios(PCWSTR outputPath)
 {
-	const auto valid = MakeAppPackageJsonTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const auto valid =
+	    MakeAppPackageJsonTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
 	struct Inventory
 	{
 		PCWSTR id;
 		AppPackageInventoryResult inventory;
 		PCWSTR status;
 	};
-	const std::array<Inventory, 3> inventories{{
-	    {L"list-app-packages-completed-empty", GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK), L"completed"},
-	    {L"list-app-packages-failed",
-	     GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED, L"IPackageManager::FindPackages"),
-	     L"failed"},
-	    {L"list-app-packages-partial-enumeration",
-	     GetAppPackageInventoryResult({valid}, AppPackageEnumerationStatus::Failed, E_ABORT),
-	     L"partial"}}};
+	const std::array<Inventory, 3> inventories{
+	    {{L"list-app-packages-completed-empty",
+	      GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK),
+	      L"completed"},
+	     {L"list-app-packages-failed",
+	      GetAppPackageInventoryResult(
+	          {},
+	          AppPackageEnumerationStatus::Failed,
+	          E_ACCESSDENIED,
+	          L"IPackageManager::FindPackages"),
+	      L"failed"},
+	     {L"list-app-packages-partial-enumeration",
+	      GetAppPackageInventoryResult({valid}, AppPackageEnumerationStatus::Failed, E_ABORT),
+	      L"partial"}}};
 	for (const auto& scenario : inventories)
 	{
 		InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
@@ -3602,51 +4136,28 @@ TestBatchCPackageAndShieldsUpScenarios(PCWSTR outputPath)
 		const auto result = GetOnlyResult(report, L"list_app_packages");
 		const auto inventory = result.GetNamedObject(L"data").GetNamedObject(L"inventory");
 		Check(
-		    result.GetNamedString(L"status") == scenario.status && report.GetNamedObject(L"run").GetNamedString(L"status") == scenario.status &&
+		    result.GetNamedString(L"status") == scenario.status &&
+		        report.GetNamedObject(L"run").GetNamedString(L"status") == scenario.status &&
 		        inventory.GetNamedString(L"status") == scenario.status,
 		    "L1-L3: a non-verbose package inventory has the status of its enumeration");
 	}
 
-	// I1: both package commands interrupted before any inventory was written
-	for (const auto command : {L"list_app_packages", L"analyze_app_package_rules"})
+	// I1: -list-app-packages interrupted before any inventory was written
 	{
-		const bool listing = command == std::wstring_view{L"list_app_packages"};
-		InitializeProfileJsonReport(outputPath, {listing ? L"-list-app-packages" : L"-analyze-app-package-rules"});
-		RecordReportJsonFailure(E_OUTOFMEMORY, command, "test failure");
+		InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+		RecordReportJsonFailure(E_OUTOFMEMORY, L"list_app_packages", "test failure");
 		FinishTestReport(
 		    E_OUTOFMEMORY,
 		    ReportRunOutcome::StoppedEarly,
-		    listing ? L"list-app-packages-interrupted" : L"app-package-rules-interrupted",
+		    L"list-app-packages-interrupted",
 		    CaptureClass::Conformance);
 		const auto report = ReadJsonReport(outputPath);
 		// production creates a package result only when the inventory is written, so nothing exists to fail
 		Check(
-		    report.GetNamedArray(L"results").Size() == 0 && report.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+		    report.GetNamedArray(L"results").Size() == 0 &&
+		        report.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
 		        report.GetNamedArray(L"diagnostics").Size() == 1,
-		    "I1: an interrupted package command that wrote nothing has no result and a failed run");
-	}
-
-	// P: a store whose load was still pending is not_collected, with its load diagnostic
-	{
-		InitializeProfileJsonReport(outputPath, {L"-analyze-app-package-rules"});
-		WriteAppPackageInventoryJson(
-		    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK), JsonCommand::AnalyzeAppPackageRules);
-		FirewallPolicyObjects pendingStore;
-		pendingStore.store_type = FW_STORE_TYPE_GPO;
-		pendingStore.store_type_string = "Group Policy";
-		pendingStore.load_result = E_PENDING;
-		WriteAppPackageReferenceStoreJson(pendingStore, nullptr, JsonCommand::AnalyzeAppPackageRules);
-		FinishTestReport(E_PENDING, ReportRunOutcome::RanToEnd, L"app-package-rules-store-not-collected", CaptureClass::Conformance);
-		const auto report = ReadJsonReport(outputPath);
-		const auto store = GetOnlyResult(report, L"analyze_app_package_rules")
-		                       .GetNamedObject(L"data")
-		                       .GetNamedArray(L"stores")
-		                       .GetAt(0)
-		                       .GetObject();
-		Check(
-		    store.GetNamedString(L"status") == L"not_collected" && store.GetNamedArray(L"diagnostics").Size() >= 1 &&
-		        !store.HasKey(L"packageReferenceAnalysis"),
-		    "P: a pending store is not_collected with a diagnostic and no categories");
+		    "I1: an interrupted -list-app-packages command that wrote nothing has no result and a failed run");
 	}
 
 	// S2: an observed state that differs from the request
@@ -3687,7 +4198,11 @@ TestBatchCPackageAndShieldsUpScenarios(PCWSTR outputPath)
 	// S7: interrupted after the set was requested, before any readback
 	InitializeProfileJsonReport(outputPath, {L"-enable-shields-up"});
 	RecordReportJsonFailure(E_OUTOFMEMORY, L"change_shields_up", "test failure");
-	FinishTestReport(E_OUTOFMEMORY, ReportRunOutcome::StoppedEarly, L"shields-up-interrupted", CaptureClass::Conformance);
+	FinishTestReport(
+	    E_OUTOFMEMORY,
+	    ReportRunOutcome::StoppedEarly,
+	    L"shields-up-interrupted",
+	    CaptureClass::Conformance);
 	const auto interrupted = ReadJsonReport(outputPath);
 	Check(
 	    interrupted.GetNamedArray(L"results").Size() == 0 &&
@@ -3944,6 +4459,31 @@ struct ProductionOrderCleanup
 //   isolationProfiles [in] - the local profiles CheckUnresolvedUserAccountRules reads for an Application-Isolation
 //                            or Interface-Isolation store; nullptr for a completed read with no profiles
 //
+static std::vector<AppPackageRuleInput>
+BuildPackageReferenceInputs(const std::vector<NormalizedFirewallRule>& rules)
+{
+	std::vector<AppPackageRuleInput> inputs;
+	inputs.reserve(rules.size());
+	for (const auto& rule : rules)
+	{
+		const auto packageFamilyName = rule.PackageFamilyName();
+		AppPackageRuleInput input;
+		input.ruleId = rule.fw_rule->wszRuleId ? std::optional<std::wstring>(rule.fw_rule->wszRuleId) : std::nullopt;
+		input.classificationName = rule.rule_name.value;
+		input.displayName = rule.GetRuleNameForConsole();
+		if (packageFamilyName && packageFamilyName[0] != L'\0')
+		{
+			input.packageFamilyName = packageFamilyName;
+		}
+		if (rule.fw_rule->wszPackageId)
+		{
+			input.packageId = rule.fw_rule->wszPackageId;
+		}
+		inputs.emplace_back(std::move(input));
+	}
+	return inputs;
+}
+
 static void
 WriteProductionOrderStoreJson(
     ProductionOrderStore& store,
@@ -3993,6 +4533,11 @@ WriteProductionOrderStoreJson(
 		    return packageFamilyName.value != missingFamily;
 	    }};
 	WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, lookups, {}), command);
+	WritePackageReferenceAnalysisJson(
+	    policy,
+	    GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(rules)),
+	    command);
+	WriteUserAnalysisJson(policy, AnalyzeRuleTargets(rules), command);
 
 	StoreCleanup storeCleanup;
 	if (cleanup)
@@ -4021,22 +4566,66 @@ WriteProductionOrderStoreJson(
 		DeleteUnresolvedUserAccountRules(rules, cleanup->input, cleanup->deleteRule, storeCleanup);
 	}
 
-	WriteFilterRankingsJson(
-	    policy,
-	    AnalyzeFilterRankings(
-	        rules,
-	        S_OK,
-	        nullptr,
-	        verbose ? AnalysisOutput::Verbose : AnalysisOutput::Summary,
-	        countFilters),
-	    command);
-	const auto duplicates = AnalyzeDuplicateRules(rules);
-	WriteDuplicateAnalysisJson(policy, duplicates, command);
+	if (!cleanup)
+	{
+		WriteFilterRankingsJson(
+		    policy,
+		    AnalyzeFilterRankings(
+		        rules,
+		        S_OK,
+		        nullptr,
+		        verbose ? AnalysisOutput::Verbose : AnalysisOutput::Summary,
+		        countFilters),
+		    command);
+	}
+	bool hadDuplicates = false;
+	{
+		const auto duplicates = AnalyzeDuplicateRules(rules);
+		hadDuplicates = !duplicates.duplicateSets.empty();
+		WriteDuplicateAnalysisJson(policy, duplicates, command);
+		if (cleanup)
+		{
+			DeleteDuplicateRules(duplicates, cleanup->input, cleanup->deleteRule, storeCleanup);
+		}
+	}
 	if (cleanup)
 	{
-		DeleteDuplicateRules(duplicates, cleanup->input, cleanup->deleteRule, storeCleanup);
+		if (hadDuplicates)
+		{
+			const auto remaining = AnalyzeDuplicateRules(rules);
+			storeCleanup.remainingDuplicates = RemainingDuplicateCounts{
+			    .setCount = remaining.duplicateSets.size(),
+			    .ruleCount = remaining.duplicateRuleCount};
+		}
 		WriteCleanupJson(policy, storeCleanup, command, S_OK);
 	}
+	WriteInboundProfileAnalysisJson(policy, AnalyzeInboundProfiles(rules), command);
+}
+
+//
+// HasExactKeyOrder
+//
+// Returns true iff object has exactly the keys in expectedKeys and PrettifyJson serializes them in that order.
+//
+static bool
+HasExactKeyOrder(const JsonObject& object, std::initializer_list<PCWSTR> expectedKeys)
+{
+	if (object.Size() != expectedKeys.size())
+	{
+		return false;
+	}
+	const auto text = PrettifyJson(object);
+	size_t next = 0;
+	for (const auto* key : expectedKeys)
+	{
+		const auto position = text.find(std::wstring(L"\n  \"") + key + L"\":", next);
+		if (position == std::wstring::npos)
+		{
+			return false;
+		}
+		next = position + 1;
+	}
+	return true;
 }
 
 //
@@ -4376,9 +4965,18 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 			    WritePropertyFailuresJson(complete.policy, completePropertyFailures, command);
 			    WriteApplicationAnalysisJson(complete.policy, completeApplications, command);
 			    WritePackageAnalysisJson(complete.policy, completePackages, command);
+			    WritePackageReferenceAnalysisJson(
+			        complete.policy,
+			        GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(complete.policy.normalizedRules)),
+			        command);
+			    WriteUserAnalysisJson(complete.policy, AnalyzeRuleTargets(complete.policy.normalizedRules), command);
 			    WriteUserOwnerAnalysisJson(complete.policy, completeOwners, command);
 			    WriteFilterRankingsJson(complete.policy, completeRankings, command);
 			    WriteDuplicateAnalysisJson(complete.policy, completeDuplicates, command);
+			    WriteInboundProfileAnalysisJson(
+			        complete.policy,
+			        AnalyzeInboundProfiles(complete.policy.normalizedRules),
+			        command);
 			    return true;
 		    });
 		FinishTestReport(
@@ -4409,7 +5007,14 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 			    "G1(a): a store with no rules is not completed with a ruleCount of 0 and no diagnostics.");
 		}
 		for (const auto* section :
-		     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"filterRankings", L"duplicateAnalysis"})
+		     {L"applicationAnalysis",
+		      L"packageAnalysis",
+		      L"packageReferenceAnalysis",
+		      L"userAnalysis",
+		      L"userOwnerAnalysis",
+		      L"filterRankings",
+		      L"duplicateAnalysis",
+		      L"inboundRuleAnalysis"})
 		{
 			Check(statusOf(store.GetNamedObject(section)) == L"completed", "G1(a): a store section is not completed.");
 		}
@@ -4424,7 +5029,8 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		{
 			Check(
 			    rankingIds.Size() == 2 &&
-			        rankingIds.GetAt(1).GetObject().GetNamedArray(L"ruleIds").GetAt(0).ValueType() == JsonValueType::Null,
+			        rankingIds.GetAt(1).GetObject().GetNamedArray(L"ruleIds").GetAt(0).ValueType() ==
+			            JsonValueType::Null,
 			    "G1(a): the ranking of the rule with no ID does not have a null ID.");
 		}
 	}
@@ -4515,7 +5121,6 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	degradedPackages.packageFamilyNameRuleCount = 1;
 	degradedPackages.sidFailures = {
 	    {L"Bad.Family_x", PackageNameKind::FamilyName, E_INVALIDARG},
-	    {L"Bad.Full_1.0.0.0_x64__x", PackageNameKind::FullName, E_INVALIDARG},
 	    {L"Bad.Convert_x", PackageNameKind::FamilyName, E_OUTOFMEMORY, AppContainerSidStep::ConvertSidToString}};
 	UserOwnerAnalysis degradedOwners;
 	degradedOwners.localProfileCheck = LocalProfileCheck::Failed;
@@ -4569,6 +5174,11 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 			        command);
 			    WriteApplicationAnalysisJson(degraded.policy, degradedApplications, command);
 			    WritePackageAnalysisJson(degraded.policy, degradedPackages, command);
+			    WritePackageReferenceAnalysisJson(
+			        degraded.policy,
+			        GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(degraded.policy.normalizedRules)),
+			        command);
+			    WriteUserAnalysisJson(degraded.policy, AnalyzeRuleTargets(degraded.policy.normalizedRules), command);
 			    WriteUserOwnerAnalysisJson(degraded.policy, degradedOwners, command);
 			    WriteFilterRankingsJson(degraded.policy, degradedRankings, command);
 			    WriteStoreInterruptedJson(degraded.policy, command, L"check_duplicates", E_OUTOFMEMORY, nullptr);
@@ -4583,8 +5193,11 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		const auto stores = GetProductionOrderStores(report);
 		const auto gpo = stores.GetAt(GroupPolicyStoreIndex).GetObject();
 		const auto store = stores.GetAt(AppIsoStoreIndex).GetObject();
-		const auto profiles =
-		    report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"firewallProfiles");
+		const auto profiles = report.GetNamedArray(L"results")
+		                          .GetAt(0)
+		                          .GetObject()
+		                          .GetNamedObject(L"data")
+		                          .GetNamedArray(L"firewallProfiles");
 		Check(
 		    GetProductionOrderStoreNames(stores) == AllProductionOrderStoreNames,
 		    "G1(b): the report does not have the ten stores in production order.");
@@ -4600,17 +5213,14 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 		Check(
 		    statusOf(store) == L"partial" &&
 		        GetDiagnosticCodes(store) == std::vector<std::wstring>{L"store_analysis_interrupted"} &&
-		        !store.HasKey(L"duplicateAnalysis"),
+		        !store.HasKey(L"duplicateAnalysis") && !store.HasKey(L"inboundRuleAnalysis"),
 		    "G1(b): a store stopped at check_duplicates is not partial, or has a section after the stop.");
 		Check(
 		    statusOf(store.GetNamedObject(L"applicationAnalysis")) == L"partial" &&
 		        statusOf(store.GetNamedObject(L"packageAnalysis")) == L"partial" &&
 		        statusOf(store.GetNamedObject(L"filterRankings")) == L"failed" &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"packageAnalysis")) ==
-		            std::vector<std::wstring>{
-		                L"app_container_sid_not_derived",
-		                L"app_container_sid_not_derived",
-		                L"app_container_sid_not_derived"} &&
+		            std::vector<std::wstring>{L"app_container_sid_not_derived", L"app_container_sid_not_derived"} &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"userOwnerAnalysis")) ==
 		            std::vector<std::wstring>{L"local_profiles_not_read"} &&
 		        GetDiagnosticCodes(store.GetNamedObject(L"filterRankings")) ==
@@ -4652,9 +5262,18 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 			        command);
 			    WriteApplicationAnalysisJson(local.policy, ApplicationAnalysis{}, command);
 			    WritePackageAnalysisJson(local.policy, packagesNotLoaded, command);
+			    WritePackageReferenceAnalysisJson(
+			        local.policy,
+			        GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(local.policy.normalizedRules)),
+			        command);
+			    WriteUserAnalysisJson(local.policy, AnalyzeRuleTargets(local.policy.normalizedRules), command);
 			    WriteUserOwnerAnalysisJson(local.policy, UserOwnerAnalysis{}, command);
 			    WriteFilterRankingsJson(local.policy, FilterRankings{.limit = verbose ? 10u : 3u}, command);
 			    WriteDuplicateAnalysisJson(local.policy, DuplicateAnalysis{}, command);
+			    WriteInboundProfileAnalysisJson(
+			        local.policy,
+			        AnalyzeInboundProfiles(local.policy.normalizedRules),
+			        command);
 			    return true;
 		    });
 		FinishTestReport(
@@ -4832,6 +5451,7 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	         {recordOf(localRules[2], DeletionOutcome::Kept),
 	          recordOf(localRules[3], DeletionOutcome::Failed, HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))},
 	     .keptRuleIndex = 0});
+	localCleanup.remainingDuplicates = RemainingDuplicateCounts{.setCount = 1, .ruleCount = 2};
 
 	stores[GroupPolicyStoreIndex].Add(L"{g2-gpo}", L"Gpo rule", FW_RULE_STATUS_OK);
 
@@ -4869,8 +5489,7 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 	                                    size_t ruleCount,
 	                                    const ApplicationAnalysis& applications,
 	                                    const UserOwnerAnalysis& owners,
-	                                    const DuplicateAnalysis& duplicates,
-	                                    bool verbose)
+	                                    const DuplicateAnalysis& duplicates)
 	{
 		auto& rules = store.policy.normalizedRules;
 		WriteFirewallRuleStatusJson(store.policy, ruleCount, {}, command, RuleStatusAnalysis::Performed);
@@ -4878,12 +5497,16 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		WritePropertyFailuresJson(store.policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
 		WriteApplicationAnalysisJson(store.policy, applications, command);
 		WritePackageAnalysisJson(store.policy, PackageAnalysis{}, command);
+		WritePackageReferenceAnalysisJson(
+		    store.policy,
+		    GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(rules)),
+		    command);
+		WriteUserAnalysisJson(store.policy, AnalyzeRuleTargets(rules), command);
 		WriteUserOwnerAnalysisJson(store.policy, owners, command);
 		WritePropertyFailuresJson(
 		    store.policy,
 		    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner),
 		    command);
-		WriteFilterRankingsJson(store.policy, FilterRankings{.limit = verbose ? 10u : 3u}, command);
 		WriteDuplicateAnalysisJson(store.policy, duplicates, command);
 	};
 
@@ -4902,13 +5525,17 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    {
 			    if (index == LocalStoreIndex)
 			    {
-				    writeAnalyzedStore(local, 4, localApplications, localOwners, localDuplicates, verbose);
+				    writeAnalyzedStore(local, 4, localApplications, localOwners, localDuplicates);
 				    WriteCleanupJson(local.policy, localCleanup, command, S_OK);
+				    WriteInboundProfileAnalysisJson(
+				        local.policy,
+				        AnalyzeInboundProfiles(local.policy.normalizedRules),
+				        command);
 				    return true;
 			    }
 			    if (index == AppIsoStoreIndex)
 			    {
-				    writeAnalyzedStore(appIso, 3, ApplicationAnalysis{}, appIsoOwners, appIsoDuplicates, verbose);
+				    writeAnalyzedStore(appIso, 3, ApplicationAnalysis{}, appIsoOwners, appIsoDuplicates);
 				    WriteCleanupJson(appIso.policy, appIsoCleanup, command, E_ACCESSDENIED);
 				    WriteStoreInterruptedJson(appIso.policy, command, L"delete_duplicates", E_ACCESSDENIED, nullptr);
 				    return true;
@@ -4928,6 +5555,12 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
 		        GetProductionOrderStoreNames(storesJson) == AllProductionOrderStoreNames,
 		    "G2: a -clean-rules report of the ten stores with an interrupted cleanup is not partial.");
+		for (const auto& storeValue : storesJson)
+		{
+			Check(
+			    !storeValue.GetObject().HasKey(L"filterRankings"),
+			    "G2: a -clean-rules store must not contain filterRankings.");
+		}
 
 		const auto cleaned = storesJson.GetAt(LocalStoreIndex).GetObject();
 		const auto cleanedSection = cleaned.GetNamedObject(L"cleanup");
@@ -4944,8 +5577,17 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		Check(
 		    statusOf(cleaned) == L"partial" && statusOf(cleanedSection) == L"partial" &&
 		        !cleanedSection.HasKey(L"diagnostics") && GetDiagnosticCodes(cleaned).empty() &&
-		        cleanedSection.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1,
-		    "G2: the cleanup with a failed deletion is not partial without a diagnostic, rolled up to its store.");
+		        cleanedSection.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1 &&
+		        cleanedSection.GetNamedNumber(L"remainingDuplicateSetCount") == 1 &&
+		        cleanedSection.GetNamedNumber(L"remainingDuplicateRuleCount") == 2 &&
+		        HasExactKeyOrder(
+		            cleanedSection,
+		            {L"status", L"counts", L"remainingDuplicateSetCount", L"remainingDuplicateRuleCount", L"actions"}),
+		    "G2: the cleanup with a failed deletion does not report remaining duplicate counts in exact key order.");
+		Check(
+		    PrintRemainingDuplicates(localCleanup.remainingDuplicates) ==
+		        L"  * After cleanup: count of sets of duplicate rules remaining: 1 (rules in them: 2)\n",
+		    "G2: PrintRemainingDuplicates does not agree with the JSON remaining duplicate counts.");
 		Check(
 		    cleaned.GetNamedArray(L"propertyFailures").Size() == 0 &&
 		        statusOf(cleaned.GetNamedObject(L"userOwnerAnalysis")) == L"completed",
@@ -4964,8 +5606,11 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    statusOf(interrupted) == L"partial" && statusOf(interruptedSection) == L"partial" &&
 		        GetDiagnosticCodes(interruptedSection) == std::vector<std::wstring>{L"cleanup_interrupted"} &&
 		        GetDiagnosticCodes(interrupted) == std::vector<std::wstring>{L"store_analysis_interrupted"} &&
-		        interruptedSection.GetNamedArray(L"actions").Size() == 1,
-		    "G2: the interrupted cleanup is not partial with cleanup_interrupted after its one action.");
+		        interruptedSection.GetNamedArray(L"actions").Size() == 1 &&
+		        !interruptedSection.HasKey(L"remainingDuplicateSetCount") &&
+		        !interruptedSection.HasKey(L"remainingDuplicateRuleCount") &&
+		        HasExactKeyOrder(interruptedSection, {L"status", L"counts", L"actions", L"diagnostics"}),
+		    "G2: the interrupted cleanup is not partial with cleanup_interrupted and no remaining duplicate counts.");
 
 		const auto summary = result.GetNamedObject(L"data").GetNamedObject(L"cleanupSummary");
 		const auto skippedStores = summary.GetNamedArray(L"skippedStores");
@@ -5014,21 +5659,29 @@ TestCleanRulesProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadJsonReport(outputPath);
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
-		const auto localJson = GetProductionOrderStores(report).GetAt(LocalStoreIndex).GetObject();
+		const auto failedStoresJson = GetProductionOrderStores(report);
+		for (const auto& storeValue : failedStoresJson)
+		{
+			Check(
+			    !storeValue.GetObject().HasKey(L"filterRankings"),
+			    "A -clean-rules store with a failed duplicate deletion must not contain filterRankings.");
+		}
+		const auto localJson = failedStoresJson.GetAt(LocalStoreIndex).GetObject();
 		const auto section = localJson.GetNamedObject(L"cleanup");
 		Check(
 		    statusOf(report.GetNamedObject(L"run")) == L"partial" && statusOf(result) == L"partial" &&
 		        statusOf(localJson) == L"partial" && GetDiagnosticCodes(localJson).empty() &&
 		        statusOf(section) == L"partial" && !section.HasKey(L"diagnostics") &&
-		        section.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1,
-		    "A cleanup whose only failure is a failed deletion is not partial without a diagnostic, rolled up to the "
-		    "store, result and run.");
+		        section.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1 &&
+		        section.GetNamedNumber(L"remainingDuplicateSetCount") == 1 &&
+		        section.GetNamedNumber(L"remainingDuplicateRuleCount") == 2 &&
+		        HasExactKeyOrder(
+		            section,
+		            {L"status", L"counts", L"remainingDuplicateSetCount", L"remainingDuplicateRuleCount", L"actions"}),
+		    "A cleanup whose only failure is a failed deletion is not partial without a diagnostic, or does not "
+		    "report its remaining duplicate counts.");
 		for (const auto* name :
-		     {L"applicationAnalysis",
-		      L"packageAnalysis",
-		      L"userOwnerAnalysis",
-		      L"filterRankings",
-		      L"duplicateAnalysis"})
+		     {L"applicationAnalysis", L"packageAnalysis", L"userOwnerAnalysis", L"duplicateAnalysis"})
 		{
 			Check(
 			    statusOf(localJson.GetNamedObject(name)) == L"completed",
@@ -5085,8 +5738,7 @@ TestProfileDiagnosticsProductionOrderJson(PCWSTR outputPath)
 		    CaptureClass::Conformance);
 		const auto report = ReadJsonReport(outputPath);
 		const auto result = report.GetNamedArray(L"results").GetAt(0).GetObject();
-		const auto profile =
-		    result.GetNamedObject(L"data").GetNamedArray(L"firewallProfiles").GetAt(0).GetObject();
+		const auto profile = result.GetNamedObject(L"data").GetNamedArray(L"firewallProfiles").GetAt(0).GetObject();
 		const auto diagnostics = profile.GetNamedArray(L"diagnostics");
 		Check(
 		    profile.GetNamedString(L"status") == L"partial" && result.GetNamedString(L"status") == L"partial" &&
@@ -5604,8 +6256,10 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
 	constexpr auto command = JsonCommand::CleanRules;
-	const FilterCounter countFilters = [](const NormalizedString& ruleName)
+	size_t filterCounterCalls = 0;
+	const FilterCounter countFilters = [&filterCounterCalls](const NormalizedString& ruleName)
 	{
+		++filterCounterCalls;
 		if (ruleName.value == L"gamma dup")
 		{
 			return FilterCounts{.filterCount = 2, .filterConditionCount = 3};
@@ -5769,21 +6423,765 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 		Check(
 		    summary.GetNamedNumber(L"cleanedStoreCount") == 3 && summary.GetNamedArray(L"skippedStores").Size() == 1,
 		    "cleanupSummary does not count the three cleaned stores and the one skipped store.");
-		const auto rankings = localJson.GetNamedObject(L"filterRankings");
+		Check(filterCounterCalls == 0, "-clean-rules must not run filter rankings.");
+		for (const auto& storeValue : storesJson)
+		{
+			Check(
+			    !storeValue.GetObject().HasKey(L"filterRankings"),
+			    "A -clean-rules prompt store must not contain filterRankings.");
+		}
+		const auto localCleanupSection = localJson.GetNamedObject(L"cleanup");
 		Check(
-		    rankings.GetNamedNumber(L"limit") == (verbose ? 10 : 3) &&
-		        rankings.GetNamedArray(L"byFilterCount").Size() == 2 &&
-		        rankings.GetNamedArray(L"byFilterConditionCount").Size() == 1,
-		    "The Local filter rankings do not rank the two rule names with filters.");
+		    localCleanupSection.GetNamedNumber(L"remainingDuplicateSetCount") == 1 &&
+		        localCleanupSection.GetNamedNumber(L"remainingDuplicateRuleCount") == 2 &&
+		        HasExactKeyOrder(
+		            localCleanupSection,
+		            {L"status", L"counts", L"remainingDuplicateSetCount", L"remainingDuplicateRuleCount", L"actions"}),
+		    "The Local cleanup section does not report 1 remaining duplicate set (2 rules) in exact key order.");
+		const auto appIsoCleanupSection = appIsoJson.GetNamedObject(L"cleanup");
+		Check(
+		    appIsoCleanupSection.GetNamedNumber(L"remainingDuplicateSetCount") == 2 &&
+		        appIsoCleanupSection.GetNamedNumber(L"remainingDuplicateRuleCount") == 4 &&
+		        HasExactKeyOrder(
+		            appIsoCleanupSection,
+		            {L"status", L"counts", L"remainingDuplicateSetCount", L"remainingDuplicateRuleCount", L"actions"}),
+		    "The Application-Isolation cleanup section does not report 2 remaining duplicate sets (4 rules) in "
+		    "exact key order.");
+		const auto tenantCleanupSection =
+		    storesJson.GetAt(TenantRestrictionsStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		Check(
+		    !tenantCleanupSection.HasKey(L"remainingDuplicateSetCount") &&
+		        !tenantCleanupSection.HasKey(L"remainingDuplicateRuleCount") &&
+		        HasExactKeyOrder(tenantCleanupSection, {L"status", L"counts", L"actions"}),
+		    "A store with no duplicates before cleanup must omit remainingDuplicateSetCount and "
+		    "remainingDuplicateRuleCount.");
 		if (verbose)
 		{
 			const auto categories = localJson.GetNamedObject(L"ruleDetails").GetNamedArray(L"categories");
 			Check(
-			    categories.Size() == 1 && categories.GetAt(0).GetObject().GetNamedArray(L"rules").Size() == 1 &&
-			        rankings.GetNamedArray(L"byFilterCount").GetAt(0).GetObject().HasKey(L"ruleIds") &&
-			        rankings.GetNamedArray(L"byFilterConditionCount").GetAt(0).GetObject().HasKey(L"ruleIds"),
-			    "The verbose Local store does not have its categorized rule and ranked rule IDs.");
+			    categories.Size() == 1 && categories.GetAt(0).GetObject().GetNamedArray(L"rules").Size() == 1,
+			    "The verbose Local store does not have its categorized rule.");
 		}
+	}
+}
+
+//
+// TestCleanRulesRemainingDuplicatesJson
+//
+// Exercises post-cleanup remaining duplicate counts across all four outcomes in production store order:
+//   - Local: duplicates deleted with 'a' -> 0 sets / 0 rules remaining, agreeing with PrintRemainingDuplicates
+//   - Interface-Isolation: duplicates declined with 'n' -> 1 set / 2 rules remaining, agreeing with
+//     PrintRemainingDuplicates
+//   - Application-Isolation: deleteRule throws during DeleteDuplicateRules -> remainingDuplicates unset,
+//     PrintRemainingDuplicates empty, and neither remainingDuplicate* key emitted in JSON
+//   - Tenant Restrictions: no duplicates before cleanup -> neither remainingDuplicate* key emitted in JSON
+//
+static void
+TestCleanRulesRemainingDuplicatesJson(PCWSTR outputPath)
+{
+	constexpr auto command = JsonCommand::CleanRules;
+	constexpr size_t IfIsoStoreIndex = 5;
+
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+
+		auto& local = stores[LocalStoreIndex];
+		local.Add(L"{rd-local-1}", L"Local dup", FW_RULE_STATUS_OK);
+		local.Add(L"{rd-local-2}", L"Local dup", FW_RULE_STATUS_OK);
+
+		auto& ifIso = stores[IfIsoStoreIndex];
+		ifIso.Add(L"{rd-ifiso-1}", L"IfIso dup", FW_RULE_STATUS_OK);
+		ifIso.Add(L"{rd-ifiso-2}", L"IfIso dup", FW_RULE_STATUS_OK);
+
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(L"{rd-appiso-1}", L"AppIso dup", FW_RULE_STATUS_OK);
+		appIso.Add(L"{rd-appiso-2}", L"AppIso dup", FW_RULE_STATUS_OK);
+
+		stores[TenantRestrictionsStoreIndex].Add(L"{rd-tenant-unique}", L"Unique rule", FW_RULE_STATUS_OK);
+
+		std::wistringstream input(L"a\nn\n");
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [](PCWSTR) -> DWORD
+		    {
+			    return ERROR_SUCCESS;
+		    }};
+
+		StoreCleanup interruptedCleanup;
+		bool threwDuringDuplicateDelete = false;
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		WriteProductionOrderStoresJson(
+		    stores,
+		    verbose,
+		    &cleanup,
+		    [&](size_t index)
+		    {
+			    if (index != AppIsoStoreIndex)
+			    {
+				    return false;
+			    }
+			    auto& policy = appIso.policy;
+			    auto& rules = policy.normalizedRules;
+			    const auto ruleCount = rules.size();
+			    SortRulesByName(rules);
+			    WriteFirewallRuleStatusJson(policy, ruleCount, {}, command, RuleStatusAnalysis::Performed);
+			    WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
+			    WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
+			    WriteApplicationAnalysisJson(
+			        policy,
+			        AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
+			        command);
+			    const PackageLookups noPackages{
+			        [](PCWSTR)
+			        {
+				        return false;
+			        },
+			        [](const NormalizedString&)
+			        {
+				        return false;
+			        }};
+			    WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, noPackages, {}), command);
+			    LocalProfiles localProfiles;
+			    localProfiles.check = LocalProfileCheck::Completed;
+			    WriteUserOwnerAnalysisJson(policy, AnalyzeUserOwnerRules(rules, localProfiles), command);
+			    WritePropertyFailuresJson(
+			        policy,
+			        GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner),
+			        command);
+			    const auto duplicates = AnalyzeDuplicateRules(rules);
+			    WriteDuplicateAnalysisJson(policy, duplicates, command);
+			    std::wistringstream throwInput(L"y\n");
+			    try
+			    {
+				    DeleteDuplicateRules(
+				        duplicates,
+				        throwInput,
+				        [](PCWSTR) -> DWORD
+				        {
+					        throw std::runtime_error("simulated delete failure");
+				        },
+				        interruptedCleanup);
+			    }
+			    catch (const std::runtime_error& ex)
+			    {
+				    threwDuringDuplicateDelete = true;
+				    WriteCleanupJson(policy, interruptedCleanup, command, E_FAIL);
+				    WriteStoreInterruptedJson(policy, command, L"delete_duplicates", E_FAIL, ex.what());
+			    }
+			    return true;
+		    });
+
+		Check(threwDuringDuplicateDelete, "The throwing deleteRule callback did not interrupt DeleteDuplicateRules.");
+		Check(
+		    !interruptedCleanup.remainingDuplicates.has_value() &&
+		        PrintRemainingDuplicates(interruptedCleanup.remainingDuplicates).empty(),
+		    "An interrupted DeleteDuplicateRules must leave remainingDuplicates unset and PrintRemainingDuplicates "
+		    "empty.");
+		FinishTestReport(
+		    E_FAIL,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-production-remaining-duplicates-verbose"
+		            : L"clean-rules-production-remaining-duplicates-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+		for (const auto& storeValue : storesJson)
+		{
+			Check(
+			    !storeValue.GetObject().HasKey(L"filterRankings"),
+			    "A -clean-rules remaining-duplicates store must not contain filterRankings.");
+		}
+
+		const auto localCleanup = storesJson.GetAt(LocalStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		const RemainingDuplicateCounts zeroRemaining{.setCount = 0, .ruleCount = 0};
+		Check(
+		    localCleanup.GetNamedNumber(L"remainingDuplicateSetCount") == 0 &&
+		        localCleanup.GetNamedNumber(L"remainingDuplicateRuleCount") == 0 &&
+		        HasExactKeyOrder(
+		            localCleanup,
+		            {L"status",
+		             L"counts",
+		             L"remainingDuplicateSetCount",
+		             L"remainingDuplicateRuleCount",
+		             L"actions"}) &&
+		        PrintRemainingDuplicates(zeroRemaining) ==
+		            L"  * After cleanup: count of sets of duplicate rules remaining: 0 (rules in them: 0)\n",
+		    "Local cleanup after deleting all duplicates with 'a' must report 0 remaining sets and 0 remaining rules.");
+
+		const auto ifIsoCleanup = storesJson.GetAt(IfIsoStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		const RemainingDuplicateCounts oneRemaining{.setCount = 1, .ruleCount = 2};
+		Check(
+		    ifIsoCleanup.GetNamedNumber(L"remainingDuplicateSetCount") == 1 &&
+		        ifIsoCleanup.GetNamedNumber(L"remainingDuplicateRuleCount") == 2 &&
+		        HasExactKeyOrder(
+		            ifIsoCleanup,
+		            {L"status",
+		             L"counts",
+		             L"remainingDuplicateSetCount",
+		             L"remainingDuplicateRuleCount",
+		             L"actions"}) &&
+		        PrintRemainingDuplicates(oneRemaining) ==
+		            L"  * After cleanup: count of sets of duplicate rules remaining: 1 (rules in them: 2)\n",
+		    "Interface-Isolation cleanup after declining duplicates with 'n' must report 1 remaining set and 2 "
+		    "remaining rules.");
+
+		const auto appIsoCleanup = storesJson.GetAt(AppIsoStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		Check(
+		    !appIsoCleanup.HasKey(L"remainingDuplicateSetCount") &&
+		        !appIsoCleanup.HasKey(L"remainingDuplicateRuleCount") &&
+		        HasExactKeyOrder(appIsoCleanup, {L"status", L"counts", L"actions", L"diagnostics"}),
+		    "An interrupted duplicate cleanup must omit remainingDuplicateSetCount and remainingDuplicateRuleCount.");
+
+		const auto tenantCleanup =
+		    storesJson.GetAt(TenantRestrictionsStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		Check(
+		    !tenantCleanup.HasKey(L"remainingDuplicateSetCount") &&
+		        !tenantCleanup.HasKey(L"remainingDuplicateRuleCount") &&
+		        HasExactKeyOrder(tenantCleanup, {L"status", L"counts", L"actions"}),
+		    "A store with no duplicates before cleanup must omit remainingDuplicateSetCount and "
+		    "remainingDuplicateRuleCount.");
+	}
+}
+
+//
+// TestCleanRulesMissingPackageJson
+//
+// Conformance captures (summary + verbose) exercising Issue 3 missing-package cleanup in production store order:
+//   - Local (partial, failedCount == 1): missing_package_family_name actions with succeeded, failed, and
+//     not_attempted (pre-deletion re-check), packageFamilyName present and application/localUserOwnerSid absent,
+//     plus missing_package_not_confirmed diagnostic (coverage == "complete", no error, ruleIds with null under verbose)
+//   - Interface-Isolation (completed): missing_package_not_confirmed with coverage == "not_needed", no error,
+//     and ruleIds (including null) under -verbose only
+//   - Interface-Isolation (Dynamic) (partial): DeleteMissingPackageRules throws mid-phase after a non-shape rule
+//     and a completed missing_package_family_name deletion -> store_analysis_interrupted with operation
+//     "delete_missing_package_rules", cleanup.status == "partial", earlier completed action kept, cleanup_interrupted
+//     present, and missing_package_not_confirmed absent (packageNotConfirmed remains unset)
+//   - Application-Isolation (completed): missing_package_not_confirmed with coverage == "unresolved" and error
+//     present (0x80070005)
+//   - Tenant Restrictions (partial): missing_package_not_confirmed (coverage == "unresolved", S_OK -> no error)
+//     combined with cleanup_interrupted from a later throwing duplicate deletion
+//
+static void
+TestCleanRulesMissingPackageJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr auto command = JsonCommand::CleanRules;
+	constexpr size_t IfIsoStoreIndex = 5;
+	constexpr size_t IfIsoDynamicStoreIndex = 6;
+
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+
+		const auto withPfn = [](ProductionOrderStore& store, PCWSTR pfn, WORD protocol)
+		{
+			return [&store, pfn, protocol](FW_RULE& rule)
+			{
+				rule.wszPackageFamilyName = store.Own(pfn);
+				rule.wIpProtocol = protocol;
+			};
+		};
+
+		auto& local = stores[LocalStoreIndex];
+		local.Add(
+		    L"{mp-ok}",
+		    L"A Copilot ok",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(local, L"Microsoft.Copilot_8wekyb3d8bbwe", 1));
+		local.Add(
+		    L"{mp-fail}",
+		    L"B Copilot fail",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(local, L"Contoso.FailApp_8wekyb3d8bbwe", 2));
+		local.Add(
+		    L"{mp-recheck}",
+		    L"C Copilot recheck",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(local, L"Contoso.Recheck_8wekyb3d8bbwe", 3));
+		local.Add(nullptr, L"D Ie container", FW_RULE_STATUS_OK, nullptr, withPfn(local, L"windows_ie_ac_001", 4));
+
+		auto& ifIso = stores[IfIsoStoreIndex];
+		ifIso.Add(
+		    L"{mp-ifiso-nonshape}",
+		    L"A Defender container",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(ifIso, L"defenderaiplatformhost", 1));
+		ifIso.Add(nullptr, L"B Ie container", FW_RULE_STATUS_OK, nullptr, withPfn(ifIso, L"windows_ie_ac_001", 2));
+
+		auto& ifIsoDynamic = stores[IfIsoDynamicStoreIndex];
+		ifIsoDynamic.Add(
+		    L"{mp-ifisodyn-nonshape}",
+		    L"A Nonshape container",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(ifIsoDynamic, L"windows_ie_ac_001", 1));
+		ifIsoDynamic.Add(
+		    L"{mp-ifisodyn-ok}",
+		    L"B First pkg",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(ifIsoDynamic, L"Microsoft.FirstPkg_8wekyb3d8bbwe", 2));
+		ifIsoDynamic.Add(
+		    L"{mp-ifisodyn-throw}",
+		    L"C Throw pkg",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(ifIsoDynamic, L"Contoso.ThrowPkg_8wekyb3d8bbwe", 3));
+
+		auto& appIso = stores[AppIsoStoreIndex];
+		appIso.Add(
+		    L"{mp-appiso-shape}",
+		    L"Writing assistant",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(appIso, L"Microsoft.WritingAssistant_8wekyb3d8bbwe", 1));
+
+		auto& tenant = stores[TenantRestrictionsStoreIndex];
+		tenant.Add(
+		    L"{mp-tenant-shape}",
+		    L"Tenant pkg",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    withPfn(tenant, L"Contoso.TenantApp_8wekyb3d8bbwe", 1));
+		tenant.Add(L"{mp-tenant-dup-1}", L"Tenant dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+		tenant.Add(L"{mp-tenant-dup-2}", L"Tenant dup", FW_RULE_STATUS_OK, nullptr, WithProtocol(2));
+
+		std::wistringstream noInput;
+		const ProductionOrderCleanup defaultCleanup{
+		    .input = noInput,
+		    .deleteRule = [](PCWSTR) -> DWORD
+		    {
+			    return ERROR_SUCCESS;
+		    }};
+
+		const PackageLookups noInstalledPackages{
+		    [](PCWSTR)
+		    {
+			    return true;
+		    },
+		    [](const NormalizedString&)
+		    {
+			    return false;
+		    }};
+
+		StoreCleanup localCleanup;
+		StoreCleanup ifIsoCleanup;
+		StoreCleanup ifIsoDynamicCleanup;
+		StoreCleanup appIsoCleanup;
+		StoreCleanup tenantCleanup;
+		bool threwInIfIsoDynamic = false;
+		bool threwInTenant = false;
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), command);
+		}
+		WriteProductionOrderStoresJson(
+		    stores,
+		    verbose,
+		    &defaultCleanup,
+		    [&](size_t index)
+		    {
+			    if (index != LocalStoreIndex && index != IfIsoStoreIndex && index != IfIsoDynamicStoreIndex &&
+			        index != AppIsoStoreIndex && index != TenantRestrictionsStoreIndex)
+			    {
+				    return false;
+			    }
+
+			    auto& store = stores[index];
+			    auto& policy = store.policy;
+			    auto& rules = policy.normalizedRules;
+			    SortRulesByName(rules);
+			    const auto status = AnalyzeRuleStatus(rules);
+			    WriteFirewallRuleStatusJson(
+			        policy,
+			        status.noErrorCount,
+			        status.categories,
+			        command,
+			        RuleStatusAnalysis::Performed);
+			    WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
+			    WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
+			    WriteApplicationAnalysisJson(
+			        policy,
+			        AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
+			        command);
+			    WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, noInstalledPackages, {}), command);
+
+			    StoreCleanup* storeCleanup = nullptr;
+			    if (index == LocalStoreIndex)
+			    {
+				    storeCleanup = &localCleanup;
+				    size_t recheckCalls = 0;
+				    const auto recheckKey = NormalizedString::Create(L"Contoso.Recheck_8wekyb3d8bbwe");
+				    std::wistringstream localInput(L"y\ny\ny\n");
+				    DeleteMissingPackageRules(
+				        rules,
+				        S_OK,
+				        [](HRESULT& err)
+				        {
+					        err = S_OK;
+					        return AppContainerCoverage::Complete;
+				        },
+				        [&recheckCalls, &recheckKey](const NormalizedString& pfn)
+				        {
+					        if (pfn == recheckKey)
+					        {
+						        return ++recheckCalls == 1 ? PackageInstallCheck::NotInstalled
+						                                   : PackageInstallCheck::Installed;
+					        }
+					        return PackageInstallCheck::NotInstalled;
+				        },
+				        localInput,
+				        [](PCWSTR ruleId) -> DWORD
+				        {
+					        return ruleId && std::wstring_view{ruleId} == L"{mp-fail}" ? ERROR_ACCESS_DENIED
+					                                                                   : ERROR_SUCCESS;
+				        },
+				        *storeCleanup);
+			    }
+			    else if (index == IfIsoStoreIndex)
+			    {
+				    storeCleanup = &ifIsoCleanup;
+				    std::wistringstream emptyInput;
+				    DeleteMissingPackageRules(
+				        rules,
+				        S_OK,
+				        [](HRESULT& err)
+				        {
+					        err = S_OK;
+					        return AppContainerCoverage::Complete;
+				        },
+				        [](const NormalizedString&)
+				        {
+					        return PackageInstallCheck::NotInstalled;
+				        },
+				        emptyInput,
+				        [](PCWSTR) -> DWORD
+				        {
+					        return ERROR_SUCCESS;
+				        },
+				        *storeCleanup);
+			    }
+			    else if (index == IfIsoDynamicStoreIndex)
+			    {
+				    storeCleanup = &ifIsoDynamicCleanup;
+				    std::wistringstream throwInput(L"y\ny\n");
+				    try
+				    {
+					    DeleteMissingPackageRules(
+					        rules,
+					        S_OK,
+					        [](HRESULT& err)
+					        {
+						        err = S_OK;
+						        return AppContainerCoverage::Complete;
+					        },
+					        [](const NormalizedString&)
+					        {
+						        return PackageInstallCheck::NotInstalled;
+					        },
+					        throwInput,
+					        [](PCWSTR ruleId) -> DWORD
+					        {
+						        if (ruleId && std::wstring_view{ruleId} == L"{mp-ifisodyn-throw}")
+						        {
+							        throw std::runtime_error("simulated missing-package delete failure");
+						        }
+						        return ERROR_SUCCESS;
+					        },
+					        *storeCleanup);
+				    }
+				    catch (const std::runtime_error& ex)
+				    {
+					    threwInIfIsoDynamic = true;
+					    RecordOperationFailure(E_FAIL);
+					    WriteCleanupJson(policy, *storeCleanup, command, E_FAIL);
+					    WriteStoreInterruptedJson(policy, command, L"delete_missing_package_rules", E_FAIL, ex.what());
+				    }
+				    return true;
+			    }
+			    else if (index == AppIsoStoreIndex)
+			    {
+				    storeCleanup = &appIsoCleanup;
+				    std::wistringstream emptyInput;
+				    DeleteMissingPackageRules(
+				        rules,
+				        S_OK,
+				        [](HRESULT& err)
+				        {
+					        err = E_ACCESSDENIED;
+					        return AppContainerCoverage::Unresolved;
+				        },
+				        [](const NormalizedString&)
+				        {
+					        return PackageInstallCheck::NotInstalled;
+				        },
+				        emptyInput,
+				        [](PCWSTR) -> DWORD
+				        {
+					        return ERROR_SUCCESS;
+				        },
+				        *storeCleanup);
+			    }
+			    else
+			    {
+				    storeCleanup = &tenantCleanup;
+				    std::wistringstream emptyInput;
+				    DeleteMissingPackageRules(
+				        rules,
+				        S_OK,
+				        [](HRESULT& err)
+				        {
+					        err = S_OK;
+					        return AppContainerCoverage::Unresolved;
+				        },
+				        [](const NormalizedString&)
+				        {
+					        return PackageInstallCheck::NotInstalled;
+				        },
+				        emptyInput,
+				        [](PCWSTR) -> DWORD
+				        {
+					        return ERROR_SUCCESS;
+				        },
+				        *storeCleanup);
+			    }
+
+			    LocalProfiles localProfiles;
+			    if (policy.store_type == FW_STORE_TYPE_APP_ISO || policy.store_type == FW_STORE_TYPE_IF_ISO)
+			    {
+				    localProfiles.check = LocalProfileCheck::Completed;
+			    }
+			    WriteUserOwnerAnalysisJson(policy, AnalyzeUserOwnerRules(rules, localProfiles), command);
+			    WritePropertyFailuresJson(
+			        policy,
+			        GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner),
+			        command);
+
+			    const auto duplicates = AnalyzeDuplicateRules(rules);
+			    WriteDuplicateAnalysisJson(policy, duplicates, command);
+			    if (index == TenantRestrictionsStoreIndex)
+			    {
+				    std::wistringstream throwInput(L"y\n");
+				    try
+				    {
+					    DeleteDuplicateRules(
+					        duplicates,
+					        throwInput,
+					        [](PCWSTR) -> DWORD
+					        {
+						        throw std::runtime_error("simulated tenant duplicate delete failure");
+					        },
+					        *storeCleanup);
+				    }
+				    catch (const std::runtime_error& ex)
+				    {
+					    threwInTenant = true;
+					    WriteCleanupJson(policy, *storeCleanup, command, E_FAIL);
+					    WriteStoreInterruptedJson(policy, command, L"delete_duplicates", E_FAIL, ex.what());
+				    }
+			    }
+			    else
+			    {
+				    WriteCleanupJson(policy, *storeCleanup, command, S_OK);
+			    }
+			    return true;
+		    });
+
+		Check(
+		    threwInIfIsoDynamic,
+		    "Interface-Isolation (Dynamic) package deletion should have thrown to test package-phase interruption.");
+		Check(
+		    !ifIsoDynamicCleanup.packageNotConfirmed.has_value() &&
+		        PrintPackageNotConfirmed(ifIsoDynamicCleanup.packageNotConfirmed).empty(),
+		    "A mid-phase exception in DeleteMissingPackageRules must leave packageNotConfirmed unset and print no "
+		    "Not offered line.");
+		Check(threwInTenant, "Tenant Restrictions duplicate deletion should have thrown to test cleanup_interrupted.");
+		Check(
+		    g_firstOperationFailure == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+		    "The failed missing-package deletion should record ERROR_ACCESS_DENIED as the first operation failure.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-production-missing-packages-verbose"
+		            : L"clean-rules-production-missing-packages-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto storesJson = GetProductionOrderStores(report);
+
+		// Local: partial with failedCount == 1, 3 missing_package_family_name actions, and missing_package_not_confirmed
+		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
+		const auto localPkgAnalysis = localJson.GetNamedObject(L"packageAnalysis");
+		Check(
+		    localPkgAnalysis.GetNamedNumber(L"missingPackageFamilyNameRuleCount") == 4 &&
+		        localPkgAnalysis.GetNamedNumber(L"missingPackageFamilyNameShapeRuleCount") == 3,
+		    "Local packageAnalysis counts must distinguish total missing PFNs (4) from shaped PFNs (3).");
+
+		const auto localCleanupJson = localJson.GetNamedObject(L"cleanup");
+		const auto localActions = localCleanupJson.GetNamedArray(L"actions");
+		Check(
+		    localCleanupJson.GetNamedString(L"status") == L"partial" &&
+		        localCleanupJson.GetNamedObject(L"counts").GetNamedNumber(L"failedCount") == 1 &&
+		        localCleanupJson.GetNamedObject(L"counts").GetNamedNumber(L"skippedCount") == 1 &&
+		        localActions.Size() == 3,
+		    "Local cleanup must be partial with 1 failed, 1 skipped (re-check), and 3 actions.");
+
+		const std::array<PCWSTR, 3> expectedOutcomes{L"succeeded", L"failed", L"not_attempted"};
+		for (uint32_t i = 0; i < 3; ++i)
+		{
+			const auto action = localActions.GetAt(i).GetObject();
+			Check(
+			    action.GetNamedString(L"action") == L"delete_rule" &&
+			        action.GetNamedString(L"reason") == L"missing_package_family_name" &&
+			        action.GetNamedString(L"outcome") == expectedOutcomes[i] && action.HasKey(L"packageFamilyName") &&
+			        !action.HasKey(L"application") && !action.HasKey(L"localUserOwnerSid"),
+			    "missing_package_family_name action must carry packageFamilyName and omit application and "
+			    "localUserOwnerSid.");
+		}
+		Check(
+		    localActions.GetAt(1).GetObject().GetNamedString(L"operation") == L"FWDeleteFirewallRule" &&
+		        localActions.GetAt(1).GetObject().GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070005",
+		    "Failed missing_package_family_name action must carry FWDeleteFirewallRule and 0x80070005.");
+
+		const auto localDiags = localCleanupJson.GetNamedArray(L"diagnostics");
+		Check(localDiags.Size() == 1, "Local cleanup must have one diagnostic.");
+		const auto localDiag = localDiags.GetAt(0).GetObject();
+		const auto localSubject = localDiag.GetNamedObject(L"subject");
+		Check(
+		    localDiag.GetNamedString(L"severity") == L"info" &&
+		        localDiag.GetNamedString(L"code") == L"missing_package_not_confirmed" &&
+		        localDiag.GetNamedString(L"operation") == L"delete_missing_package_rules" &&
+		        !localDiag.HasKey(L"error") && localSubject.GetNamedString(L"property") == L"cleanup" &&
+		        localSubject.GetNamedNumber(L"ruleCount") == 2 &&
+		        localSubject.GetNamedString(L"coverage") == L"complete" && localSubject.HasKey(L"ruleIds") == verbose,
+		    "Local missing_package_not_confirmed diagnostic must have coverage complete, no error, and verbose-only "
+		    "ruleIds.");
+		if (verbose)
+		{
+			const auto ruleIds = localSubject.GetNamedArray(L"ruleIds");
+			Check(
+			    ruleIds.Size() == 2 && ruleIds.GetAt(0).GetString() == L"{mp-recheck}" &&
+			        ruleIds.GetAt(1).ValueType() == JsonValueType::Null,
+			    "Local verbose missing_package_not_confirmed ruleIds must preserve the re-check ID and null ID.");
+		}
+
+		// Interface-Isolation: completed with missing_package_not_confirmed, coverage == "not_needed", no error
+		const auto ifIsoCleanupJson = storesJson.GetAt(IfIsoStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		const auto ifIsoDiag = ifIsoCleanupJson.GetNamedArray(L"diagnostics").GetAt(0).GetObject();
+		const auto ifIsoSubject = ifIsoDiag.GetNamedObject(L"subject");
+		Check(
+		    ifIsoCleanupJson.GetNamedString(L"status") == L"completed" &&
+		        ifIsoCleanupJson.GetNamedArray(L"actions").Size() == 0 &&
+		        ifIsoDiag.GetNamedString(L"code") == L"missing_package_not_confirmed" && !ifIsoDiag.HasKey(L"error") &&
+		        ifIsoSubject.GetNamedNumber(L"ruleCount") == 2 &&
+		        ifIsoSubject.GetNamedString(L"coverage") == L"not_needed" && ifIsoSubject.HasKey(L"ruleIds") == verbose,
+		    "Interface-Isolation cleanup must be completed with coverage not_needed and no error.");
+		if (verbose)
+		{
+			const auto ruleIds = ifIsoSubject.GetNamedArray(L"ruleIds");
+			Check(
+			    ruleIds.Size() == 2 && ruleIds.GetAt(0).GetString() == L"{mp-ifiso-nonshape}" &&
+			        ruleIds.GetAt(1).ValueType() == JsonValueType::Null,
+			    "Interface-Isolation verbose ruleIds must include both the string ID and null ID.");
+		}
+
+		// Interface-Isolation (Dynamic): interrupted mid-phase during DeleteMissingPackageRules ->
+		// store_analysis_interrupted (operation "delete_missing_package_rules"), cleanup.status == "partial",
+		// earlier completed action kept, cleanup_interrupted present, missing_package_not_confirmed absent
+		const auto ifIsoDynJson = storesJson.GetAt(IfIsoDynamicStoreIndex).GetObject();
+		const auto ifIsoDynStoreDiags = ifIsoDynJson.GetNamedArray(L"diagnostics");
+		Check(
+		    ifIsoDynJson.GetNamedString(L"status") == L"partial" && !ifIsoDynJson.HasKey(L"userOwnerAnalysis") &&
+		        !ifIsoDynJson.HasKey(L"duplicateAnalysis") &&
+		        GetDiagnosticCodes(ifIsoDynJson) == std::vector<std::wstring>{L"store_analysis_interrupted"} &&
+		        ifIsoDynStoreDiags.GetAt(0).GetObject().GetNamedString(L"operation") ==
+		            L"delete_missing_package_rules" &&
+		        ifIsoDynStoreDiags.GetAt(0).GetObject().GetNamedObject(L"error").GetNamedString(L"hex") ==
+		            L"0x80004005",
+		    "Interface-Isolation (Dynamic) store must be partial with store_analysis_interrupted at "
+		    "delete_missing_package_rules and no later analysis sections.");
+
+		const auto ifIsoDynCleanupJson = ifIsoDynJson.GetNamedObject(L"cleanup");
+		const auto ifIsoDynCounts = ifIsoDynCleanupJson.GetNamedObject(L"counts");
+		const auto ifIsoDynActions = ifIsoDynCleanupJson.GetNamedArray(L"actions");
+		const auto ifIsoDynCleanupDiags = ifIsoDynCleanupJson.GetNamedArray(L"diagnostics");
+		Check(
+		    ifIsoDynCleanupJson.GetNamedString(L"status") == L"partial" &&
+		        ifIsoDynCounts.GetNamedNumber(L"candidateRuleCount") == 2 &&
+		        ifIsoDynCounts.GetNamedNumber(L"attemptedCount") == 1 &&
+		        ifIsoDynCounts.GetNamedNumber(L"succeededCount") == 1 &&
+		        ifIsoDynCounts.GetNamedNumber(L"failedCount") == 0 &&
+		        ifIsoDynCounts.GetNamedNumber(L"declinedCount") == 0 &&
+		        ifIsoDynCounts.GetNamedNumber(L"skippedCount") == 1 && ifIsoDynActions.Size() == 2,
+		    "Interface-Isolation (Dynamic) interrupted cleanup must be partial with the earlier completed action and "
+		    "the interrupted action recorded.");
+		Check(
+		    ifIsoDynActions.GetAt(0).GetObject().GetNamedString(L"ruleId") == L"{mp-ifisodyn-ok}" &&
+		        ifIsoDynActions.GetAt(0).GetObject().GetNamedString(L"reason") == L"missing_package_family_name" &&
+		        ifIsoDynActions.GetAt(0).GetObject().GetNamedString(L"outcome") == L"succeeded" &&
+		        ifIsoDynActions.GetAt(1).GetObject().GetNamedString(L"ruleId") == L"{mp-ifisodyn-throw}" &&
+		        ifIsoDynActions.GetAt(1).GetObject().GetNamedString(L"reason") == L"missing_package_family_name" &&
+		        ifIsoDynActions.GetAt(1).GetObject().GetNamedString(L"outcome") == L"not_attempted",
+		    "Interface-Isolation (Dynamic) interrupted cleanup must preserve the earlier succeeded action before the "
+		    "throwing action.");
+		Check(
+		    GetDiagnosticCodes(ifIsoDynCleanupJson) == std::vector<std::wstring>{L"cleanup_interrupted"} &&
+		        ifIsoDynCleanupDiags.GetAt(0).GetObject().GetNamedString(L"severity") == L"error" &&
+		        ifIsoDynCleanupDiags.GetAt(0).GetObject().GetNamedString(L"operation") == L"clean_rules" &&
+		        ifIsoDynCleanupDiags.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"property") ==
+		            L"cleanup" &&
+		        ifIsoDynCleanupDiags.GetAt(0).GetObject().GetNamedObject(L"error").GetNamedString(L"hex") ==
+		            L"0x80004005",
+		    "Interface-Isolation (Dynamic) interrupted cleanup must emit only cleanup_interrupted (omitting "
+		    "missing_package_not_confirmed when DeleteMissingPackageRules throws mid-phase).");
+
+		// Application-Isolation: completed with missing_package_not_confirmed, coverage == "unresolved", error present
+		const auto appIsoCleanupJson = storesJson.GetAt(AppIsoStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		const auto appIsoDiag = appIsoCleanupJson.GetNamedArray(L"diagnostics").GetAt(0).GetObject();
+		const auto appIsoSubject = appIsoDiag.GetNamedObject(L"subject");
+		Check(
+		    appIsoCleanupJson.GetNamedString(L"status") == L"completed" &&
+		        appIsoDiag.GetNamedString(L"code") == L"missing_package_not_confirmed" &&
+		        appIsoDiag.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070005" &&
+		        appIsoSubject.GetNamedNumber(L"ruleCount") == 1 &&
+		        appIsoSubject.GetNamedString(L"coverage") == L"unresolved" &&
+		        appIsoSubject.HasKey(L"ruleIds") == verbose,
+		    "Application-Isolation cleanup must be completed with coverage unresolved and 0x80070005 error.");
+
+		// Tenant Restrictions: partial with missing_package_not_confirmed (unresolved, no error) + cleanup_interrupted
+		const auto tenantCleanupJson =
+		    storesJson.GetAt(TenantRestrictionsStoreIndex).GetObject().GetNamedObject(L"cleanup");
+		const auto tenantDiags = tenantCleanupJson.GetNamedArray(L"diagnostics");
+		Check(
+		    tenantCleanupJson.GetNamedString(L"status") == L"partial" &&
+		        GetDiagnosticCodes(tenantCleanupJson) ==
+		            std::vector<std::wstring>{L"missing_package_not_confirmed", L"cleanup_interrupted"} &&
+		        !tenantDiags.GetAt(0).GetObject().HasKey(L"error") &&
+		        tenantDiags.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"coverage") ==
+		            L"unresolved" &&
+		        tenantDiags.GetAt(0).GetObject().GetNamedObject(L"subject").HasKey(L"ruleIds") == verbose,
+		    "Tenant Restrictions cleanup must be partial with both missing_package_not_confirmed (no error) and "
+		    "cleanup_interrupted.");
 	}
 }
 
@@ -5857,7 +7255,12 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		    L"S-1-5-21-1-2-3-3001",
 		    UserOwnerResolveFailure::AccountLookupFailed,
 		    HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE));
-		SetOwnerLookupFailure(store, 4, L"S-1-5-21-1-2-3-3003", UserOwnerResolveFailure::InvalidSidString, E_OUTOFMEMORY);
+		SetOwnerLookupFailure(
+		    store,
+		    4,
+		    L"S-1-5-21-1-2-3-3003",
+		    UserOwnerResolveFailure::InvalidSidString,
+		    E_OUTOFMEMORY);
 		SetOwnerLookupFailure(
 		    store,
 		    5,
@@ -5870,7 +7273,10 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		    outputPath,
 		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
 		WriteFirewallRuleStatusJson(store.policy, 0, {}, command, RuleStatusAnalysis::Performed);
-		WriteApplicationAnalysisJson(store.policy, AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed), command);
+		WriteApplicationAnalysisJson(
+		    store.policy,
+		    AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
+		    command);
 		WriteUserOwnerAnalysisJson(store.policy, AnalyzeUserOwnerRules(rules, {}), command);
 		const auto storeJson = JsonReport::Active().FindStore(command, FW_STORE_TYPE_LOCAL);
 		const auto applications = storeJson.GetNamedObject(L"applicationAnalysis");
@@ -6126,7 +7532,8 @@ TestUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
 			    localOwners.GetNamedString(L"status") == L"partial" &&
 			        localOwners.GetNamedString(L"localProfileCheck") == L"not_applicable" &&
 			        localOwners.GetNamedNumber(L"unresolvedSidRuleCount") == 0 &&
-			        localOwners.GetNamedNumber(L"uncheckedSidRuleCount") == static_cast<double>(expectedLocalOwners.size()) &&
+			        localOwners.GetNamedNumber(L"uncheckedSidRuleCount") ==
+			            static_cast<double>(expectedLocalOwners.size()) &&
 			        GetLookupEntries(localOwners.GetNamedArray(L"uncheckedSidRules")) == expectedLocalOwners,
 			    "The Local SID-owner section is not partial with its unchecked owners, sorted by name.");
 		}
@@ -6259,8 +7666,8 @@ TestCleanRulesUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
 		const auto localJson = storesJson.GetAt(LocalStoreIndex).GetObject();
 		const auto appIsoJson = storesJson.GetAt(AppIsoStoreIndex).GetObject();
 		const auto localCleanup = localJson.GetNamedObject(L"cleanup");
-		const auto cleanupText = std::wstring(localCleanup.Stringify()) +
-		                         std::wstring(appIsoJson.GetNamedObject(L"cleanup").Stringify());
+		const auto cleanupText =
+		    std::wstring(localCleanup.Stringify()) + std::wstring(appIsoJson.GetNamedObject(L"cleanup").Stringify());
 		Check(
 		    localCleanup.GetNamedArray(L"actions").Size() == 2 &&
 		        appIsoJson.GetNamedObject(L"cleanup").GetNamedArray(L"actions").Size() == 0,
@@ -6390,11 +7797,6 @@ TestDerivationFailureHelpers()
 	Check(
 	    packageOnly.size() == 1 && isPackageIdFailure(packageOnly[0]),
 	    "The PackageId scope does not collect only the underived package ID.");
-	const auto inbound = GetPropertyFailures(rules, PropertyFailureScope::PackageIdAndLocalUserOwner);
-	Check(
-	    inbound.size() == 2 && isPackageIdFailure(inbound[0]) && isOwnerFailure(inbound[1]),
-	    "The PackageIdAndLocalUserOwner scope does not collect the package ID and then the operational owner "
-	    "failure, leaving out the expected owner outcomes.");
 	Check(
 	    GetPropertyFailures(rules, PropertyFailureScope::DeletedRuleLocalUserOwner).empty(),
 	    "The DeletedRuleLocalUserOwner scope collects a rule that was not deleted.");
@@ -6749,15 +8151,16 @@ TestDerivationFailureSectionsProductionOrderJson(PCWSTR outputPath)
 //
 // TestInboundUserResolutionJson
 //
-// Batch A: an examined inbound rule whose owner lookup failed operationally leaves inboundRuleAnalysis and the store
-// partial with no new diagnostic, is listed in the store's propertyFailures, and its verbose entry has a failed
-// userResolution after localUserOwnerSid; an owner with an expected outcome has localUserOwnerSid only.
+// Batch A / Batch 4: an examined inbound rule whose owner lookup failed operationally leaves inboundRuleAnalysis and
+// the store partial with no new diagnostic, and its verbose entry has a failed userResolution after
+// localUserOwnerSid; an owner with an expected outcome has localUserOwnerSid only. Under -analyze-rules,
+// propertyFailures uses PropertyFailureScope::PackageId (owner failures are on userOwnerAnalysis / userResolution).
 //
 static void
 TestInboundUserResolutionJson(PCWSTR outputPath)
 {
 	using namespace winrt::Windows::Data::Json;
-	constexpr auto command = JsonCommand::AnalyzeInboundRules;
+	constexpr auto command = JsonCommand::AnalyzeRules;
 	const auto publicActive = [](UINT16 protocol)
 	{
 		return [protocol](FW_RULE& rule)
@@ -6795,15 +8198,12 @@ TestInboundUserResolutionJson(PCWSTR outputPath)
 
 		InitializeProfileJsonReport(
 		    outputPath,
-		    verbose ? std::vector<PCWSTR>{L"-analyze-inbound-rules", L"-verbose"}
-		            : std::vector<PCWSTR>{L"-analyze-inbound-rules"});
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
 		SetReportVerbose(verbose);
-		WriteInboundProfileAnalysisJson(local.policy, AnalyzeInboundProfiles(rules), command);
+		WriteFirewallRuleStatusJson(local.policy, rules.size(), {}, command, RuleStatusAnalysis::Performed);
 		WriteRuleTextResolutionFailuresJson(local.policy, GetRuleTextResolutionFailures(rules), command);
-		WritePropertyFailuresJson(
-		    local.policy,
-		    GetPropertyFailures(rules, PropertyFailureScope::PackageIdAndLocalUserOwner),
-		    command);
+		WritePropertyFailuresJson(local.policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
+		WriteInboundProfileAnalysisJson(local.policy, AnalyzeInboundProfiles(rules), command);
 		FinishTestReport(
 		    0,
 		    ReportRunOutcome::RanToEnd,
@@ -6821,19 +8221,9 @@ TestInboundUserResolutionJson(PCWSTR outputPath)
 		        GetDiagnosticCodes(section).empty(),
 		    "An examined rule whose owner lookup failed does not leave the inbound section, store, result and run "
 		    "partial with no new diagnostic.");
-		const auto propertyFailures = store.GetNamedArray(L"propertyFailures");
-		const auto failureIs = [&](uint32_t index, PCWSTR ruleId, PCWSTR operation)
-		{
-			const auto failure = propertyFailures.GetAt(index).GetObject();
-			return failure.GetNamedString(L"ruleId") == ruleId &&
-			       failure.GetNamedString(L"property") == L"localUserOwner" &&
-			       failure.GetNamedObject(L"diagnostic").GetNamedString(L"operation") == operation;
-		};
 		Check(
-		    propertyFailures.Size() == 2 && failureIs(0, L"{u-convert}", L"ConvertStringSidToSidW") &&
-		        failureIs(1, L"{u-operational}", L"LookupAccountSidW"),
-		    "The inbound store does not list only the two operational owner failures, by name, naming the call "
-		    "that failed.");
+		    store.GetNamedArray(L"propertyFailures").Size() == 0,
+		    "AnalyzeRules propertyFailures with PackageId scope should not list non-deleted localUserOwner failures.");
 		if (!verbose)
 		{
 			continue;
@@ -6853,10 +8243,12 @@ TestInboundUserResolutionJson(PCWSTR outputPath)
 			}
 		}
 		Check(
-		    entries.contains(L"{u-operational}") && entries.contains(L"{u-expected}"),
-		    "The verbose inbound groups do not list both owner rules.");
+		    entries.contains(L"{u-operational}") && entries.contains(L"{u-expected}") &&
+		        entries.contains(L"{u-convert}"),
+		    "The verbose inbound groups do not list all three owner rules.");
 		const auto& operational = entries.at(L"{u-operational}");
 		const auto& expected = entries.at(L"{u-expected}");
+		const auto& convert = entries.at(L"{u-convert}");
 		Check(
 		    operational.GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-3001" &&
 		        operational.HasKey(L"userResolution"),
@@ -6870,6 +8262,10 @@ TestInboundUserResolutionJson(PCWSTR outputPath)
 		        diagnostic.GetNamedObject(L"subject").GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-3001",
 		    "The operational owner's userResolution is not a failed local_user_owner_not_resolved naming "
 		    "LookupAccountSidW.");
+		Check(
+		    convert.GetNamedObject(L"userResolution").GetNamedObject(L"diagnostic").GetNamedString(L"operation") ==
+		        L"ConvertStringSidToSidW",
+		    "The convert failure's userResolution does not name ConvertStringSidToSidW.");
 		const std::wstring text(PrettifyJson(operational));
 		Check(
 		    text.find(L"\"localUserOwnerSid\"") < text.find(L"\"userResolution\"") &&
@@ -6879,6 +8275,377 @@ TestInboundUserResolutionJson(PCWSTR outputPath)
 		    expected.GetNamedString(L"localUserOwnerSid") == L"S-1-5-21-1-2-3-1001" &&
 		        !expected.HasKey(L"userResolution"),
 		    "An owner with an expected outcome has a userResolution.");
+	}
+}
+
+//
+// TestUserAnalysisConsoleAndJsonAgree
+//
+// Checks that PrintRuleTargetAnalysis and WriteUserAnalysisJson agree on every count across all four mutually
+// exclusive targets plus overlapping LocalUserAuthorizationList rules across directions and actions, in exact key
+// order, in summary and verbose runs.
+//
+static void
+TestUserAnalysisConsoleAndJsonAgree(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr auto command = JsonCommand::AnalyzeRules;
+	for (const bool verbose : {false, true})
+	{
+		ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
+		// 1. Application + LocalUserAuthorizationList (outbound Block)
+		local.Add(
+		    L"{ua-app}",
+		    L"App User Rule",
+		    FW_RULE_STATUS_OK,
+		    L"C:\\Windows\\System32\\svchost.exe",
+		    [&](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_OUT;
+			    rule.Action = FW_RULE_ACTION_BLOCK;
+			    rule.wszLocalUserAuthorizationList = local.Own(L"O:LSD:(A;;CC;;;S-1-5-21-1-2-3-1001)");
+		    });
+		// 2. System (inbound Allow)
+		local.Add(
+		    L"{ua-sys}",
+		    L"System Rule",
+		    FW_RULE_STATUS_OK,
+		    L"System",
+		    [](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_IN;
+			    rule.Action = FW_RULE_ACTION_ALLOW;
+		    });
+		// 3. Service + LocalUserAuthorizationList (outbound Allow)
+		local.Add(
+		    L"{ua-svc}",
+		    L"Service User Rule",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [&](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_OUT;
+			    rule.Action = FW_RULE_ACTION_ALLOW;
+			    rule.wszLocalService = local.Own(L"Dnscache");
+			    rule.wszLocalUserAuthorizationList = local.Own(L"O:LSD:(A;;CC;;;S-1-5-21-1-2-3-1002)");
+		    });
+		// 4. No application or service (inbound Block)
+		local.Add(
+		    L"{ua-none}",
+		    L"Port Only Rule",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_IN;
+			    rule.Action = FW_RULE_ACTION_BLOCK;
+		    });
+
+		const auto analysis = AnalyzeRuleTargets(local.policy.normalizedRules);
+		const auto console = PrintRuleTargetAnalysis(analysis);
+
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		SetReportVerbose(verbose);
+		WriteFirewallRuleStatusJson(
+		    local.policy,
+		    local.policy.normalizedRules.size(),
+		    {},
+		    command,
+		    RuleStatusAnalysis::Performed);
+		WriteUserAnalysisJson(local.policy, analysis, command);
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-user-analysis-verbose" : L"analyze-rules-user-analysis-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto store = report.GetNamedArray(L"results")
+		                       .GetAt(0)
+		                       .GetObject()
+		                       .GetNamedObject(L"data")
+		                       .GetNamedArray(L"stores")
+		                       .GetAt(0)
+		                       .GetObject();
+		const auto section = store.GetNamedObject(L"userAnalysis");
+		Check(
+		    HasExactKeyOrder(
+		        section,
+		        {L"status",
+		         L"ruleCount",
+		         L"applicationRuleCount",
+		         L"systemRuleCount",
+		         L"serviceRuleCount",
+		         L"noApplicationOrServiceRuleCount",
+		         L"localUserRuleCount"}),
+		    "userAnalysis fields are not in exact documented key order.");
+		const auto count = [&](PCWSTR key)
+		{
+			return static_cast<size_t>(section.GetNamedNumber(key));
+		};
+		Check(
+		    section.GetNamedString(L"status") == L"completed" && count(L"ruleCount") == 4 &&
+		        count(L"applicationRuleCount") == 1 && count(L"systemRuleCount") == 1 &&
+		        count(L"serviceRuleCount") == 1 && count(L"noApplicationOrServiceRuleCount") == 1 &&
+		        count(L"localUserRuleCount") == 2,
+		    "userAnalysis counts do not match the four targets and overlapping localUserRuleCount.");
+		const std::wstring renderedFromJson = std::format(
+		    L"  * Summary of user analysis of firewall rules:\n"
+		    L"   - count of rules: {}\n"
+		    L"   - Targeting specific applications: {}\n"
+		    L"   - Targeting System (drivers): {}\n"
+		    L"   - Targeting an NT Service: {}\n"
+		    L"   - Targeting neither an application nor an NT Service: {}\n"
+		    L"   - Targeting an individual user: {}\n",
+		    count(L"ruleCount"),
+		    count(L"applicationRuleCount"),
+		    count(L"systemRuleCount"),
+		    count(L"serviceRuleCount"),
+		    count(L"noApplicationOrServiceRuleCount"),
+		    count(L"localUserRuleCount"));
+		Check(renderedFromJson == console, "PrintRuleTargetAnalysis and WriteUserAnalysisJson disagree.");
+	}
+}
+
+//
+// TestCleanRulesInboundExcludedDeletedJson
+//
+// Checks that -clean-rules computes userAnalysis before deletions and inboundRuleAnalysis after deletions, so an
+// inbound Allow rule deleted during cleanup is counted in userAnalysis and reported in
+// inboundRuleAnalysis.excludedDeletedRuleCount (> 0).
+//
+static void
+TestCleanRulesInboundExcludedDeletedJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	const FilterCounter noFilters = [](const NormalizedString&)
+	{
+		return FilterCounts{};
+	};
+	for (const bool verbose : {false, true})
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+		auto& local = stores[LocalStoreIndex];
+		// Deleted during cleanup (missing application, inbound Allow)
+		local.Add(
+		    L"{cl-del-in}",
+		    L"Deleted Inbound App",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_IN;
+			    rule.Action = FW_RULE_ACTION_ALLOW;
+			    rule.dwProfiles = FW_PROFILE_TYPE_PRIVATE;
+			    rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+			    rule.wIpProtocol = 6;
+		    });
+		SetApplicationLookupFailure(
+		    local,
+		    0,
+		    L"C:\\FwDiagnoseTest-missing\\deleted-inbound.exe",
+		    HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND));
+		// Kept inbound Allow rule
+		local.Add(
+		    L"{cl-kept-in}",
+		    L"Kept Inbound Rule",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_IN;
+			    rule.Action = FW_RULE_ACTION_ALLOW;
+			    rule.dwProfiles = FW_PROFILE_TYPE_PUBLIC;
+			    rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+			    rule.wIpProtocol = 17;
+		    });
+
+		std::wistringstream input(L"a\n");
+		std::vector<std::wstring> deleted;
+		const ProductionOrderCleanup cleanup{
+		    .input = input,
+		    .deleteRule = [&deleted](PCWSTR ruleId) -> DWORD
+		    {
+			    deleted.emplace_back(ruleId);
+			    return ERROR_SUCCESS;
+		    }};
+
+		g_firstOperationFailure = S_OK;
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-clean-rules", L"-verbose"} : std::vector<PCWSTR>{L"-clean-rules"});
+		SetReportVerbose(verbose);
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), JsonCommand::CleanRules);
+		}
+		for (auto& store : stores)
+		{
+			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+		}
+		Check(
+		    deleted == std::vector<std::wstring>{L"{cl-del-in}"},
+		    "Cleanup did not delete the missing-application inbound rule.");
+		FinishTestReport(
+		    g_firstOperationFailure,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"clean-rules-inbound-excluded-deleted-verbose" : L"clean-rules-inbound-excluded-deleted-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto localJson = GetProductionOrderStores(report).GetAt(LocalStoreIndex).GetObject();
+		const auto userSection = localJson.GetNamedObject(L"userAnalysis");
+		const auto inboundSection = localJson.GetNamedObject(L"inboundRuleAnalysis");
+		Check(
+		    userSection.GetNamedNumber(L"ruleCount") == 2 && userSection.GetNamedNumber(L"applicationRuleCount") == 1 &&
+		        inboundSection.GetNamedNumber(L"totalRuleCount") == 1 &&
+		        inboundSection.GetNamedNumber(L"excludedDeletedRuleCount") == 1,
+		    "clean-rules did not count the deleted rule in pre-cleanup userAnalysis and exclude it in "
+		    "post-cleanup inboundRuleAnalysis.");
+	}
+}
+
+//
+// TestPackageFamilyNameVerboseListKeptJson
+//
+// Checks that an outbound Block rule referencing an installed package's family name is kept in
+// packageReferenceAnalysis.categories[category == "package_family_name"].ruleIds under -verbose (and has count 1
+// with ruleIds absent in summary), while remaining absent from every inboundRuleAnalysis.groups[*].ruleLists (with
+// inboundRuleAnalysis.totalRuleCount == 0 when it is the store's only rule).
+//
+static void
+TestPackageFamilyNameVerboseListKeptJson(PCWSTR outputPath)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr auto command = JsonCommand::AnalyzeRules;
+	for (const bool verbose : {false, true})
+	{
+		ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
+		local.Add(
+		    L"{out-block-pfn}",
+		    L"Outbound Installed App",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [&local](FW_RULE& rule)
+		    {
+			    rule.Direction = FW_DIR_OUT;
+			    rule.Action = FW_RULE_ACTION_BLOCK;
+			    rule.dwProfiles = FW_PROFILE_TYPE_PUBLIC;
+			    rule.wFlags = FW_RULE_FLAGS_ACTIVE;
+			    rule.wIpProtocol = 6;
+			    rule.wszPackageFamilyName = local.Own(L"Contoso.App_8wekyb3d8bbwe");
+		    });
+
+		const PackageLookups installedLookups{
+		    [](PCWSTR)
+		    {
+			    return true;
+		    },
+		    [](const NormalizedString&)
+		    {
+			    return true;
+		    }};
+		const auto pkgAnalysis = AnalyzePackageRules(local.policy.normalizedRules, S_OK, installedLookups, {});
+		const auto refAnalysis =
+		    GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(local.policy.normalizedRules));
+		const auto targetAnalysis = AnalyzeRuleTargets(local.policy.normalizedRules);
+		const auto inboundAnalysis = AnalyzeInboundProfiles(local.policy.normalizedRules);
+
+		InitializeProfileJsonReport(
+		    outputPath,
+		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
+		SetReportVerbose(verbose);
+		WriteFirewallRuleStatusJson(
+		    local.policy,
+		    local.policy.normalizedRules.size(),
+		    {},
+		    command,
+		    RuleStatusAnalysis::Performed);
+		WritePackageAnalysisJson(local.policy, pkgAnalysis, command);
+		WritePackageReferenceAnalysisJson(local.policy, refAnalysis, command);
+		WriteUserAnalysisJson(local.policy, targetAnalysis, command);
+		WriteInboundProfileAnalysisJson(local.policy, inboundAnalysis, command);
+		FinishTestReport(
+		    0,
+		    ReportRunOutcome::RanToEnd,
+		    verbose ? L"analyze-rules-pfn-outbound-block-verbose" : L"analyze-rules-pfn-outbound-block-summary",
+		    CaptureClass::Conformance);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto store = report.GetNamedArray(L"results")
+		                       .GetAt(0)
+		                       .GetObject()
+		                       .GetNamedObject(L"data")
+		                       .GetNamedArray(L"stores")
+		                       .GetAt(0)
+		                       .GetObject();
+		const auto ruleDetails = store.GetNamedObject(L"ruleDetails");
+		Check(
+		    store.GetNamedString(L"status") == L"completed" && ruleDetails.GetNamedNumber(L"totalRuleCount") == 1 &&
+		        ruleDetails.GetNamedNumber(L"errorRuleCount") == 0,
+		    "The single outbound Block rule store does not report totalRuleCount == 1 with zero errors.");
+
+		const auto packageSection = store.GetNamedObject(L"packageAnalysis");
+		Check(
+		    packageSection.GetNamedString(L"status") == L"completed" &&
+		        packageSection.GetNamedNumber(L"packageFamilyNameRuleCount") == 1 &&
+		        packageSection.GetNamedNumber(L"missingPackageFamilyNameRuleCount") == 0 &&
+		        (!verbose || packageSection.GetNamedArray(L"missingPackageFamilyNameRules").Size() == 0),
+		    "The installed package family name rule was not recognized as installed with zero missing packages.");
+
+		const auto categories = store.GetNamedObject(L"packageReferenceAnalysis").GetNamedArray(L"categories");
+		JsonObject pfnCategory{nullptr};
+		for (const auto& entry : categories)
+		{
+			const auto category = entry.GetObject();
+			if (category.GetNamedString(L"category") == L"package_family_name")
+			{
+				pfnCategory = category;
+				break;
+			}
+		}
+		Check(
+		    pfnCategory != nullptr && pfnCategory.GetNamedNumber(L"count") == 1,
+		    "packageReferenceAnalysis does not report count == 1 for package_family_name.");
+		if (verbose)
+		{
+			const auto ruleIds = pfnCategory.GetNamedArray(L"ruleIds");
+			Check(
+			    ruleIds.Size() == 1 && ruleIds.GetAt(0).GetString() == L"{out-block-pfn}",
+			    "Verbose packageReferenceAnalysis package_family_name.ruleIds does not contain {out-block-pfn}.");
+		}
+		else
+		{
+			Check(
+			    !pfnCategory.HasKey(L"ruleIds"),
+			    "Summary packageReferenceAnalysis package_family_name must omit ruleIds.");
+		}
+
+		const auto inboundSection = store.GetNamedObject(L"inboundRuleAnalysis");
+		Check(
+		    inboundSection.GetNamedString(L"status") == L"completed" &&
+		        inboundSection.GetNamedNumber(L"totalRuleCount") == 0,
+		    "An outbound Block rule must leave inboundRuleAnalysis.totalRuleCount == 0.");
+		for (const auto& groupEntry : inboundSection.GetNamedArray(L"groups"))
+		{
+			const auto group = groupEntry.GetObject();
+			Check(group.GetNamedNumber(L"ruleCount") == 0, "An inbound group counted the outbound Block rule.");
+			Check(
+			    group.HasKey(L"ruleLists") == verbose,
+			    "Inbound ruleLists must appear if and only if -verbose is set.");
+			if (verbose)
+			{
+				const auto ruleLists = group.GetNamedArray(L"ruleLists");
+				Check(
+				    ruleLists.Size() == 0 &&
+				        std::wstring_view(ruleLists.Stringify()).find(L"{out-block-pfn}") == std::wstring_view::npos,
+				    "The outbound Block rule ID appeared in inboundRuleAnalysis.groups[*].ruleLists.");
+			}
+		}
 	}
 }
 
@@ -6896,7 +8663,8 @@ TestCaptureHook(PCWSTR outputPath)
 	wchar_t temporaryDirectory[MAX_PATH + 1]{};
 	Check(GetTempPathW(ARRAYSIZE(temporaryDirectory), temporaryDirectory) != 0, "Could not find the temp directory.");
 	JsonCaptureSink sink{
-	    .folder = std::filesystem::path(temporaryDirectory) / std::format(L"fwd-capture-test-{}", GetCurrentProcessId())};
+	    .folder =
+	        std::filesystem::path(temporaryDirectory) / std::format(L"fwd-capture-test-{}", GetCurrentProcessId())};
 	Check(
 	    CreateDirectoryW(sink.folder.c_str(), nullptr) != FALSE,
 	    "The capture hook test folder could not be created, or already exists.");
@@ -7018,6 +8786,2650 @@ PauseKeyOrderCheck()
 	    });
 }
 
+// parses a command line the way wmain would see it: the program name is argv[0]
+static ParsedCommandLine
+ParseTestCommandLine(const std::vector<PCWSTR>& arguments)
+{
+	std::vector<PCWSTR> argv{L"FwDiagnose.exe"};
+	argv.insert(argv.end(), arguments.begin(), arguments.end());
+	return ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+}
+
+static bool
+SameArguments(const std::vector<PCWSTR>& actual, const std::vector<PCWSTR>& expected)
+{
+	return std::ranges::equal(
+	    actual,
+	    expected,
+	    [](const auto* left, const auto* right)
+	    {
+		    return std::wcscmp(left, right) == 0;
+	    });
+}
+
+// the profile flags, in the order public, private, domain
+static bool
+ShieldsUpProfilesAre(const CommandLineOptions& options, bool publicProfile, bool privateProfile, bool domainProfile)
+{
+	return options.shieldsUpPublic == publicProfile && options.shieldsUpPrivate == privateProfile &&
+	       options.shieldsUpDomain == domainProfile;
+}
+
+// the commands a parsed command line asks for, as one string for a readable failure
+static std::wstring
+CommandLineOptionsSummary(const CommandLineOptions& options)
+{
+	std::wstring summary;
+	const auto add = [&](bool flag, PCWSTR name)
+	{
+		if (flag)
+		{
+			summary += name;
+			summary += L' ';
+		}
+	};
+	add(options.verbose, L"verbose");
+	add(options.analyzeRules, L"analyzeRules");
+	add(options.cleanRules, L"cleanRules");
+	add(options.analyzeWfp, L"analyzeWfp");
+	add(options.wfpEvents, L"wfpEvents");
+	add(options.tcpipEvents, L"tcpipEvents");
+	add(options.enableShieldsUp, L"enableShieldsUp");
+	add(options.disableShieldsUp, L"disableShieldsUp");
+	add(options.removeCallouts, L"removeCallouts");
+	add(options.driverSpecified, L"driverSpecified");
+	add(options.listAppPackages, L"listAppPackages");
+	return summary;
+}
+
+//
+// TestCommandLineParsing
+//
+// ParseCommandLine only parses: it prints nothing, opens nothing, and signals nothing, so every command line,
+// including the ones that would change the machine, can be parsed here. Checks every rejection with its message
+// and exit code, the order in which several errors are reported, and the options of valid command lines.
+//
+static void
+TestCommandLineParsing()
+{
+	constexpr int c_invalidArgument = static_cast<int>(E_INVALIDARG);
+	constexpr int c_badArguments = static_cast<int>(ERROR_BAD_ARGUMENTS);
+
+	// the console lines of the rejections
+	Check(
+	    std::strcmp(
+	        GetCommandLineRejectionMessage(CommandLineRejection::SignalWithOtherOptions),
+	        "The -signal-restore-callouts option cannot be specified with any other options\n") == 0 &&
+	        std::strcmp(
+	            GetCommandLineRejectionMessage(CommandLineRejection::DisableShieldsUpRepeated),
+	            "-disable-shields-up was already specified - cannot specify this more than once\n") == 0 &&
+	        std::strcmp(
+	            GetCommandLineRejectionMessage(CommandLineRejection::EnableShieldsUpRepeated),
+	            "-enable-shields-up was already specified - cannot specify this more than once\n") == 0 &&
+	        std::strcmp(
+	            GetCommandLineRejectionMessage(CommandLineRejection::EnableAndDisableShieldsUp),
+	            "-enable-shields-up and -disable-shields-up cannot be specified together\n") == 0 &&
+	        std::strcmp(
+	            GetCommandLineRejectionMessage(CommandLineRejection::DriverNameMissing),
+	            "A driver name must be specified after -driver\n") == 0 &&
+	        GetCommandLineRejectionMessage(CommandLineRejection::None) == nullptr &&
+	        GetCommandLineRejectionMessage(CommandLineRejection::UnrecognizedArguments) == nullptr &&
+	        GetCommandLineRejectionMessage(CommandLineRejection::RemovedCommand) == nullptr,
+	    "A command-line rejection message is incorrect.");
+
+	// no arguments: the usage and E_INVALIDARG
+	{
+		const auto parsed = ParseTestCommandLine({});
+		Check(
+		    parsed.action == CommandLineAction::ShowUsage && parsed.exitCode == c_invalidArgument &&
+		        parsed.rejection == CommandLineRejection::None,
+		    "A command line with no arguments is not the usage with E_INVALIDARG.");
+	}
+
+	// -? anywhere wins, including with -json (as a command, as the would-be path, or after a repeated -json) and
+	// with command lines that would otherwise be rejected (including removed commands)
+	const std::vector<std::vector<PCWSTR>> usageCommandLines{
+	    {L"-?"},
+	    {L"-analyze-rules", L"-?"},
+	    {L"-json", L"r", L"-analyze-rules", L"-?"},
+	    {L"-json", L"-?"},
+	    {L"-?", L"-json"},
+	    {L"-json", L"a", L"-json", L"b", L"-?"},
+	    {L"-json", L"a", L"-?", L"-json", L"b"},
+	    {L"-signal-restore-callouts", L"-?"},
+	    {L"-bogus", L"-?"},
+	    {L"-enable-shields-up", L"-disable-shields-up", L"-?"},
+	    {L"-remove-callouts", L"-driver", L"-?"},
+	    {L"-ANALYZE-RULES", L"-?"},
+	    {L"-analyze-inbound-rules", L"-?"},
+	    {L"-analyze-app-package-rules", L"-?"}};
+	for (const auto& arguments : usageCommandLines)
+	{
+		const auto parsed = ParseTestCommandLine(arguments);
+		Check(
+		    parsed.action == CommandLineAction::ShowUsage && parsed.exitCode == 0 &&
+		        parsed.rejection == CommandLineRejection::None,
+		    "-? is not the usage with exit code 0.");
+	}
+
+	// rejections: command line, rejection, exit code, unrecognized arguments
+	struct RejectedCase
+	{
+		std::vector<PCWSTR> arguments;
+		CommandLineRejection rejection;
+		int exitCode;
+		std::vector<PCWSTR> unrecognized;
+	};
+	const std::vector<RejectedCase> rejectedCases{
+	    // -signal-restore-callouts alone is valid, and with anything else it is rejected, even an unknown argument
+	    {{L"-signal-restore-callouts", L"-analyze-rules"},
+	     CommandLineRejection::SignalWithOtherOptions,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-signal-restore-callouts", L"-bogus"}, CommandLineRejection::SignalWithOtherOptions, c_invalidArgument, {}},
+	    {{L"-analyze-rules", L"-signal-restore-callouts", L"-verbose", L"-clean-rules"},
+	     CommandLineRejection::SignalWithOtherOptions,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-signal-restore-callouts", L"-signal-restore-callouts"},
+	     CommandLineRejection::SignalWithOtherOptions,
+	     c_invalidArgument,
+	     {}},
+	    // repeated or conflicting Shields Up options
+	    {{L"-disable-shields-up", L"-disable-shields-up:public"},
+	     CommandLineRejection::DisableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-disable-shields-up:domain", L"-disable-shields-up"},
+	     CommandLineRejection::DisableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-disable-shields-up:private", L"-disable-shields-up:public"},
+	     CommandLineRejection::DisableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up", L"-enable-shields-up:public"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up:public", L"-enable-shields-up:private"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up:domain", L"-enable-shields-up"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up", L"-disable-shields-up"},
+	     CommandLineRejection::EnableAndDisableShieldsUp,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up", L"-disable-shields-up:public"},
+	     CommandLineRejection::EnableAndDisableShieldsUp,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-disable-shields-up:domain", L"-enable-shields-up:private"},
+	     CommandLineRejection::EnableAndDisableShieldsUp,
+	     c_invalidArgument,
+	     {}},
+	    // the order when there are several errors: disable repeats, then enable repeats, then the conflict, then -driver
+	    {{L"-disable-shields-up:private", L"-disable-shields-up:public", L"-enable-shields-up"},
+	     CommandLineRejection::DisableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up", L"-enable-shields-up:public", L"-disable-shields-up"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-enable-shields-up", L"-disable-shields-up", L"-remove-callouts", L"-driver"},
+	     CommandLineRejection::EnableAndDisableShieldsUp,
+	     c_invalidArgument,
+	     {}},
+	    // -driver without a name; the package early exits do not hide it
+	    {{L"-remove-callouts", L"-driver"}, CommandLineRejection::DriverNameMissing, c_invalidArgument, {}},
+	    {{L"-remove-callouts", L"-driver", L"-verbose"},
+	     CommandLineRejection::DriverNameMissing,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-driver", L"-remove-callouts"}, CommandLineRejection::DriverNameMissing, c_invalidArgument, {}},
+	    {{L"-list-app-packages", L"-remove-callouts", L"-driver"},
+	     CommandLineRejection::DriverNameMissing,
+	     c_invalidArgument,
+	     {}},
+	    // unrecognized arguments, in command-line order, case preserved
+	    {{L"-analyze-rules", L"-bogus", L"-Other"},
+	     CommandLineRejection::UnrecognizedArguments,
+	     c_badArguments,
+	     {L"-bogus", L"-Other"}},
+	    {{L"-bogus"}, CommandLineRejection::UnrecognizedArguments, c_badArguments, {L"-bogus"}},
+	    {{L"-verbose", L"-bogus"}, CommandLineRejection::UnrecognizedArguments, c_badArguments, {L"-bogus"}},
+	    {{L"-driver", L"abc"}, CommandLineRejection::UnrecognizedArguments, c_badArguments, {L"-driver", L"abc"}},
+	    {{L"-remove-callouts", L"-driver", L"abc", L"extra"},
+	     CommandLineRejection::UnrecognizedArguments,
+	     c_badArguments,
+	     {L"extra"}},
+	    // a profile form is not a profile of the other command
+	    {{L"-enable-shields-up:bogus"},
+	     CommandLineRejection::UnrecognizedArguments,
+	     c_badArguments,
+	     {L"-enable-shields-up:bogus"}},
+	    // other commands are not special to unrecognized arguments
+	    {{L"-analyze-rules", L"-analyze-wfp", L"-bogus"},
+	     CommandLineRejection::UnrecognizedArguments,
+	     c_badArguments,
+	     {L"-bogus"}},
+	    // -json: the shields conflicts and repeats are rejected by ParseCommandLine, so no file is ever created
+	    {{L"-json", L"a", L"-enable-shields-up", L"-disable-shields-up"},
+	     CommandLineRejection::EnableAndDisableShieldsUp,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-json", L"a", L"-enable-shields-up", L"-enable-shields-up:public"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-json", L"a", L"-enable-shields-up:public", L"-enable-shields-up:private"},
+	     CommandLineRejection::EnableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}},
+	    {{L"-json", L"a", L"-disable-shields-up", L"-disable-shields-up:private"},
+	     CommandLineRejection::DisableShieldsUpRepeated,
+	     c_invalidArgument,
+	     {}}};
+	for (const auto& rejected : rejectedCases)
+	{
+		const auto parsed = ParseTestCommandLine(rejected.arguments);
+		const bool matches = parsed.action == CommandLineAction::Reject && parsed.rejection == rejected.rejection &&
+		                     parsed.exitCode == rejected.exitCode &&
+		                     SameArguments(parsed.unrecognizedArguments, rejected.unrecognized);
+		if (!matches)
+		{
+			std::fprintf(stderr, "unexpected parse of:");
+			for (const auto* argument : rejected.arguments)
+			{
+				std::fprintf(stderr, " %ls", argument);
+			}
+			std::fprintf(stderr, "\n");
+		}
+		Check(matches, "A rejected command line has the wrong rejection, exit code, or unrecognized arguments.");
+	}
+
+	// Q4/Q11: removed commands are rejected with RemovedCommand and ERROR_BAD_ARGUMENTS (160), taking precedence over
+	// -json, -signal-restore-callouts, -list-app-packages, -driver, and unrecognized arguments (after -?)
+	struct RemovedCommandCase
+	{
+		std::vector<PCWSTR> arguments;
+		PCWSTR expectedRemoved;
+	};
+	const std::vector<RemovedCommandCase> removedCases{
+	    {{L"-analyze-inbound-rules"}, L"-analyze-inbound-rules"},
+	    {{L"-analyze-app-package-rules"}, L"-analyze-app-package-rules"},
+	    {{L"-ANALYZE-INBOUND-RULES"}, L"-analyze-inbound-rules"},
+	    {{L"-ANALYZE-APP-PACKAGE-RULES"}, L"-analyze-app-package-rules"},
+	    {{L"-json", L"-analyze-inbound-rules"}, L"-analyze-inbound-rules"},
+	    {{L"-json", L"-analyze-app-package-rules"}, L"-analyze-app-package-rules"},
+	    {{L"-json", L"r.json", L"-analyze-inbound-rules"}, L"-analyze-inbound-rules"},
+	    {{L"-json", L"r.json", L"-analyze-rules", L"-analyze-app-package-rules"}, L"-analyze-app-package-rules"},
+	    {{L"-list-app-packages", L"-analyze-app-package-rules"}, L"-analyze-app-package-rules"},
+	    {{L"-signal-restore-callouts", L"-analyze-inbound-rules"}, L"-analyze-inbound-rules"},
+	    {{L"-analyze-rules", L"-analyze-inbound-rules", L"-bogus"}, L"-analyze-inbound-rules"},
+	    {{L"-analyze-app-package-rules", L"-remove-callouts", L"-driver"}, L"-analyze-app-package-rules"}};
+	for (const auto& removed : removedCases)
+	{
+		const auto parsed = ParseTestCommandLine(removed.arguments);
+		Check(
+		    parsed.action == CommandLineAction::Reject && parsed.rejection == CommandLineRejection::RemovedCommand &&
+		        parsed.exitCode == c_badArguments && parsed.removedCommand != nullptr &&
+		        std::wcscmp(parsed.removedCommand, removed.expectedRemoved) == 0 &&
+		        parsed.unrecognizedArguments.empty(),
+		    "A removed command line was not rejected with RemovedCommand, canonical name, and ERROR_BAD_ARGUMENTS.");
+	}
+
+	// -signal-restore-callouts: valid alone or with -verbose, case-insensitive
+	for (const auto& arguments : std::vector<std::vector<PCWSTR>>{
+	         {L"-signal-restore-callouts"},
+	         {L"-signal-restore-callouts", L"-verbose"},
+	         {L"-VERBOSE", L"-Signal-Restore-Callouts"}})
+	{
+		const auto parsed = ParseTestCommandLine(arguments);
+		Check(
+		    parsed.action == CommandLineAction::SignalRestoreCallouts && parsed.exitCode == 0 &&
+		        parsed.rejection == CommandLineRejection::None && parsed.unrecognizedArguments.empty(),
+		    "A valid -signal-restore-callouts command line is not accepted.");
+	}
+
+	// valid command lines and the options they set
+	{
+		const auto parsed = ParseTestCommandLine({L"-verbose"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+		        parsed.rejection == CommandLineRejection::None &&
+		        CommandLineOptionsSummary(parsed.options) == L"verbose ",
+		    "-verbose alone does not parse to Run with only verbose set.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine(
+		    {L"-analyze-rules", L"-CLEAN-RULES", L"-analyze-wfp", L"-wfp-events", L"-tcpip-events"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.jsonPath == nullptr &&
+		        parsed.options.jsonArguments.empty() &&
+		        CommandLineOptionsSummary(parsed.options) ==
+		            L"analyzeRules cleanRules analyzeWfp wfpEvents tcpipEvents ",
+		    "The report and event commands do not parse to their options.");
+	}
+	{
+		// repeated commands are accepted
+		const auto parsed = ParseTestCommandLine({L"-analyze-rules", L"-verbose", L"-analyze-rules", L"-verbose"});
+		Check(
+		    parsed.action == CommandLineAction::Run &&
+		        CommandLineOptionsSummary(parsed.options) == L"verbose analyzeRules ",
+		    "A repeated command or -verbose is not accepted.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine({L"-enable-shields-up"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.enableShieldsUp &&
+		        !parsed.options.disableShieldsUp && ShieldsUpProfilesAre(parsed.options, true, true, true),
+		    "-enable-shields-up does not select all three profiles.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine({L"-disable-shields-up:PUBLIC"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.disableShieldsUp &&
+		        !parsed.options.enableShieldsUp && ShieldsUpProfilesAre(parsed.options, true, false, false),
+		    "-disable-shields-up:public does not select only the Public profile.");
+	}
+	{
+		// the same profile twice is not a repeat of the all-profiles form
+		const auto parsed = ParseTestCommandLine({L"-disable-shields-up:domain", L"-disable-shields-up:domain"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.disableShieldsUp &&
+		        ShieldsUpProfilesAre(parsed.options, false, false, true),
+		    "The same -disable-shields-up profile twice is not accepted.");
+	}
+	{
+		// the same profile twice is not a repeat of the all-profiles form
+		const auto parsed = ParseTestCommandLine({L"-enable-shields-up:public", L"-enable-shields-up:public"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.enableShieldsUp &&
+		        ShieldsUpProfilesAre(parsed.options, true, false, false),
+		    "The same -enable-shields-up profile twice is not accepted.");
+	}
+	for (const auto& arguments : std::vector<std::vector<PCWSTR>>{
+	         {L"-remove-callouts", L"-driver", L"abc"},
+	         {L"-driver", L"abc", L"-remove-callouts"},
+	         {L"-remove-callouts", L"-DRIVER", L"abc", L"-verbose"}})
+	{
+		const auto parsed = ParseTestCommandLine(arguments);
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.removeCallouts &&
+		        parsed.options.driverSpecified && parsed.options.removeCalloutDriverName == L"abc" &&
+		        parsed.unrecognizedArguments.empty(),
+		    "-remove-callouts with -driver does not parse to the driver name.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine({L"-remove-callouts"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.removeCallouts &&
+		        !parsed.options.driverSpecified && parsed.options.removeCalloutDriverName.empty(),
+		    "-remove-callouts alone does not parse to every driver.");
+	}
+	{
+		// an empty driver name is consumed as the name
+		const auto parsed = ParseTestCommandLine({L"-remove-callouts", L"-driver", L""});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.driverSpecified &&
+		        parsed.options.removeCalloutDriverName.empty(),
+		    "An empty -driver name is not consumed as the name.");
+	}
+	// -list-app-packages takes over the run and ignores unrecognized arguments
+	for (const auto& arguments : std::vector<std::vector<PCWSTR>>{
+	         {L"-list-app-packages"},
+	         {L"-list-app-packages", L"-bogus"},
+	         {L"-bogus", L"-list-app-packages", L"-verbose"}})
+	{
+		const auto parsed = ParseTestCommandLine(arguments);
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.rejection == CommandLineRejection::None &&
+		        parsed.unrecognizedArguments.empty() && parsed.options.listAppPackages,
+		    "A -list-app-packages command line is not accepted with unrecognized arguments.");
+	}
+
+	// -json: the path and the remaining arguments
+	{
+		const auto parsed = ParseTestCommandLine({L"-analyze-rules", L"-JSON", L"r", L"-verbose"});
+		Check(
+		    parsed.action == CommandLineAction::Run && parsed.options.jsonPath != nullptr &&
+		        std::wcscmp(parsed.options.jsonPath, L"r") == 0 &&
+		        SameArguments(parsed.options.jsonArguments, {L"-analyze-rules", L"-verbose"}) &&
+		        parsed.options.analyzeRules && parsed.options.verbose,
+		    "-json <path> does not parse to the path and the report arguments.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine({L"-json", L"r", L"-enable-shields-up:public", L"-analyze-rules"});
+		Check(
+		    parsed.action == CommandLineAction::Run &&
+		        SameArguments(parsed.options.jsonArguments, {L"-enable-shields-up:public", L"-analyze-rules"}) &&
+		        parsed.options.enableShieldsUp && parsed.options.analyzeRules,
+		    "-json with Shields Up and -analyze-rules does not parse.");
+	}
+
+	// -json problems throw E_INVALIDARG with the message Open gives
+	struct ThrowingCase
+	{
+		std::vector<PCWSTR> arguments;
+		std::string message;
+	};
+	const std::string supportedMessage = "-json supports -analyze-rules, -clean-rules, -list-app-packages, ";
+	const std::vector<ThrowingCase> throwingCases{
+	    {{L"-json"}, "-json requires an output path."},
+	    {{L"-json", L"-analyze-rules"}, "-json requires an output path."},
+	    {{L"-json", L"", L"-analyze-rules"}, "-json requires an output path."},
+	    {{L"-analyze-rules", L"-json"}, "-json requires an output path."},
+	    {{L"-json", L"a", L"-json", L"b", L"-analyze-rules"}, "-json cannot be specified more than once."},
+	    {{L"-json", L"a", L"-json"}, "-json cannot be specified more than once."},
+	    {{L"-json", L"a"}, "-json requires a supported report command."},
+	    {{L"-json", L"a", L"-verbose"}, "-json requires a supported report command."},
+	    {{L"-json", L"a", L"-analyze-rules", L"-wfp-events"},
+	     "-json cannot combine live event commands (-wfp-events, -tcpip-events) with report commands."},
+	    {{L"-json", L"a", L"-analyze-rules", L"-tcpip-events"},
+	     "-json cannot combine live event commands (-wfp-events, -tcpip-events) with report commands."},
+	    {{L"-json", L"a", L"-signal-restore-callouts"}, supportedMessage},
+	    {{L"-json", L"a", L"-remove-callouts"}, supportedMessage},
+	    {{L"-json", L"a", L"-remove-callouts", L"-driver", L"abc"}, supportedMessage},
+	    {{L"-json", L"a", L"-analyze-rules", L"-bogus"}, supportedMessage},
+	    {{L"-json", L"a", L"-analyze-wfp", L"-analyze-rules"}, "-analyze-wfp JSON cannot be combined"},
+	    {{L"-json", L"a", L"-list-app-packages", L"-analyze-rules"},
+	     "-list-app-packages JSON cannot be combined with another report command."}};
+	for (const auto& throwing : throwingCases)
+	{
+		bool threw = false;
+		try
+		{
+			static_cast<void>(ParseTestCommandLine(throwing.arguments));
+		}
+		catch (const wil::ResultException& ex)
+		{
+			threw = ex.GetErrorCode() == E_INVALIDARG &&
+			        std::string_view(ex.what()).find(throwing.message) != std::string_view::npos;
+			if (!threw)
+			{
+				std::fprintf(stderr, "unexpected -json exception: %s\n", ex.what());
+			}
+		}
+		Check(threw, "A -json command line did not throw E_INVALIDARG with its message.");
+	}
+
+	// parsing is pure: the same argv parses to the same result and is not changed
+	{
+		std::vector<PCWSTR> argv{L"FwDiagnose.exe", L"-json", L"r", L"-analyze-rules", L"-verbose"};
+		const auto original = argv;
+		const auto first = ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+		const auto second = ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+		Check(argv == original, "ParseCommandLine changed argv.");
+		Check(
+		    first.action == second.action && first.exitCode == second.exitCode && first.rejection == second.rejection &&
+		        SameArguments(first.unrecognizedArguments, second.unrecognizedArguments) &&
+		        CommandLineOptionsSummary(first.options) == CommandLineOptionsSummary(second.options),
+		    "Parsing the same command line twice gives different results.");
+	}
+}
+
+//
+// TestCommandLineCreatesNoFile
+//
+// A command line that names -json and is rejected, or shows the usage, creates, truncates, and writes no file,
+// whether the file exists or not: parsing happens before the report is opened.
+//
+static void
+TestCommandLineCreatesNoFile(PCWSTR outputPath)
+{
+	namespace fs = std::filesystem;
+
+	const std::string sentinelText = "existing output must survive a rejected command line";
+	{
+		std::ofstream sentinel(outputPath, std::ios::binary | std::ios::trunc);
+		sentinel << sentinelText;
+	}
+
+	// a path that does not exist, in a folder of its own that is removed at the end
+	const auto folder = fs::path(outputPath).parent_path() / L"FwDiagnoseCommandLineTest";
+	std::error_code error;
+	fs::remove_all(folder, error);
+	fs::create_directory(folder);
+	const auto cleanup = wil::scope_exit(
+	    [&]() noexcept
+	    {
+		    std::error_code ignored;
+		    fs::remove_all(folder, ignored);
+	    });
+	const auto missingPath = (folder / L"report.json").wstring();
+
+	const auto readSentinel = [&]
+	{
+		std::ifstream file(outputPath, std::ios::binary);
+		return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+	};
+
+	for (const auto* path : {outputPath, missingPath.c_str()})
+	{
+		const std::vector<std::vector<PCWSTR>> commandLines{
+		    {L"-json", path, L"-enable-shields-up", L"-disable-shields-up"},
+		    {L"-json", path, L"-enable-shields-up", L"-enable-shields-up:public"},
+		    {L"-json", path, L"-enable-shields-up:public", L"-enable-shields-up:private"},
+		    {L"-json", path, L"-disable-shields-up", L"-disable-shields-up:public"},
+		    {L"-json", path, L"-analyze-rules", L"-?"},
+		    {L"-json", L"-?"},
+		    {L"-?", L"-json", path},
+		    {L"-json", path, L"-json", path, L"-analyze-rules"},
+		    {L"-json", path},
+		    {L"-json", path, L"-bogus"},
+		    {L"-json", path, L"-analyze-rules", L"-wfp-events"},
+		    {L"-json", path, L"-signal-restore-callouts"},
+		    {L"-json", path, L"-analyze-wfp", L"-analyze-rules"},
+		    {L"-json", path, L"-list-app-packages", L"-analyze-rules"},
+		    {L"-json", path, L"-analyze-inbound-rules"},
+		    {L"-json", path, L"-analyze-rules", L"-analyze-app-package-rules"}};
+		for (const auto& arguments : commandLines)
+		{
+			bool runnable = false;
+			try
+			{
+				const auto parsed = ParseTestCommandLine(arguments);
+				runnable = parsed.action == CommandLineAction::Run;
+			}
+			catch (const wil::ResultException&)
+			{
+			}
+			Check(!runnable, "A rejected command line with -json was accepted to run.");
+			Check(IsProfileJsonReportClosed(), "Parsing a command line left a JSON report open.");
+			Check(readSentinel() == sentinelText, "Parsing a rejected command line changed an existing JSON file.");
+			Check(!fs::exists(missingPath), "Parsing a rejected command line created the JSON file.");
+		}
+	}
+
+	// a valid command line is parsed without creating the file too: only InitializeProfileJsonReport creates it
+	const auto valid = ParseTestCommandLine({L"-json", missingPath.c_str(), L"-analyze-rules"});
+	Check(
+	    valid.action == CommandLineAction::Run && !fs::exists(missingPath) && IsProfileJsonReportClosed(),
+	    "Parsing a valid -json command line created the file or opened the report.");
+}
+
+// ============================================================================
+// Batch 6B: Live Event JSON (-json spool-and-assemble + -jsonl streaming)
+// ============================================================================
+
+static FILETIME
+MakeEventTestFileTime() noexcept
+{
+	SYSTEMTIME st{};
+	st.wYear = 2026;
+	st.wMonth = 6;
+	st.wDay = 15;
+	st.wHour = 14;
+	st.wMinute = 30;
+	st.wSecond = 45;
+	st.wMilliseconds = 123;
+	FILETIME ft{};
+	Check(::SystemTimeToFileTime(&st, &ft) != FALSE, "SystemTimeToFileTime failed in event test.");
+	return ft;
+}
+
+static std::string
+ReadFileBytes(const std::filesystem::path& path)
+{
+	std::ifstream file(path, std::ios::binary);
+	Check(file.good(), "Could not open file to read bytes.");
+	return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+static void
+WriteFileBytes(const std::filesystem::path& path, std::string_view bytes)
+{
+	std::ofstream file(path, std::ios::binary | std::ios::trunc);
+	Check(file.good(), "Could not open file to write bytes.");
+	file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+	Check(file.good(), "Could not write file bytes.");
+}
+
+static std::vector<winrt::Windows::Data::Json::JsonObject>
+ParseJsonlFile(const std::filesystem::path& path)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::string raw = ReadFileBytes(path);
+	Check(!raw.empty() && raw.back() == '\n', "JSONL file must end with LF.");
+	std::vector<JsonObject> result;
+	size_t start = 0;
+	while (start < raw.size())
+	{
+		const size_t nl = raw.find('\n', start);
+		Check(nl != std::string::npos, "JSONL line missing LF terminator.");
+		const std::string line = raw.substr(start, nl - start);
+		Check(!line.empty() && line.find('\r') == std::string::npos, "JSONL line must be non-empty without CR.");
+		JsonObject obj{nullptr};
+		Check(JsonObject::TryParse(winrt::to_hstring(line), obj) && obj != nullptr, "JSONL line failed to parse.");
+		result.push_back(std::move(obj));
+		start = nl + 1;
+	}
+	return result;
+}
+
+static std::filesystem::path
+CreateUniqueEventTestDir(std::wstring_view tag)
+{
+	wchar_t tempDir[MAX_PATH + 1]{};
+	Check(::GetTempPathW(ARRAYSIZE(tempDir), tempDir) != 0, "GetTempPathW failed for event test dir.");
+	GUID guid{};
+	Check(SUCCEEDED(::CoCreateGuid(&guid)), "CoCreateGuid failed for event test dir.");
+	const auto dir =
+	    std::filesystem::path(tempDir) / std::format(L"fwd-b6b-{}-{:08x}{:04x}", tag, guid.Data1, guid.Data2);
+	std::filesystem::create_directories(dir);
+	return dir;
+}
+
+static void
+TestEventJsonCommandLineMatrix(const std::filesystem::path& workDir)
+{
+	// 1. Valid -jsonl combinations (including repeated event commands and -verbose)
+	{
+		const auto parsed = ParseTestCommandLine({L"-jsonl", L"events.jsonl", L"-wfp-events"});
+		Check(
+		    parsed.options.jsonlPath != nullptr && std::wstring_view(parsed.options.jsonlPath) == L"events.jsonl" &&
+		        parsed.options.jsonPath == nullptr && parsed.options.wfpEvents && !parsed.options.tcpipEvents &&
+		        SameArguments(parsed.options.jsonlArguments, {L"-wfp-events"}),
+		    "-jsonl with -wfp-events did not parse as expected.");
+	}
+	{
+		const auto parsed = ParseTestCommandLine({L"-jsonl", L"events.jsonl", L"-tcpip-events"});
+		Check(
+		    parsed.options.jsonlPath != nullptr && !parsed.options.wfpEvents && parsed.options.tcpipEvents &&
+		        SameArguments(parsed.options.jsonlArguments, {L"-tcpip-events"}),
+		    "-jsonl with -tcpip-events did not parse as expected.");
+	}
+	{
+		const auto parsed =
+		    ParseTestCommandLine({L"-jsonl", L"events.jsonl", L"-wfp-events", L"-tcpip-events", L"-verbose"});
+		Check(
+		    parsed.options.jsonlPath != nullptr && parsed.options.wfpEvents && parsed.options.tcpipEvents &&
+		        parsed.options.verbose &&
+		        SameArguments(parsed.options.jsonlArguments, {L"-wfp-events", L"-tcpip-events", L"-verbose"}),
+		    "-jsonl with both event commands and -verbose did not parse as expected.");
+	}
+	{
+		const auto parsed =
+		    ParseTestCommandLine({L"-jsonl", L"events.jsonl", L"-wfp-events", L"-wfp-events", L"-tcpip-events"});
+		Check(
+		    parsed.options.jsonlPath != nullptr && parsed.options.wfpEvents && parsed.options.tcpipEvents,
+		    "-jsonl with repeated -wfp-events did not parse.");
+	}
+
+	// 2. Valid -json live-event combinations + IsEventCaptureJsonRequest + JsonReport::Open rejection
+	{
+		const auto p1 = ParseTestCommandLine({L"-json", L"events.json", L"-wfp-events"});
+		const auto p2 = ParseTestCommandLine({L"-json", L"events.json", L"-tcpip-events"});
+		const auto p3 = ParseTestCommandLine(
+		    {L"-json", L"events.json", L"-tcpip-events", L"-wfp-events", L"-tcpip-events", L"-verbose"});
+		Check(
+		    IsEventCaptureJsonRequest(p1.options.jsonArguments) &&
+		        IsEventCaptureJsonRequest(p2.options.jsonArguments) &&
+		        IsEventCaptureJsonRequest(p3.options.jsonArguments) && !IsEventCaptureJsonRequest({L"-analyze-rules"}),
+		    "IsEventCaptureJsonRequest returned wrong family classification.");
+
+		// Live event commands must be rejected by JsonReport::Open (must use EventJsonSpoolSession)
+		bool openRejected = false;
+		const auto unusedPath = workDir / L"should-not-exist-json-report.json";
+		try
+		{
+			InitializeProfileJsonReport(unusedPath.c_str(), {L"-wfp-events"});
+		}
+		catch (const wil::ResultException& ex)
+		{
+			openRejected = ex.GetErrorCode() == E_INVALIDARG &&
+			               std::string_view(ex.what()).find("EventJsonSpoolSession") != std::string_view::npos;
+		}
+		Check(
+		    openRejected && !ProfileJsonReportEnabled() && !std::filesystem::exists(unusedPath),
+		    "InitializeProfileJsonReport must reject live event commands without creating a file.");
+	}
+
+	// 3. Rejection matrix for -jsonl and -json family exclusivity
+	struct ThrowingCase
+	{
+		std::vector<PCWSTR> arguments;
+		std::string message;
+	};
+	const std::string onlyEventsMsg = "-jsonl supports only -wfp-events and -tcpip-events (plus -verbose).";
+	const std::string familyMixMsg =
+	    "-json cannot combine live event commands (-wfp-events, -tcpip-events) with report commands.";
+	const std::vector<ThrowingCase> throwingCases{
+	    {{L"-json", L"a.json", L"-jsonl", L"b.jsonl", L"-wfp-events"},
+	     "-json and -jsonl cannot be specified together."},
+	    {{L"-jsonl"}, "-jsonl requires an output path."},
+	    {{L"-jsonl", L"-wfp-events"}, "-jsonl requires an output path."},
+	    {{L"-jsonl", L"", L"-wfp-events"}, "-jsonl requires an output path."},
+	    {{L"-wfp-events", L"-jsonl"}, "-jsonl requires an output path."},
+	    {{L"-jsonl", L"a.jsonl", L"-jsonl", L"b.jsonl", L"-wfp-events"}, "-jsonl cannot be specified more than once."},
+	    {{L"-jsonl", L"a.jsonl"}, "-jsonl requires -wfp-events and/or -tcpip-events."},
+	    {{L"-jsonl", L"a.jsonl", L"-verbose"}, "-jsonl requires -wfp-events and/or -tcpip-events."},
+	    {{L"-jsonl", L"a.jsonl", L"-analyze-rules"}, onlyEventsMsg},
+	    {{L"-jsonl", L"a.jsonl", L"-analyze-wfp"}, onlyEventsMsg},
+	    {{L"-jsonl", L"a.jsonl", L"-list-app-packages"}, onlyEventsMsg},
+	    {{L"-jsonl", L"a.jsonl", L"-wfp-events", L"-analyze-rules"}, onlyEventsMsg},
+	    {{L"-jsonl", L"a.jsonl", L"-wfp-events", L"-bogus"}, onlyEventsMsg},
+	    {{L"-json", L"a.json", L"-wfp-events", L"-analyze-wfp"}, familyMixMsg},
+	    {{L"-json", L"a.json", L"-tcpip-events", L"-list-app-packages"}, familyMixMsg},
+	    {{L"-json", L"a.json", L"-wfp-events", L"-enable-shields-up:public"}, familyMixMsg}};
+
+	for (const auto& tc : throwingCases)
+	{
+		bool threw = false;
+		try
+		{
+			static_cast<void>(ParseTestCommandLine(tc.arguments));
+		}
+		catch (const wil::ResultException& ex)
+		{
+			threw = ex.GetErrorCode() == E_INVALIDARG &&
+			        std::string_view(ex.what()).find(tc.message) != std::string_view::npos;
+			if (!threw)
+			{
+				std::fprintf(stderr, "unexpected event CLI exception: %s\n", ex.what());
+			}
+		}
+		Check(
+		    threw,
+		    "An invalid -json/-jsonl event command line did not throw E_INVALIDARG with its expected message.");
+	}
+
+	// 4. Parsing -jsonl and -json event commands must create no files on disk
+	const auto noFileJsonl = workDir / L"parse-only.jsonl";
+	const auto noFileJson = workDir / L"parse-only.json";
+	static_cast<void>(ParseTestCommandLine({L"-jsonl", noFileJsonl.c_str(), L"-wfp-events"}));
+	static_cast<void>(ParseTestCommandLine({L"-json", noFileJson.c_str(), L"-tcpip-events"}));
+	Check(
+	    !std::filesystem::exists(noFileJsonl) && !std::filesystem::exists(noFileJson),
+	    "Parsing -jsonl / -json live-event command lines must not create output files.");
+}
+
+static WfpEventRecord
+MakeSampleWfpClassifyDropRecord(bool withDiagnostics)
+{
+	constexpr UINT8 c_protoTcp = 6;
+	// NL profile IDs: 1=Public, 2=Private, 3=Domain
+	constexpr UINT32 c_profilePrivate = 2;
+	constexpr UINT32 c_profileDomain = 3;
+	constexpr UINT32 c_fwpDirectionIn = 0x00003900U;
+	constexpr UINT32 c_ifTypeEthernet = 6;
+	constexpr GUID c_layerGuid = {0x11223344, 0x5566, 0x7788, {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}};
+	constexpr GUID c_sublayerGuid = {0xAABBCCDD, 0x1122, 0x3344, {0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC}};
+	constexpr GUID c_calloutGuid = {0x01020304, 0x0506, 0x0708, {0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10}};
+
+	WfpEventRecord rec{};
+	rec.type = FWPM_NET_EVENT_TYPE_CLASSIFY_DROP;
+	rec.header.timeStamp = MakeEventTestFileTime();
+	rec.header.flags =
+	    FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET | FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET |
+	    FWPM_NET_EVENT_FLAG_REMOTE_ADDR_SET | FWPM_NET_EVENT_FLAG_LOCAL_PORT_SET | FWPM_NET_EVENT_FLAG_REMOTE_PORT_SET |
+	    FWPM_NET_EVENT_FLAG_APP_ID_SET | FWPM_NET_EVENT_FLAG_USER_ID_SET | FWPM_NET_EVENT_FLAG_PACKAGE_ID_SET |
+	    FWPM_NET_EVENT_FLAG_ENTERPRISE_ID_SET | FWPM_NET_EVENT_FLAG_POLICY_FLAGS_SET |
+	    FWPM_NET_EVENT_FLAG_EFFECTIVE_NAME_SET | FWPM_NET_EVENT_FLAG_REAUTH_REASON_SET;
+	rec.header.ipVersion = FWP_IP_VERSION_V4;
+	rec.header.ipProtocol = c_protoTcp;
+	rec.header.localAddrBytes = {192, 0, 2, 10};
+	rec.header.remoteAddrBytes = {198, 51, 100, 20};
+	rec.header.localPort = 443;
+	rec.header.remotePort = 54321;
+	const std::wstring appPath = L"\\device\\harddiskvolume1\\app.exe";
+	rec.header.hasAppId = true;
+	rec.header.appIdBlob.resize((appPath.size() + 1) * sizeof(wchar_t));
+	std::memcpy(rec.header.appIdBlob.data(), appPath.c_str(), rec.header.appIdBlob.size());
+	rec.header.hasUserId = true;
+	rec.header.userIdSid = L"S-1-5-21-1-2-3-1001";
+	if (withDiagnostics)
+	{
+		rec.header.userLookupError = HRESULT_FROM_WIN32(ERROR_NONE_MAPPED);
+		rec.header.userLookupFailedFirstCall = true;
+	}
+	else
+	{
+		rec.header.userDomain = L"CONTOSO";
+		rec.header.userName = L"alice";
+	}
+	rec.header.hasPackageSid = true;
+	rec.header.packageSid = L"S-1-15-2-100-200-300";
+	rec.header.hasEnterpriseId = true;
+	rec.header.enterpriseId = L"contoso.com";
+	rec.header.policyFlags = 0x10;
+	const std::wstring effName = L"EffectiveApp";
+	rec.header.hasEffectiveName = true;
+	rec.header.effectiveNameBlob.resize((effName.size() + 1) * sizeof(wchar_t));
+	std::memcpy(rec.header.effectiveNameBlob.data(), effName.c_str(), rec.header.effectiveNameBlob.size());
+
+	InterfaceAnnotation ann{};
+	ann.kind = InterfaceAnnotation::Kind::L2;
+	ann.isIpv6 = false;
+	ann.luid = 0x6000001000000ULL;
+	ann.index = 12;
+	ann.guid = c_layerGuid;
+	ann.ifType = c_ifTypeEthernet;
+	ann.alias = L"Ethernet0";
+	ann.description = L"Test Adapter";
+	ann.ifTypeName = "ETHERNET";
+	rec.header.localInterface = ann;
+
+	WfpClassifyDropDetail drop{};
+	drop.filterId = 54321;
+	drop.layerId = 44;
+	drop.reauthReason = 1U | 4U; // POLICY_CHANGE | NEW_NEXTHOP_INTERFACE
+	drop.originalProfile = c_profilePrivate;
+	drop.currentProfile = c_profileDomain;
+	drop.msFwpDirection = c_fwpDirectionIn;
+	drop.isLoopback = true;
+	drop.vSwitchId = {0xDE, 0xAD, 0xBE, 0xEF};
+	drop.vSwitchSourcePort = 12;
+	drop.vSwitchDestinationPort = 34;
+	rec.details = drop;
+
+	rec.classifyDropContext.attempted = true;
+	rec.classifyDropContext.filterId = 54321;
+	rec.classifyDropContext.filterName = L"Block Test Filter";
+	rec.classifyDropContext.filterDescription = L"Blocks test traffic";
+	rec.classifyDropContext.invokesCallout = true;
+	rec.classifyDropContext.calloutKey = c_calloutGuid;
+	rec.classifyDropContext.calloutText = L"Test Callout";
+	rec.classifyDropContext.layerKey = c_layerGuid;
+	rec.classifyDropContext.layerName = "FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4";
+	rec.classifyDropContext.sublayerKey = c_sublayerGuid;
+	rec.classifyDropContext.sublayerText = L"Universal Sublayer";
+	return rec;
+}
+
+static std::vector<WfpEventRecord>
+MakeAllWfpEventVariantRecords()
+{
+	constexpr UINT8 c_protoIcmp = 1;
+	constexpr UINT8 c_protoTcp = 6;
+	constexpr UINT8 c_protoUdp = 17;
+	constexpr UINT32 c_ifTypeTunnel = 131;
+	constexpr UINT32 c_tunnelTypeTeredo = 14;
+	constexpr GUID c_guid1 = {0x11223344, 0x5566, 0x7788, {0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01}};
+	constexpr GUID c_guid2 = {0xAABBCCDD, 0x1122, 0x3344, {0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC}};
+	constexpr HRESULT c_fwpErrFilterNotFound = static_cast<HRESULT>(0x80320003L);
+	constexpr HRESULT c_fwpErrSublayerNotFound = static_cast<HRESULT>(0x80320007L);
+
+	const FILETIME validTs = MakeEventTestFileTime();
+	std::vector<WfpEventRecord> records;
+
+	// 1. IKEEXT_MM_FAILURE
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_IKEEXT_MM_FAILURE;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET |
+		                   FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET | FWPM_NET_EVENT_FLAG_REMOTE_ADDR_SET |
+		                   FWPM_NET_EVENT_FLAG_LOCAL_PORT_SET | FWPM_NET_EVENT_FLAG_REMOTE_PORT_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_V4;
+		rec.header.ipProtocol = c_protoUdp;
+		rec.header.localAddrBytes = {10, 0, 0, 1};
+		rec.header.remoteAddrBytes = {10, 0, 0, 2};
+		rec.header.localPort = 500;
+		rec.header.remotePort = 500;
+
+		WfpIkeMmFailureDetail mm{};
+		mm.failureErrorCode = ERROR_ACCESS_DENIED;
+		mm.failurePoint = IPSEC_FAILURE_ME;
+		mm.flags = 0x12;
+		mm.keyingModuleType = IKEEXT_KEY_MODULE_IKEV2;
+		mm.mmState = IKEEXT_MM_SA_STATE_SA_SENT;
+		mm.saRole = IKEEXT_SA_ROLE_RESPONDER;
+		mm.mmAuthMethod = IKEEXT_CERTIFICATE;
+		for (size_t i = 0; i < mm.endCertHash.size(); ++i)
+		{
+			mm.endCertHash[i] = static_cast<UINT8>(i);
+		}
+		mm.mmId = 42;
+		mm.mmFilterId = 9001;
+		mm.localPrincipalNameForAuth = L"local@contoso.com";
+		mm.remotePrincipalNameForAuth = L"remote@contoso.com";
+		mm.numLocalPrincipalGroupSids = 2;
+		mm.localPrincipalGroupSids = {L"S-1-5-11", std::nullopt};
+		mm.providerContextKey = c_guid1;
+		rec.details = mm;
+		records.push_back(std::move(rec));
+	}
+
+	// 2. IKEEXT_QM_FAILURE (with IPv6 RFC 5952 compression, scopeId, L2 Tunnel interface, userId without domain)
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_IKEEXT_QM_FAILURE;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET |
+		                   FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET | FWPM_NET_EVENT_FLAG_REMOTE_ADDR_SET |
+		                   FWPM_NET_EVENT_FLAG_USER_ID_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_V6;
+		rec.header.addressFamily = FWP_AF_INET6;
+		rec.header.ipProtocol = c_protoUdp;
+		rec.header.localAddrBytes = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+		rec.header.remoteAddrBytes = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02};
+		rec.header.scopeId = 7;
+		rec.header.hasUserId = true;
+		rec.header.userIdSid = L"S-1-5-18";
+		rec.header.userDomain = L"";
+		rec.header.userName = L"SYSTEM";
+		InterfaceAnnotation tunnel{};
+		tunnel.kind = InterfaceAnnotation::Kind::L2;
+		tunnel.isIpv6 = true;
+		tunnel.luid = 0x83000002000000ULL;
+		tunnel.index = 25;
+		tunnel.guid = c_guid2;
+		tunnel.ifType = c_ifTypeTunnel;
+		tunnel.tunnelType = c_tunnelTypeTeredo;
+		tunnel.alias = L"Teredo";
+		tunnel.description = L"Microsoft Teredo Tunneling Adapter";
+		tunnel.ifTypeName = "TUNNEL";
+		tunnel.tunnelTypeName = "TEREDO";
+		rec.header.localInterface = tunnel;
+
+		WfpIkeQmFailureDetail qm{};
+		qm.failureErrorCode = ERROR_INVALID_PARAMETER;
+		qm.failurePoint = IPSEC_FAILURE_PEER;
+		qm.keyingModuleType = IKEEXT_KEY_MODULE_AUTHIP;
+		qm.qmState = IKEEXT_QM_SA_STATE_INITIAL;
+		qm.saRole = IKEEXT_SA_ROLE_INITIATOR;
+		qm.saTrafficType = IPSEC_TRAFFIC_TYPE_TUNNEL;
+		qm.qmFilterId = 777;
+		qm.mmSaLuid = 888;
+		qm.mmProviderContextKey = c_guid2;
+		rec.details = qm;
+		records.push_back(std::move(rec));
+	}
+
+	// 3. IKEEXT_EM_FAILURE (with L3 interface + S-1-0-0 null PackageSid)
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_IKEEXT_EM_FAILURE;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET |
+		                   FWPM_NET_EVENT_FLAG_PACKAGE_ID_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_V4;
+		rec.header.localAddrBytes = {192, 0, 2, 33};
+		rec.header.hasPackageSid = true;
+		rec.header.packageSid = L"S-1-0-0";
+		InterfaceAnnotation l3{};
+		l3.kind = InterfaceAnnotation::Kind::L3;
+		l3.isIpv6 = false;
+		l3.luid = 0x100ULL;
+		l3.index = 5;
+		rec.header.localInterface = l3;
+
+		WfpIkeEmFailureDetail em{};
+		em.failureErrorCode = ERROR_LOGON_FAILURE;
+		em.failurePoint = IPSEC_FAILURE_ME;
+		em.flags = 0x10;
+		em.emState = IKEEXT_EM_SA_STATE_SENT_ATTS;
+		em.saRole = IKEEXT_SA_ROLE_INITIATOR;
+		em.emAuthMethod = IKEEXT_KERBEROS;
+		em.endCertHash[0] = 0xAB;
+		em.endCertHash[IKEEXT_CERT_HASH_LEN - 1] = 0xCD;
+		em.mmId = 100;
+		em.qmFilterId = 200;
+		em.localPrincipalNameForAuth = L"user@contoso.com";
+		em.saTrafficType = IPSEC_TRAFFIC_TYPE_TRANSPORT;
+		rec.details = em;
+		records.push_back(std::move(rec));
+	}
+
+	// 4. CLASSIFY_DROP (full resolved header + classifyDropContext)
+	records.push_back(MakeSampleWfpClassifyDropRecord(/*withDiagnostics=*/false));
+
+	// 4b. CLASSIFY_DROP with filter lookup failure + user lookup failure + callback error
+	{
+		auto rec = MakeSampleWfpClassifyDropRecord(/*withDiagnostics=*/true);
+		rec.classifyDropContext.filterName = std::nullopt;
+		rec.classifyDropContext.filterDescription = std::nullopt;
+		rec.classifyDropContext.invokesCallout = false;
+		rec.classifyDropContext.calloutKey = std::nullopt;
+		rec.classifyDropContext.calloutText = std::nullopt;
+		rec.classifyDropContext.layerKey = std::nullopt;
+		rec.classifyDropContext.layerName = std::nullopt;
+		rec.classifyDropContext.sublayerKey = std::nullopt;
+		rec.classifyDropContext.sublayerText = std::nullopt;
+		rec.classifyDropContext.filterLookupError = c_fwpErrFilterNotFound;
+		rec.classifyDropContext.filterLookupErrorMessage = "filter 54321 not found";
+		rec.captureErrorMessage = "synthetic callback error";
+		records.push_back(std::move(rec));
+	}
+
+	// 4c. CLASSIFY_DROP with sublayer lookup failure + invalid timestamp
+	{
+		auto rec = MakeSampleWfpClassifyDropRecord(/*withDiagnostics=*/false);
+		rec.header.timeStamp = FILETIME{}; // triggers event_timestamp_invalid
+		rec.classifyDropContext.sublayerText = std::nullopt;
+		rec.classifyDropContext.sublayerLookupError = c_fwpErrSublayerNotFound;
+		rec.classifyDropContext.sublayerLookupErrorMessage = "sublayer not found";
+		records.push_back(std::move(rec));
+	}
+
+	// 5. IPSEC_KERNEL_DROP
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_IPSEC_KERNEL_DROP;
+		rec.header.timeStamp = validTs;
+		WfpIpSecKernelDropDetail kdrop{};
+		kdrop.failureStatus = static_cast<LONG>(0xC0000225L);
+		kdrop.direction = FWP_DIRECTION_INBOUND;
+		kdrop.spi = 0x12345678U;
+		kdrop.filterId = 1111;
+		kdrop.layerId = 22;
+		rec.details = kdrop;
+		records.push_back(std::move(rec));
+	}
+
+	// 6a. IPSEC_DOSP_DROP (IPv4 — 05-Q7 host byte order 0xC0000201U -> "192.0.2.1", 0x0A000005U -> "10.0.0.5")
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_IPSEC_DOSP_DROP;
+		rec.header.timeStamp = validTs;
+		WfpIpSecDosDropDetail dos{};
+		dos.ipVersion = FWP_IP_VERSION_V4;
+		dos.publicHostV4Addr = 0xC0000201U;
+		dos.internalHostV4Addr = 0x0A000005U;
+		dos.failureStatus = static_cast<LONG>(0xC0000022L);
+		dos.direction = FWP_DIRECTION_INBOUND;
+		rec.details = dos;
+		records.push_back(std::move(rec));
+	}
+
+	// 6b. IPSEC_DOSP_DROP (IPv6) + 6c (unknown/none)
+	{
+		WfpEventRecord recV6{};
+		recV6.type = FWPM_NET_EVENT_TYPE_IPSEC_DOSP_DROP;
+		recV6.header.timeStamp = validTs;
+		WfpIpSecDosDropDetail dosV6{};
+		dosV6.ipVersion = FWP_IP_VERSION_V6;
+		dosV6.publicHostV6Addr = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01};
+		dosV6.internalHostV6Addr = {0xfd, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x05};
+		dosV6.failureStatus = static_cast<LONG>(0xC0000022L);
+		dosV6.direction = FWP_DIRECTION_OUTBOUND;
+		recV6.details = dosV6;
+		records.push_back(std::move(recV6));
+
+		WfpEventRecord recNone{};
+		recNone.type = FWPM_NET_EVENT_TYPE_IPSEC_DOSP_DROP;
+		recNone.header.timeStamp = validTs;
+		WfpIpSecDosDropDetail dosNone{};
+		dosNone.ipVersion = FWP_IP_VERSION_NONE;
+		dosNone.failureStatus = static_cast<LONG>(0xC0000001L);
+		dosNone.direction = FWP_DIRECTION_MAX;
+		recNone.details = dosNone;
+		records.push_back(std::move(recNone));
+	}
+
+	// 7. CLASSIFY_ALLOW (ICMPv4 with unset port flags -> unconfirmedFields populated)
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_CLASSIFY_ALLOW;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_V4;
+		rec.header.ipProtocol = c_protoIcmp;
+		rec.header.localPort = 3;
+		rec.header.remotePort = 1;
+
+		WfpClassifyAllowDetail allow{};
+		allow.filterId = 65432;
+		allow.layerId = 48;
+		allow.reauthReason = 0;
+		allow.originalProfile = 1;
+		allow.currentProfile = 2;
+		allow.msFwpDirection = 0x00003901U; // FWP_DIRECTION_OUT
+		allow.isLoopback = false;
+		rec.details = allow;
+		records.push_back(std::move(rec));
+	}
+
+	// 8. CAPABILITY_DROP
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_CAPABILITY_DROP;
+		rec.header.timeStamp = validTs;
+		WfpCapabilityDropDetail capDrop{};
+		capDrop.networkCapabilityId = FWPM_APPC_NETWORK_CAPABILITY_INTERNET_CLIENT;
+		capDrop.filterId = 70001;
+		capDrop.isLoopback = false;
+		rec.details = capDrop;
+		records.push_back(std::move(rec));
+	}
+
+	// 9. CAPABILITY_ALLOW
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_CAPABILITY_ALLOW;
+		rec.header.timeStamp = validTs;
+		WfpCapabilityAllowDetail capAllow{};
+		capAllow.networkCapabilityId = FWPM_APPC_NETWORK_CAPABILITY_INTERNET_CLIENT_SERVER;
+		capAllow.filterId = 70002;
+		capAllow.isLoopback = true;
+		rec.details = capAllow;
+		records.push_back(std::move(rec));
+	}
+
+	// 10. CLASSIFY_DROP_MAC (with FWP_IP_VERSION_NONE + FWP_AF_ETHER addressFamily)
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_CLASSIFY_DROP_MAC;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_NONE;
+		rec.header.addressFamily = FWP_AF_ETHER;
+
+		WfpClassifyDropMacDetail mac{};
+		mac.localMacAddr = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01};
+		mac.remoteMacAddr = {0x11, 0x22, 0x33, 0x44, 0x55, 0x02};
+		mac.mediaType = 0;
+		mac.ifType = 6;
+		mac.etherType = 0x0800;
+		mac.ndisPortNumber = 1;
+		mac.reserved = 0;
+		mac.vlanTag = 100;
+		mac.ifLuid = 0x6000001000000ULL;
+		mac.filterId = 80001;
+		mac.layerId = 60;
+		mac.reauthReason = 0;
+		mac.originalProfile = 2;
+		mac.currentProfile = 2;
+		mac.msFwpDirection = 0x00003900U;
+		mac.isLoopback = false;
+		rec.details = mac;
+		records.push_back(std::move(rec));
+	}
+
+	// 11. LPM_PACKET_ARRIVAL (with NotLocal interface + userSidConvertFailed)
+	{
+		WfpEventRecord rec{};
+		rec.type = FWPM_NET_EVENT_TYPE_LPM_PACKET_ARRIVAL;
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET | FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET |
+		                   FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET | FWPM_NET_EVENT_FLAG_USER_ID_SET;
+		rec.header.ipVersion = FWP_IP_VERSION_V4;
+		rec.header.ipProtocol = c_protoTcp;
+		rec.header.localAddrBytes = {198, 51, 100, 99};
+		rec.header.hasUserId = true;
+		rec.header.userSidConvertFailed = true;
+		rec.header.userSidConvertError = HRESULT_FROM_WIN32(ERROR_INVALID_SID);
+		InterfaceAnnotation notLocal{};
+		notLocal.kind = InterfaceAnnotation::Kind::NotLocal;
+		rec.header.localInterface = notLocal;
+		rec.details = WfpLpmPacketArrivalDetail{0xCAFEBABEU};
+		records.push_back(std::move(rec));
+	}
+
+	// 12. Unknown WFP event type (also exercises ipVersion=unknown and addressFamily=unknown)
+	{
+		WfpEventRecord rec{};
+		rec.type = static_cast<FWPM_NET_EVENT_TYPE>(99);
+		rec.header.timeStamp = validTs;
+		rec.header.flags = FWPM_NET_EVENT_FLAG_IP_VERSION_SET;
+		rec.header.ipVersion = static_cast<FWP_IP_VERSION>(99);
+		rec.header.addressFamily = static_cast<FWP_AF>(99);
+		rec.details = WfpUnknownDetail{99, true};
+		records.push_back(std::move(rec));
+	}
+
+	return records;
+}
+
+static void
+TestWfpEventJsonAllVariantsAndConformance(const std::filesystem::path& workDir)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::wstring ctxTime = L"2026-06-15T14:30:00.000Z";
+	const auto allVariants = MakeAllWfpEventVariantRecords();
+
+	// 1. Verify Q7 IPSEC_DOSP_DROP IPv4 host-order JSON serialization and classifyDropContext deterministic key order
+	{
+		const auto dropPretty = SerializeWfpEventJsonString(allVariants[3], 1, ctxTime, /*compact=*/false);
+		Check(
+		    AppearsInOrder(
+		        dropPretty,
+		        {L"\"classifyDropContext\": {",
+		         L"\"filterId\": \"54321\"",
+		         L"\"filterName\": \"Block Test Filter\"",
+		         L"\"filterDescription\": \"Blocks test traffic\"",
+		         L"\"invokesCallout\": true",
+		         L"\"calloutKey\":",
+		         L"\"layerName\": \"FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4\"",
+		         L"\"sublayerText\": \"Universal Sublayer\"",
+		         L"\"contextCollectedAt\": \"2026-06-15T14:30:00.000Z\""}),
+		    "WFP classifyDropContext JSON keys are missing or out of deterministic order.");
+
+		// allVariants[7] is IPSEC_DOSP_DROP V4 (0xC0000201U -> 192.0.2.1, 0x0A000005U -> 10.0.0.5)
+		const auto dosObj = JsonObject::Parse(SerializeWfpEventJsonString(allVariants[7], 2, ctxTime, true));
+		const auto dosDetails = dosObj.GetNamedObject(L"details");
+		Check(
+		    dosObj.GetNamedString(L"eventType") == L"ipsec_dosp_drop" &&
+		        dosDetails.GetNamedString(L"ipVersion") == L"v4" &&
+		        dosDetails.GetNamedString(L"publicHostAddress") == L"192.0.2.1" &&
+		        dosDetails.GetNamedString(L"internalHostAddress") == L"10.0.0.5",
+		    "05-Q7: IPSEC_DOSP_DROP IPv4 JSON must emit host-order addresses 192.0.2.1 and 10.0.0.5.");
+
+		// allVariants[10] is CLASSIFY_ALLOW with unset port flags -> localPort/remotePort stay null (not leaked)
+		const auto allowObj = JsonObject::Parse(SerializeWfpEventJsonString(allVariants[10], 3, ctxTime, true));
+		const auto allowHeader = allowObj.GetNamedObject(L"header");
+		Check(
+		    allowHeader.GetNamedString(L"ipProtocol") == L"ICMP" &&
+		        allowHeader.GetNamedValue(L"localPort").ValueType() == JsonValueType::Null &&
+		        allowHeader.GetNamedValue(L"remotePort").ValueType() == JsonValueType::Null,
+		    "Unset port flags must serialize localPort and remotePort as null.");
+
+		// Verify ReauthReasonToName bitmask mapping (including SDK flags 0x1..0x10000 and unknown residual bits)
+		// and NL profile ID mapping (1=public, 2=private, 3=domain).
+		struct ReauthCase
+		{
+			UINT32 mask;
+			PCWSTR expectedName;
+		};
+		constexpr std::array<ReauthCase, 10> c_reauthCases = {{
+		    {0U, L"none"},
+		    {0x1U, L"policy_change"},
+		    {0x2U, L"new_arrival_interface"},
+		    {0x4U, L"new_nexthop_interface"},
+		    {0x8U, L"profile_crossing"},
+		    {0x10U, L"classify_completion"},
+		    {0x10000U, L"check_offload"},
+		    {0x1U | 0x8U, L"policy_change | profile_crossing"},
+		    {0x20000U, L"0x00020000"},
+		    {0x1U | 0x20000U, L"policy_change | 0x00020000"},
+		}};
+		for (const auto& rc : c_reauthCases)
+		{
+			auto rec = MakeSampleWfpClassifyDropRecord(false);
+			std::get<WfpClassifyDropDetail>(rec.details).reauthReason = rc.mask;
+			const auto obj = JsonObject::Parse(SerializeWfpEventJsonString(rec, 1, ctxTime, true));
+			const auto details = obj.GetNamedObject(L"details");
+			Check(
+			    details.GetNamedNumber(L"reauthReason") == static_cast<double>(rc.mask) &&
+			        details.GetNamedString(L"reauthReasonName") == rc.expectedName,
+			    "SerializeWfpEventJsonString produced an unexpected reauthReasonName for a WFP reauth bitmask.");
+		}
+		{
+			auto rec = MakeSampleWfpClassifyDropRecord(false);
+			auto& dropDetail = std::get<WfpClassifyDropDetail>(rec.details);
+			dropDetail.originalProfile = 1;
+			dropDetail.currentProfile = 2;
+			const auto obj12 = JsonObject::Parse(SerializeWfpEventJsonString(rec, 1, ctxTime, true));
+			const auto d12 = obj12.GetNamedObject(L"details");
+			Check(
+			    d12.GetNamedString(L"originalProfileName") == L"public" &&
+			        d12.GetNamedString(L"currentProfileName") == L"private",
+			    "NL profile IDs 1 and 2 must serialize as public and private.");
+
+			dropDetail.originalProfile = 2;
+			dropDetail.currentProfile = 3;
+			const auto obj23 = JsonObject::Parse(SerializeWfpEventJsonString(rec, 2, ctxTime, true));
+			const auto d23 = obj23.GetNamedObject(L"details");
+			Check(
+			    d23.GetNamedString(L"originalProfileName") == L"private" &&
+			        d23.GetNamedString(L"currentProfileName") == L"domain",
+			    "NL profile IDs 2 and 3 must serialize as private and domain.");
+		}
+	}
+
+	// 2. Clean completed WFP report conformance capture (single clean event -> status == completed)
+	{
+		const auto reportPath = workDir / L"wfp-completed.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-wfp-events"}, ctxTime);
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Writing clean WFP event to spool failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.exitCode = 0;
+		summary.eventCount = 1;
+		summary.contextCollectedAt = ctxTime;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Assembling clean WFP report failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto run = doc.GetNamedObject(L"run");
+		const auto res = doc.GetNamedArray(L"results").GetAt(0).GetObject();
+		Check(
+		    run.GetNamedString(L"status") == L"completed" && res.GetNamedString(L"command") == L"wfp_events" &&
+		        res.GetNamedString(L"status") == L"completed" &&
+		        res.GetNamedObject(L"data").GetNamedObject(L"capture").GetNamedNumber(L"eventCount") == 1 &&
+		        res.GetNamedObject(L"data").GetNamedArray(L"events").Size() == 1,
+		    "Clean WFP report did not assemble as completed.");
+		CaptureEventJsonReport(reportPath, L"wfp-events-completed");
+	}
+
+	// 3. Partial WFP report conformance capture covering ALL 11+1 detail variants + all WFP diagnostics
+	{
+		const auto reportPath = workDir / L"wfp-all-variants-partial.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-wfp-events", L"-verbose"}, ctxTime);
+		for (const auto& rec : allVariants)
+		{
+			Check(SUCCEEDED(session.Writer().WriteWfpEvent(rec, ctxTime)), "Writing WFP variant event failed.");
+		}
+		EventDiagnostic dropDiag{};
+		dropDiag.code = EventDiagnosticCode::EventsDropped;
+		dropDiag.count = 3;
+		dropDiag.firstDroppedSequenceGap = 15;
+		Check(
+		    SUCCEEDED(session.Writer().WriteEventDiagnostic(L"wfp_events", dropDiag)),
+		    "Writing WFP events_dropped diagnostic failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteEventWriterFailedDiagnostic(
+		        HRESULT_FROM_WIN32(ERROR_DISK_FULL),
+		        L"write_event_spool",
+		        L"Simulated disk full warning")),
+		    "Writing capture event_writer_failed diagnostic failed.");
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::CtrlBreak;
+		summary.exitCode = 0;
+		summary.eventCount = allVariants.size();
+		summary.droppedCount = 3;
+		summary.diagnosticCount = 2;
+		summary.contextCollectedAt = ctxTime;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Assembling all-variants WFP report failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto res = doc.GetNamedArray(L"results").GetAt(0).GetObject();
+		Check(
+		    doc.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        res.GetNamedString(L"status") == L"partial" &&
+		        res.GetNamedObject(L"data").GetNamedArray(L"events").Size() == allVariants.size() &&
+		        res.GetNamedArray(L"diagnostics").Size() == 1 && doc.GetNamedArray(L"diagnostics").Size() == 1,
+		    "All-variants WFP report did not assemble expected partial status, events, and diagnostics.");
+		CaptureEventJsonReport(reportPath, L"wfp-events-all-variants-partial");
+	}
+
+	// 4. JSONL stream conformance capture for WFP events (completed)
+	{
+		const auto jsonlPath = workDir / L"wfp-completed.jsonl";
+		EventJsonLinesWriter writer;
+		writer.Open(jsonlPath.c_str());
+		Check(
+		    SUCCEEDED(writer.WriteCaptureStarted(
+		        L"{11111111-2222-3333-4444-555555555555}",
+		        {JsonCommand::WfpEvents},
+		        false,
+		        ctxTime)),
+		    "WFP JSONL WriteCaptureStarted failed.");
+		Check(
+		    SUCCEEDED(writer.WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "WFP JSONL WriteWfpEvent failed.");
+		Check(!writer.HadStatusLoweringDiagnostic(), "Clean WFP event must not set HadStatusLoweringDiagnostic.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.exitCode = 0;
+		summary.eventCount =
+		    writer.EventsWritten(JsonCommand::WfpEvents) + writer.EventsWritten(JsonCommand::TcpipEvents);
+		summary.diagnosticCount = writer.DiagnosticsWritten();
+		Check(SUCCEEDED(writer.WriteCaptureFinished(summary)), "WFP JSONL WriteCaptureFinished failed.");
+		writer.Close();
+		CaptureEventJsonlStream(jsonlPath, L"wfp-events-completed");
+	}
+}
+
+static TcpipEventRecord
+MakeTcpipTransportDropRecord(bool withOptionalNotSet, bool withFailures)
+{
+	constexpr GUID c_tcpipProvider = {0x2F07E2EE, 0x15DB, 0x40F1, {0x90, 0xEF, 0x9D, 0x7B, 0xA2, 0x82, 0x18, 0x8A}};
+	TcpipEventRecord rec{};
+	rec.providerGuid = c_tcpipProvider;
+	rec.eventId = 1214;
+	rec.eventVersion = 1;
+	rec.clockType = c_etwClockTypeQpc;
+	rec.utcTimeStamp = MakeEventTestFileTime();
+	rec.processId = 1234;
+	rec.threadId = 5678;
+	rec.kind = TcpipEventRecord::Kind::TransportDrop;
+
+	rec.protocol = {TcpipEventField::State::Present, L"6", S_OK};
+	rec.protocolValue = 6;
+	rec.addressFamily = {TcpipEventField::State::Present, L"2", S_OK};
+	rec.addressFamilyValue = uint16_t{2};
+	rec.direction = {TcpipEventField::State::Present, L"Inbound", S_OK};
+	rec.localSockAddr = {TcpipEventField::State::Present, L"192.0.2.10:443", S_OK};
+	if (withOptionalNotSet)
+	{
+		rec.remoteSockAddr = {TcpipEventField::State::NotSet, L"", S_OK};
+	}
+	else
+	{
+		rec.remoteSockAddr = {TcpipEventField::State::Present, L"198.51.100.20:54321", S_OK};
+	}
+	rec.reason = {TcpipEventField::State::Present, L"4", S_OK};
+	rec.reasonValue = 4;
+
+	if (withFailures)
+	{
+		rec.protocol = {TcpipEventField::State::ReadFailed, L"", HRESULT_FROM_WIN32(ERROR_NOT_FOUND)};
+		rec.protocolValue = std::nullopt;
+		rec.localSockAddr = {TcpipEventField::State::ParseFailed, L"not-a-valid-addr", E_INVALIDARG};
+		rec.reason = {TcpipEventField::State::ParseFailed, L"bad-int", E_INVALIDARG};
+		rec.reasonValue = std::nullopt;
+		rec.failedPropertyName = L"LocalSockAddr";
+		rec.parseFailedValue = L"not-a-valid-addr";
+	}
+	return rec;
+}
+
+static void
+TestTcpipEventJsonAllKindsAndConformance(const std::filesystem::path& workDir)
+{
+	using namespace winrt::Windows::Data::Json;
+	constexpr GUID c_tcpipProvider = {0x2F07E2EE, 0x15DB, 0x40F1, {0x90, 0xEF, 0x9D, 0x7B, 0xA2, 0x82, 0x18, 0x8A}};
+	const FILETIME validTs = MakeEventTestFileTime();
+
+	// 1. Verify shared discard-reason parity between EventRecords.h helpers and JSON serialization
+	{
+		for (const int code : {0, 1, 4, 7, 15})
+		{
+			auto rec = MakeTcpipTransportDropRecord(false, false);
+			rec.reason.rawValue = std::to_wstring(code);
+			rec.reasonValue = code;
+			const auto obj = JsonObject::Parse(SerializeTcpipEventJsonString(rec, 1, true));
+			const PCSTR expected = TcpipTransportDiscardReasonName(code);
+			Check(
+			    expected != nullptr && obj.GetNamedObject(L"fields").GetNamedObject(L"reason").GetNamedString(
+			                               L"name") == winrt::to_hstring(expected),
+			    "Transport discard reason JSON name does not match canonical EventRecords.h table.");
+		}
+		for (const int code : {1, 7, 9, 10, 12, 15, 127, 128, 131, 255, 256, 262, 285, 294})
+		{
+			TcpipEventRecord rec{};
+			rec.providerGuid = c_tcpipProvider;
+			rec.eventId = 1215;
+			rec.utcTimeStamp = validTs;
+			rec.kind = TcpipEventRecord::Kind::NetworkDrop;
+			rec.protocol = {TcpipEventField::State::Present, L"1", S_OK};
+			rec.protocolValue = 1;
+			rec.addressFamily = {TcpipEventField::State::Present, L"2", S_OK};
+			rec.addressFamilyValue = uint16_t{2};
+			rec.direction = {TcpipEventField::State::Present, L"1", S_OK};
+			rec.sourceAddress = {TcpipEventField::State::Present, L"198.51.100.1", S_OK};
+			rec.destinationAddress = {TcpipEventField::State::Present, L"192.0.2.10", S_OK};
+			rec.ifIndex = {TcpipEventField::State::Present, L"12", S_OK};
+			rec.reason = {TcpipEventField::State::Present, std::to_wstring(code), S_OK};
+			rec.reasonValue = code;
+			const auto obj = JsonObject::Parse(SerializeTcpipEventJsonString(rec, 1, true));
+			const PCSTR expected = TcpipNetworkDiscardReasonName(code);
+			Check(
+			    expected != nullptr && obj.GetNamedObject(L"fields").GetNamedObject(L"reason").GetNamedString(
+			                               L"name") == winrt::to_hstring(expected),
+			    "Network discard reason JSON name does not match canonical EventRecords.h table.");
+		}
+		for (const int code : {1, 2, 4, 6, 7, 11, 16, 17})
+		{
+			TcpipEventRecord rec{};
+			rec.providerGuid = c_tcpipProvider;
+			rec.eventId = 1478;
+			rec.utcTimeStamp = validTs;
+			rec.kind = TcpipEventRecord::Kind::FramingDrop;
+			rec.addressFamily = {TcpipEventField::State::Present, L"2", S_OK};
+			rec.addressFamilyValue = uint16_t{2};
+			rec.direction = {TcpipEventField::State::Present, L"1", S_OK};
+			rec.interfaceName = {TcpipEventField::State::Present, L"Ethernet0", S_OK};
+			rec.reason = {TcpipEventField::State::Present, std::to_wstring(code), S_OK};
+			rec.reasonValue = code;
+			const auto obj = JsonObject::Parse(SerializeTcpipEventJsonString(rec, 1, true));
+			const PCSTR expected = TcpipFramingDiscardReasonName(code);
+			Check(
+			    expected != nullptr && obj.GetNamedObject(L"fields").GetNamedObject(L"reason").GetNamedString(
+			                               L"name") == winrt::to_hstring(expected),
+			    "Framing discard reason JSON name does not match canonical EventRecords.h table.");
+		}
+	}
+
+	// 2. Clean completed TCP/IP report with info-only etw_property_not_set -> must remain completed (not lowered to partial!)
+	{
+		const auto reportPath = workDir / L"tcpip-completed-info-not-set.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-tcpip-events"});
+		Check(
+		    SUCCEEDED(
+		        session.Writer().WriteTcpipEvent(MakeTcpipTransportDropRecord(/*withOptionalNotSet=*/true, false))),
+		    "Writing clean TCP/IP transport drop with optional NotSet failed.");
+		Check(
+		    !session.Writer().HadStatusLoweringDiagnostic(),
+		    "Info-severity etw_property_not_set must NOT set HadStatusLoweringDiagnostic.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.exitCode = 0;
+		summary.eventCount = 1;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Assembling clean TCP/IP report failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto res = doc.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto firstEvent = res.GetNamedObject(L"data").GetNamedArray(L"events").GetAt(0).GetObject();
+		Check(
+		    doc.GetNamedObject(L"run").GetNamedString(L"status") == L"completed" &&
+		        res.GetNamedString(L"status") == L"completed" && firstEvent.GetNamedArray(L"diagnostics").Size() == 1 &&
+		        firstEvent.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
+		            L"etw_property_not_set" &&
+		        firstEvent.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"severity") == L"info",
+		    "Info-only etw_property_not_set must keep TCP/IP result and run status completed.");
+		CaptureEventJsonReport(reportPath, L"tcpip-events-completed-info-not-set");
+	}
+
+	// 3. Partial TCP/IP report covering all 4 kinds (TransportDrop, NetworkDrop, FramingDrop, SecurityEvent, Unknown),
+	//    ReadFailed/ParseFailed/NotSet, invalid timestamp, all clock types, and etw_events_lost
+	{
+		const auto reportPath = workDir / L"tcpip-all-kinds-partial.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-tcpip-events", L"-verbose"});
+
+		// TransportDrop happy + failures
+		Check(
+		    SUCCEEDED(session.Writer().WriteTcpipEvent(MakeTcpipTransportDropRecord(false, false))),
+		    "Writing TCP/IP TransportDrop happy failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteTcpipEvent(MakeTcpipTransportDropRecord(false, true))),
+		    "Writing TCP/IP TransportDrop failures failed.");
+		Check(
+		    session.Writer().HadStatusLoweringDiagnostic(),
+		    "ReadFailed/ParseFailed diagnostics must set HadStatusLoweringDiagnostic.");
+
+		// NetworkDrop IPv4 + IPv6 (with NotSet IfIndex) + Non-IP
+		{
+			TcpipEventRecord net4{};
+			net4.providerGuid = c_tcpipProvider;
+			net4.eventId = 1215;
+			net4.clockType = c_etwClockTypeSystemTime;
+			net4.utcTimeStamp = validTs;
+			net4.kind = TcpipEventRecord::Kind::NetworkDrop;
+			net4.protocol = {TcpipEventField::State::Present, L"1", S_OK};
+			net4.protocolValue = 1;
+			net4.addressFamily = {TcpipEventField::State::Present, L"2", S_OK};
+			net4.addressFamilyValue = uint16_t{2};
+			net4.direction = {TcpipEventField::State::Present, L"1", S_OK};
+			net4.sourceAddress = {TcpipEventField::State::Present, L"198.51.100.1", S_OK};
+			net4.destinationAddress = {TcpipEventField::State::Present, L"192.0.2.10", S_OK};
+			net4.reason = {TcpipEventField::State::Present, L"9", S_OK};
+			net4.reasonValue = 9;
+			net4.ifIndex = {TcpipEventField::State::Present, L"12", S_OK};
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(net4)), "Writing TCP/IP NetworkDrop IPv4 failed.");
+
+			TcpipEventRecord net6 = net4;
+			net6.clockType = 3; // cpu_cycle
+			net6.protocol = {TcpipEventField::State::Present, L"58", S_OK};
+			net6.protocolValue = 58;
+			net6.addressFamily = {TcpipEventField::State::Present, L"23", S_OK};
+			net6.addressFamilyValue = uint16_t{23};
+			net6.direction = {TcpipEventField::State::Present, L"0", S_OK};
+			net6.sourceAddress = {TcpipEventField::State::Present, L"2001:db8::10", S_OK};
+			net6.destinationAddress = {TcpipEventField::State::Present, L"2001:db8::20", S_OK};
+			net6.reason = {TcpipEventField::State::Present, L"7", S_OK};
+			net6.reasonValue = 7;
+			net6.ifIndex = {TcpipEventField::State::NotSet, L"", S_OK};
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(net6)), "Writing TCP/IP NetworkDrop IPv6 failed.");
+
+			TcpipEventRecord nonIp = net4;
+			nonIp.clockType = 99; // unknown
+			nonIp.addressFamily = {TcpipEventField::State::Present, L"99", S_OK};
+			nonIp.addressFamilyValue = uint16_t{99};
+			nonIp.isNonIpPacket = true;
+			nonIp.sourceAddress = {TcpipEventField::State::NotSet, L"", S_OK};
+			nonIp.destinationAddress = {TcpipEventField::State::NotSet, L"", S_OK};
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(nonIp)), "Writing TCP/IP NetworkDrop non-IP failed.");
+		}
+
+		// FramingDrop IPv4 Present + IPv6 NotSet Interface + ReadFailed
+		{
+			TcpipEventRecord fram{};
+			fram.providerGuid = c_tcpipProvider;
+			fram.eventId = 1478;
+			fram.utcTimeStamp = validTs;
+			fram.kind = TcpipEventRecord::Kind::FramingDrop;
+			fram.addressFamily = {TcpipEventField::State::Present, L"2", S_OK};
+			fram.addressFamilyValue = uint16_t{2};
+			fram.direction = {TcpipEventField::State::Present, L"1", S_OK};
+			fram.interfaceName = {TcpipEventField::State::Present, L"Ethernet0", S_OK};
+			fram.reason = {TcpipEventField::State::Present, L"4", S_OK};
+			fram.reasonValue = 4;
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(fram)), "Writing TCP/IP FramingDrop happy failed.");
+
+			TcpipEventRecord framNotSet = fram;
+			framNotSet.addressFamily = {TcpipEventField::State::Present, L"23", S_OK};
+			framNotSet.addressFamilyValue = uint16_t{23};
+			framNotSet.interfaceName = {TcpipEventField::State::NotSet, L"", S_OK};
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(framNotSet)), "Writing TCP/IP FramingDrop NotSet failed.");
+		}
+
+		// SecurityEvent with Present + ReadFailed + ParseFailed + NotSet counters
+		{
+			TcpipEventRecord sec{};
+			sec.providerGuid = c_tcpipProvider;
+			sec.eventId = 1025;
+			sec.utcTimeStamp = validTs;
+			sec.kind = TcpipEventRecord::Kind::SecurityEvent;
+			sec.synAttacksDetected = {TcpipEventField::State::Present, L"10", S_OK};
+			sec.reassemblyLimitViolations = {TcpipEventField::State::Present, L"20", S_OK};
+			sec.connectionRateLimitBacklog = {
+			    TcpipEventField::State::ReadFailed,
+			    L"",
+			    HRESULT_FROM_WIN32(ERROR_NOT_FOUND)};
+			sec.connectionRateLimitViolations = {TcpipEventField::State::ParseFailed, L"bad", E_INVALIDARG};
+			sec.landAttackSegmentsDropped = {TcpipEventField::State::NotSet, L"", S_OK};
+			sec.connectionRateLimitDepth = {TcpipEventField::State::Present, L"60", S_OK};
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(sec)), "Writing TCP/IP SecurityEvent failed.");
+		}
+
+		// Unknown TCP/IP event kind + invalid timestamp
+		{
+			TcpipEventRecord unk{};
+			unk.providerGuid = c_tcpipProvider;
+			unk.eventId = 9999;
+			unk.utcTimeStamp = FILETIME{}; // triggers event_timestamp_invalid
+			unk.kind = TcpipEventRecord::Kind::Unknown;
+			Check(SUCCEEDED(session.Writer().WriteTcpipEvent(unk)), "Writing TCP/IP Unknown event failed.");
+		}
+
+		EventDiagnostic lostDiag{};
+		lostDiag.code = EventDiagnosticCode::EtwEventsLost;
+		lostDiag.count = 17;
+		lostDiag.message = L"ETW session 'FwDiagnose-TCPIP' lost 17 event(s)";
+		Check(
+		    SUCCEEDED(session.Writer().WriteEventDiagnostic(L"tcpip_events", lostDiag)),
+		    "Writing etw_events_lost diagnostic failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteCaptureCallbackFailedDiagnostic(
+		        L"tcpip_events",
+		        E_UNEXPECTED,
+		        L"capture_tcpip_event",
+		        L"Simulated TCP/IP ETW callback error.")),
+		    "Writing capture_tcpip_event diagnostic failed.");
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::None; // maps to api_stop
+		summary.exitCode = 0;
+		summary.eventCount = session.Writer().EventsWritten(JsonCommand::WfpEvents) +
+		                     session.Writer().EventsWritten(JsonCommand::TcpipEvents);
+		summary.etwLostCount = 17;
+		summary.diagnosticCount = session.Writer().DiagnosticsWritten();
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Assembling all-kinds TCP/IP report failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto res = doc.GetNamedArray(L"results").GetAt(0).GetObject();
+		const auto cap = res.GetNamedObject(L"data").GetNamedObject(L"capture");
+		Check(
+		    doc.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        res.GetNamedString(L"status") == L"partial" && cap.GetNamedString(L"stopReason") == L"api_stop" &&
+		        cap.GetNamedNumber(L"eventCount") == 9 && cap.GetNamedNumber(L"etwLostCount") == 17 &&
+		        res.GetNamedArray(L"diagnostics").Size() == 2,
+		    "All-kinds TCP/IP report did not assemble expected partial status, api_stop, or etwLostCount.");
+		CaptureEventJsonReport(reportPath, L"tcpip-events-all-kinds-partial");
+	}
+}
+
+static void
+TestDualSourceEventCaptureReportAndJsonl(const std::filesystem::path& workDir)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::wstring ctxTime = L"2026-06-15T14:30:00.000Z";
+
+	// 1. Dual-source -json report with repeated CLI flags deduplicated in first-seen order (both completed)
+	{
+		const auto reportPath = workDir / L"dual-source-completed.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-wfp-events", L"-tcpip-events", L"-wfp-events", L"-verbose"}, ctxTime);
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Dual-source WFP write failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteTcpipEvent(MakeTcpipTransportDropRecord(false, false))),
+		    "Dual-source TCP/IP write failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Dual-source 2nd WFP write failed.");
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.exitCode = 0;
+		summary.eventCount = 3;
+		summary.contextCollectedAt = ctxTime;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Dual-source assembly failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto run = doc.GetNamedObject(L"run");
+		const auto req = run.GetNamedArray(L"requestedCommands");
+		const auto results = doc.GetNamedArray(L"results");
+		Check(
+		    run.GetNamedString(L"status") == L"completed" && req.Size() == 2 && req.GetStringAt(0) == L"wfp_events" &&
+		        req.GetStringAt(1) == L"tcpip_events" && results.Size() == 2 &&
+		        results.GetAt(0).GetObject().GetNamedString(L"command") == L"wfp_events" &&
+		        results.GetAt(0)
+		                .GetObject()
+		                .GetNamedObject(L"data")
+		                .GetNamedObject(L"capture")
+		                .GetNamedNumber(L"eventCount") == 2 &&
+		        results.GetAt(1).GetObject().GetNamedString(L"command") == L"tcpip_events" &&
+		        results.GetAt(1)
+		                .GetObject()
+		                .GetNamedObject(L"data")
+		                .GetNamedObject(L"capture")
+		                .GetNamedNumber(L"eventCount") == 1,
+		    "Dual-source report did not deduplicate requestedCommands or split per-source events accurately.");
+		CaptureEventJsonReport(reportPath, L"dual-source-events-completed");
+	}
+
+	// 2. Dual-source -json report where WFP fails startup (admin denied) while TCP/IP succeeds -> run.status == partial
+	{
+		const auto reportPath = workDir / L"dual-source-partial-startup.json";
+		EventJsonSpoolSession session;
+		session.Open(reportPath.c_str(), {L"-wfp-events", L"-tcpip-events"}, ctxTime);
+		Check(
+		    SUCCEEDED(session.RecordSourceStartupFailure(
+		        JsonCommand::WfpEvents,
+		        /*isAdminAccessDenied=*/true,
+		        E_ACCESSDENIED,
+		        c_firewallAdminAccessOperation,
+		        L"Administrator privileges are required for WFP event subscription.")),
+		    "Dual-source RecordSourceStartupFailure failed.");
+		Check(
+		    SUCCEEDED(session.Writer().WriteTcpipEvent(MakeTcpipTransportDropRecord(false, false))),
+		    "Dual-source partial-startup TCP/IP event failed.");
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::Logoff;
+		summary.exitCode = static_cast<int>(E_ACCESSDENIED);
+		summary.eventCount = 1;
+		summary.etwLostCount = 2;
+		summary.diagnosticCount = 1;
+		summary.contextCollectedAt = ctxTime;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Dual-source partial-startup assembly failed.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(reportPath)));
+		const auto results = doc.GetNamedArray(L"results");
+		const auto wfpRes = results.GetAt(0).GetObject();
+		const auto tcpRes = results.GetAt(1).GetObject();
+		Check(
+		    doc.GetNamedObject(L"run").GetNamedString(L"status") == L"partial" &&
+		        wfpRes.GetNamedString(L"status") == L"failed" &&
+		        wfpRes.GetNamedObject(L"data").GetNamedObject(L"capture").GetNamedNumber(L"etwLostCount") == 0 &&
+		        tcpRes.GetNamedString(L"status") == L"partial" &&
+		        tcpRes.GetNamedObject(L"data").GetNamedObject(L"capture").GetNamedNumber(L"etwLostCount") == 2 &&
+		        tcpRes.GetNamedObject(L"data").GetNamedObject(L"capture").GetNamedString(L"stopReason") == L"logoff",
+		    "Dual-source partial-startup statuses or per-command etwLostCount are wrong.");
+		CaptureEventJsonReport(reportPath, L"dual-source-events-partial-startup");
+	}
+
+	// 3. Dual-source -jsonl stream conformance capture (interleaved WFP + TCP/IP + diagnostics, strictly monotonic seq)
+	{
+		const auto jsonlPath = workDir / L"dual-source-partial.jsonl";
+		EventJsonLinesWriter writer;
+		writer.Open(jsonlPath.c_str());
+		Check(
+		    SUCCEEDED(writer.WriteCaptureStarted(
+		        L"{22222222-3333-4444-5555-666666666666}",
+		        {JsonCommand::WfpEvents, JsonCommand::TcpipEvents},
+		        true,
+		        ctxTime)),
+		    "Dual JSONL start failed.");
+		Check(
+		    SUCCEEDED(writer.WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Dual JSONL WFP event failed.");
+		Check(
+		    SUCCEEDED(writer.WriteTcpipEvent(MakeTcpipTransportDropRecord(true, false))),
+		    "Dual JSONL TCP/IP event failed.");
+		EventDiagnostic etwLost{};
+		etwLost.code = EventDiagnosticCode::EtwEventsLost;
+		etwLost.count = 4;
+		Check(SUCCEEDED(writer.WriteEventDiagnostic(L"tcpip_events", etwLost)), "Dual JSONL diagnostic failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::Shutdown;
+		summary.exitCode = 0;
+		summary.eventCount =
+		    writer.EventsWritten(JsonCommand::WfpEvents) + writer.EventsWritten(JsonCommand::TcpipEvents);
+		summary.etwLostCount = 4;
+		summary.diagnosticCount = writer.DiagnosticsWritten();
+		Check(SUCCEEDED(writer.WriteCaptureFinished(summary)), "Dual JSONL finish failed.");
+		writer.Close();
+
+		const auto lines = ParseJsonlFile(jsonlPath);
+		Check(lines.size() == 5, "Dual JSONL line count mismatch.");
+		for (size_t i = 0; i < lines.size(); ++i)
+		{
+			Check(
+			    lines[i].GetNamedNumber(L"sequence") == static_cast<double>(i + 1) &&
+			        !lines[i].GetNamedString(L"timestamp").empty(),
+			    "Dual JSONL sequence or UTC timestamp check failed.");
+		}
+		CaptureEventJsonlStream(jsonlPath, L"dual-source-events-partial");
+	}
+
+	// 4. JSONL failed startup (admin denied) + urgent-close partial (console_close + abandonedOnCloseCount)
+	{
+		const auto failedPath = workDir / L"wfp-failed-startup.jsonl";
+		EventJsonLinesWriter writer;
+		writer.Open(failedPath.c_str());
+		Check(
+		    SUCCEEDED(writer.WriteCaptureStarted(
+		        L"{33333333-4444-5555-6666-777777777777}",
+		        {JsonCommand::WfpEvents},
+		        false,
+		        L"")),
+		    "Failed JSONL start failed.");
+		Check(
+		    SUCCEEDED(writer.WriteAdminAccessDeniedDiagnostic(
+		        L"wfp_events",
+		        E_ACCESSDENIED,
+		        c_firewallAdminAccessOperation,
+		        L"Administrator privileges are required.")),
+		    "Failed JSONL admin-denied diagnostic failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Failed;
+		summary.stopReason = EventStopReason::Error;
+		summary.exitCode = static_cast<int>(E_ACCESSDENIED);
+		summary.eventCount = 0;
+		summary.diagnosticCount = writer.DiagnosticsWritten();
+		Check(SUCCEEDED(writer.WriteCaptureFinished(summary)), "Failed JSONL finish failed.");
+		writer.Close();
+		CaptureEventJsonlStream(failedPath, L"wfp-events-failed-startup");
+	}
+	{
+		const auto urgentPath = workDir / L"tcpip-urgent-close.jsonl";
+		EventJsonLinesWriter writer;
+		writer.Open(urgentPath.c_str());
+		Check(
+		    SUCCEEDED(writer.WriteCaptureStarted(
+		        L"{44444444-5555-6666-7777-888888888888}",
+		        {JsonCommand::TcpipEvents},
+		        false,
+		        L"")),
+		    "Urgent-close JSONL start failed.");
+		Check(
+		    SUCCEEDED(writer.WriteTcpipEvent(MakeTcpipTransportDropRecord(false, false))),
+		    "Urgent-close JSONL TCP/IP event failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::CtrlClose;
+		summary.exitCode = 0;
+		summary.eventCount = 1;
+		summary.abandonedOnCloseCount = 5;
+		Check(SUCCEEDED(writer.WriteCaptureFinished(summary)), "Urgent-close JSONL finish failed.");
+		writer.Close();
+
+		const auto lines = ParseJsonlFile(urgentPath);
+		const auto& finish = lines.back();
+		Check(
+		    finish.GetNamedString(L"status") == L"partial" &&
+		        finish.GetNamedString(L"stopReason") == L"console_close" &&
+		        finish.GetNamedNumber(L"abandonedOnCloseCount") == 5,
+		    "Urgent-close JSONL must emit status=partial, stopReason=console_close, and abandonedOnCloseCount=5.");
+		CaptureEventJsonlStream(urgentPath, L"tcpip-events-urgent-close-partial");
+	}
+}
+
+static void
+TestEventJsonSpoolAndAssembleContract(const std::filesystem::path& workDir)
+{
+	using namespace winrt::Windows::Data::Json;
+	const std::wstring ctxTime = L"2026-06-15T14:30:00.000Z";
+
+	// 1. 0-event, 1-event, and 1000-event streaming assembly (verifies clean JSON, spool deleted, zero .tmp files)
+	for (const size_t eventCount : {size_t{0}, size_t{1}, size_t{1000}})
+	{
+		const auto subDir = workDir / std::format(L"stream-{}", eventCount);
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"events.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+
+		EventJsonSpoolSession session;
+		session.Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime);
+		Check(std::filesystem::exists(spoolPath), "Spool file must exist after Open.");
+		Check(!std::filesystem::exists(targetPath), "Target file must not exist until atomic rename.");
+
+		WfpEventRecord lpm{};
+		lpm.type = FWPM_NET_EVENT_TYPE_LPM_PACKET_ARRIVAL;
+		lpm.header.timeStamp = MakeEventTestFileTime();
+		for (size_t i = 0; i < eventCount; ++i)
+		{
+			lpm.details = WfpLpmPacketArrivalDetail{static_cast<UINT32>(i + 1)};
+			Check(SUCCEEDED(session.Writer().WriteWfpEvent(lpm, ctxTime)), "Streaming spool event write failed.");
+		}
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = eventCount == 0 ? EventStopReason::Shutdown : EventStopReason::CtrlC;
+		summary.exitCode = 0;
+		summary.eventCount = eventCount;
+		summary.contextCollectedAt = ctxTime;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Streaming spool AssembleFinalReport failed.");
+
+		Check(std::filesystem::exists(targetPath), "Assembled target report missing.");
+		Check(!std::filesystem::exists(spoolPath), "Spool file must be deleted after successful assembly.");
+		size_t entryCount = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(subDir))
+		{
+			++entryCount;
+			Check(entry.path() == targetPath, "Unexpected leftover .tmp or spool file after assembly.");
+		}
+		Check(entryCount == 1, "Expected exactly one file (target) in assembly directory.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(targetPath)));
+		const auto events =
+		    doc.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"events");
+		Check(events.Size() == eventCount, "Assembled event array count mismatch.");
+		if (eventCount == 0)
+		{
+			CaptureEventJsonReport(targetPath, L"wfp-events-zero-events-completed");
+		}
+		else if (eventCount == 1000)
+		{
+			Check(
+			    events.GetAt(0).GetObject().GetNamedObject(L"details").GetNamedNumber(L"spi") == 1 &&
+			        events.GetAt(999).GetObject().GetNamedObject(L"details").GetNamedNumber(L"spi") == 1000,
+			    "1000-event streaming assembly did not preserve event order or endpoints.");
+		}
+	}
+
+	// 2. Spool collision refusal: existing <target>.spool.jsonl is never overwritten, target is untouched
+	{
+		const auto subDir = workDir / L"collision";
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"out.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+		const std::string targetSentinel = "{\"sentinel\":\"target\"}\n";
+		const std::string spoolSentinel = "{\"sentinel\":\"spool\"}\n";
+		WriteFileBytes(targetPath, targetSentinel);
+		WriteFileBytes(spoolPath, spoolSentinel);
+
+		bool collided = false;
+		try
+		{
+			EventJsonSpoolSession session;
+			session.Open(targetPath.c_str(), {L"-wfp-events"});
+		}
+		catch (const wil::ResultException& ex)
+		{
+			collided = ex.GetErrorCode() == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
+			           ex.GetErrorCode() == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
+		}
+		Check(
+		    collided && ReadFileBytes(targetPath) == targetSentinel && ReadFileBytes(spoolPath) == spoolSentinel,
+		    "Spool collision must fail Open and leave both target and existing spool untouched.");
+	}
+
+	// 3. Preflight checks: read-only target, directory target, missing parent dir, and relative bare filename
+	{
+		const auto subDir = workDir / L"preflight";
+		std::filesystem::create_directories(subDir);
+
+		// 3a. Read-only target
+		const auto roPath = subDir / L"readonly.json";
+		const std::string roSentinel = "{\"readonly\":true}\n";
+		WriteFileBytes(roPath, roSentinel);
+		Check(::SetFileAttributesW(roPath.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE, "SetFileAttributesW RO failed.");
+		const auto clearRo = wil::scope_exit(
+		    [&]() noexcept
+		    {
+			    ::SetFileAttributesW(roPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+		    });
+		bool roFailed = false;
+		try
+		{
+			EventJsonSpoolSession session;
+			session.Open(roPath.c_str(), {L"-wfp-events"});
+		}
+		catch (const wil::ResultException& ex)
+		{
+			roFailed = ex.GetErrorCode() == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+		}
+		Check(
+		    roFailed && !std::filesystem::exists(roPath.wstring() + L".spool.jsonl") &&
+		        ReadFileBytes(roPath) == roSentinel,
+		    "Read-only target preflight must fail without creating a spool or modifying target.");
+
+		// 3b. Directory target
+		const auto dirTarget = subDir / L"a-directory";
+		std::filesystem::create_directories(dirTarget);
+		bool dirFailed = false;
+		try
+		{
+			EventJsonSpoolSession session;
+			session.Open(dirTarget.c_str(), {L"-wfp-events"});
+		}
+		catch (const wil::ResultException& ex)
+		{
+			dirFailed = ex.GetErrorCode() == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED);
+		}
+		Check(
+		    dirFailed && !std::filesystem::exists(dirTarget.wstring() + L".spool.jsonl"),
+		    "Directory target preflight must fail without creating a spool.");
+
+		// 3c. Missing parent directory
+		const auto missingParentTarget = subDir / L"no-such-dir" / L"out.json";
+		bool missingFailed = false;
+		try
+		{
+			EventJsonSpoolSession session;
+			session.Open(missingParentTarget.c_str(), {L"-wfp-events"});
+		}
+		catch (const wil::ResultException&)
+		{
+			missingFailed = true;
+		}
+		Check(missingFailed, "Missing parent directory preflight must fail.");
+
+		// 3d. Relative bare filename (e.g. "bare-event-report.json")
+		const auto relDir = subDir / L"relative-cwd";
+		std::filesystem::create_directories(relDir);
+		const auto prevCwd = std::filesystem::current_path();
+		Check(::SetCurrentDirectoryW(relDir.c_str()) != FALSE, "SetCurrentDirectoryW failed for bare filename test.");
+		const auto restoreCwd = wil::scope_exit(
+		    [&]() noexcept
+		    {
+			    ::SetCurrentDirectoryW(prevCwd.c_str());
+		    });
+		EventJsonSpoolSession relSession;
+		relSession.Open(L"bare-event-report.json", {L"-wfp-events"});
+		EventCaptureFinishedSummary relSummary{};
+		relSummary.status = EventCaptureStatus::Completed;
+		relSummary.stopReason = EventStopReason::CtrlC;
+		Check(SUCCEEDED(relSession.AssembleFinalReport(relSummary, false)), "Bare relative filename assembly failed.");
+		Check(
+		    std::filesystem::exists(relDir / L"bare-event-report.json") &&
+		        !std::filesystem::exists(relDir / L"bare-event-report.json.spool.jsonl"),
+		    "Bare relative filename must assemble target and delete spool in CWD.");
+	}
+
+	// 4. Startup / admin-denied failure produces valid failed report and deletes spool (zero orphan spool)
+	{
+		const auto adminDeniedPath = workDir / L"wfp-admin-denied.json";
+		const auto adminSpoolPath = std::filesystem::path(adminDeniedPath.wstring() + L".spool.jsonl");
+		EventJsonSpoolSession session;
+		session.Open(adminDeniedPath.c_str(), {L"-wfp-events"});
+		Check(
+		    SUCCEEDED(session.RecordSourceStartupFailure(
+		        JsonCommand::WfpEvents,
+		        true,
+		        E_ACCESSDENIED,
+		        c_firewallAdminAccessOperation,
+		        L"Administrator privileges are required.")),
+		    "RecordSourceStartupFailure(adminDenied) failed.");
+		Check(
+		    SUCCEEDED(session.RecordSourceStartupFailure(
+		        JsonCommand::WfpEvents,
+		        false,
+		        E_ACCESSDENIED,
+		        L"subscribe_wfp_events",
+		        L"WFP NetEvent subscription could not be opened.")),
+		    "RecordSourceStartupFailure(subscribe_wfp_events) failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Failed;
+		summary.stopReason = EventStopReason::Error;
+		summary.exitCode = static_cast<int>(E_ACCESSDENIED);
+		summary.diagnosticCount = 2;
+		Check(SUCCEEDED(session.AssembleFinalReport(summary, false)), "Assembling admin-denied report failed.");
+		Check(!std::filesystem::exists(adminSpoolPath), "Spool must be deleted after failed-report assembly.");
+
+		const auto doc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(adminDeniedPath)));
+		const auto res = doc.GetNamedArray(L"results").GetAt(0).GetObject();
+		Check(
+		    doc.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" &&
+		        res.GetNamedString(L"status") == L"failed" &&
+		        res.GetNamedArray(L"diagnostics").GetAt(0).GetObject().GetNamedString(L"code") ==
+		            L"firewall_admin_access_denied",
+		    "Admin-denied startup report must have status=failed and firewall_admin_access_denied diagnostic.");
+		CaptureEventJsonReport(adminDeniedPath, L"wfp-events-failed-admin-denied");
+
+		// Non-admin generic startup failure
+		const auto genericFailPath = workDir / L"tcpip-startup-failed.json";
+		const auto genericSpoolPath = std::filesystem::path(genericFailPath.wstring() + L".spool.jsonl");
+		EventJsonSpoolSession session2;
+		session2.Open(genericFailPath.c_str(), {L"-tcpip-events"});
+		Check(
+		    SUCCEEDED(session2.RecordSourceStartupFailure(
+		        JsonCommand::TcpipEvents,
+		        false,
+		        E_FAIL,
+		        L"subscribe_tcpip_events",
+		        L"ETW session could not be started.")),
+		    "RecordSourceStartupFailure(generic) failed.");
+		summary.exitCode = static_cast<int>(E_FAIL);
+		summary.diagnosticCount = 1;
+		Check(SUCCEEDED(session2.AssembleFinalReport(summary, false)), "Assembling generic-failed report failed.");
+		Check(!std::filesystem::exists(genericSpoolPath), "Generic failed startup must delete spool.");
+		CaptureEventJsonReport(genericFailPath, L"tcpip-events-failed-startup");
+
+		// Dual-source non-admin startup failure parity (both WFP and TCPIP fail startup -> both results failed,
+		// run.status == failed, and spool deleted cleanly, mirroring FwDiagnose.cpp).
+		const auto dualFailPath = workDir / L"dual-source-startup-failed.json";
+		const auto dualFailSpoolPath = std::filesystem::path(dualFailPath.wstring() + L".spool.jsonl");
+		EventJsonSpoolSession dualSession;
+		dualSession.Open(dualFailPath.c_str(), {L"-wfp-events", L"-tcpip-events"}, ctxTime);
+		Check(
+		    SUCCEEDED(dualSession.RecordSourceStartupFailure(
+		        JsonCommand::WfpEvents,
+		        false,
+		        E_FAIL,
+		        L"subscribe_wfp_events",
+		        L"WFP NetEvent subscription could not be opened.")),
+		    "Dual-source RecordSourceStartupFailure(WfpEvents) failed.");
+		Check(
+		    SUCCEEDED(dualSession.RecordSourceStartupFailure(
+		        JsonCommand::TcpipEvents,
+		        false,
+		        E_FAIL,
+		        L"subscribe_tcpip_events",
+		        L"TCPIP event capture did not start because WFP event capture failed to subscribe.")),
+		    "Dual-source RecordSourceStartupFailure(TcpipEvents) failed.");
+		summary.status = EventCaptureStatus::Failed;
+		summary.stopReason = EventStopReason::Error;
+		summary.exitCode = static_cast<int>(E_FAIL);
+		summary.diagnosticCount = 2;
+		summary.contextCollectedAt = ctxTime;
+		Check(
+		    SUCCEEDED(dualSession.AssembleFinalReport(summary, false)),
+		    "Assembling dual-source non-admin startup failure report failed.");
+		Check(!std::filesystem::exists(dualFailSpoolPath), "Dual-source failed startup must delete spool.");
+
+		const auto dualDoc = JsonObject::Parse(winrt::to_hstring(ReadFileBytes(dualFailPath)));
+		const auto dualResults = dualDoc.GetNamedArray(L"results");
+		Check(
+		    dualDoc.GetNamedObject(L"run").GetNamedString(L"status") == L"failed" && dualResults.Size() == 2 &&
+		        dualResults.GetAt(0).GetObject().GetNamedString(L"command") == L"wfp_events" &&
+		        dualResults.GetAt(0).GetObject().GetNamedString(L"status") == L"failed" &&
+		        dualResults.GetAt(0)
+		                .GetObject()
+		                .GetNamedArray(L"diagnostics")
+		                .GetAt(0)
+		                .GetObject()
+		                .GetNamedString(L"code") == L"event_capture_callback_failed" &&
+		        dualResults.GetAt(1).GetObject().GetNamedString(L"command") == L"tcpip_events" &&
+		        dualResults.GetAt(1).GetObject().GetNamedString(L"status") == L"failed" &&
+		        dualResults.GetAt(1)
+		                .GetObject()
+		                .GetNamedArray(L"diagnostics")
+		                .GetAt(0)
+		                .GetObject()
+		                .GetNamedString(L"code") == L"event_capture_callback_failed",
+		    "Dual-source non-admin startup failure report must mark both results and run status failed.");
+		CaptureEventJsonReport(dualFailPath, L"dual-source-events-failed-startup");
+	}
+
+	// 5. Urgent close (urgentClose=true): does NOT overwrite existing target, preserves valid JSONL spool
+	{
+		const auto subDir = workDir / L"urgent-close";
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"existing.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+		const std::string sentinel = "{\"preserved\":\"before-urgent-close\"}\n";
+		WriteFileBytes(targetPath, sentinel);
+
+		EventJsonSpoolSession session;
+		session.Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime);
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Urgent-close event write failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::CtrlClose;
+		summary.exitCode = 0;
+		summary.eventCount = 1;
+		summary.abandonedOnCloseCount = 3;
+		const HRESULT hr = session.AssembleFinalReport(summary, /*urgentClose=*/true);
+		Check(
+		    hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && ReadFileBytes(targetPath) == sentinel &&
+		        std::filesystem::exists(spoolPath),
+		    "Urgent close must return ERROR_CANCELLED, leave existing target untouched, and preserve spool.");
+		const auto spoolLines = ParseJsonlFile(spoolPath);
+		Check(
+		    spoolLines.size() == 3 && spoolLines.back().GetNamedString(L"recordType") == L"capture_finished" &&
+		        spoolLines.back().GetNamedNumber(L"abandonedOnCloseCount") == 3,
+		    "Preserved urgent-close spool must be valid JSONL ending with capture_finished.");
+	}
+
+	// 6. Deterministic fault injection via EventSpoolFileOps (write start/middle/end, flush, moveFileEx)
+	{
+		enum class FaultMode : uint8_t
+		{
+			WriteStart,
+			WriteMiddle,
+			WriteEnd,
+			FlushAssembly,
+			MoveFile
+		};
+		const std::array<std::pair<FaultMode, const wchar_t*>, 5> faultCases{{
+		    {FaultMode::WriteStart, L"fault-write-start"},
+		    {FaultMode::WriteMiddle, L"fault-write-middle"},
+		    {FaultMode::WriteEnd, L"fault-write-end"},
+		    {FaultMode::FlushAssembly, L"fault-flush"},
+		    {FaultMode::MoveFile, L"fault-move"},
+		}};
+
+		for (const auto& [mode, name] : faultCases)
+		{
+			const auto subDir = workDir / name;
+			std::filesystem::create_directories(subDir);
+			const auto targetPath = subDir / L"target.json";
+			const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+			const std::string sentinel = "{\"existingTarget\":\"must-survive-fault\"}\n";
+			WriteFileBytes(targetPath, sentinel);
+
+			struct FaultState
+			{
+				FaultMode mode;
+				bool inAssembly{false};
+				int assemblyWriteCall{0};
+				bool faultInjected{false};
+				HRESULT injectedHr{HRESULT_FROM_WIN32(ERROR_DISK_FULL)};
+			};
+			auto state = std::make_shared<FaultState>();
+			state->mode = mode;
+
+			EventSpoolFileOps ops{};
+			ops.writeFile = [state](HANDLE file, const void* buf, DWORD len, DWORD* written) -> HRESULT
+			{
+				if (state->inAssembly)
+				{
+					++state->assemblyWriteCall;
+					// Assembly writes for 2 events: 1=header, 2=resultPrefix, 3=event1, 4=event2, 5=eventsClose, 6=resultSuffix, 7=footer
+					const bool failNow = (state->mode == FaultMode::WriteStart && state->assemblyWriteCall == 1) ||
+					                     (state->mode == FaultMode::WriteMiddle && state->assemblyWriteCall == 3) ||
+					                     (state->mode == FaultMode::WriteEnd && state->assemblyWriteCall == 7);
+					if (failNow)
+					{
+						state->faultInjected = true;
+						return state->injectedHr;
+					}
+				}
+				if (::WriteFile(file, buf, len, written, nullptr) == FALSE)
+				{
+					return HRESULT_FROM_WIN32(::GetLastError());
+				}
+				return S_OK;
+			};
+			ops.flushFile = [state](HANDLE file) -> HRESULT
+			{
+				// Fault only on the .tmp assembly flush (after assembly writes), not the pre-scan spool flush.
+				if (state->inAssembly && state->mode == FaultMode::FlushAssembly && state->assemblyWriteCall > 0)
+				{
+					state->faultInjected = true;
+					return state->injectedHr;
+				}
+				if (::FlushFileBuffers(file) == FALSE)
+				{
+					return HRESULT_FROM_WIN32(::GetLastError());
+				}
+				return S_OK;
+			};
+			ops.moveFileEx = [state](PCWSTR src, PCWSTR dst, DWORD flags) -> HRESULT
+			{
+				if (state->inAssembly && state->mode == FaultMode::MoveFile)
+				{
+					state->faultInjected = true;
+					return state->injectedHr;
+				}
+				if (::MoveFileExW(src, dst, flags) == FALSE)
+				{
+					return HRESULT_FROM_WIN32(::GetLastError());
+				}
+				return S_OK;
+			};
+
+			EventJsonSpoolSession session;
+			session.Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime, ops);
+			Check(
+			    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+			    "Fault-injection event 1 write failed.");
+			Check(
+			    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+			    "Fault-injection event 2 write failed.");
+			EventCaptureFinishedSummary summary{};
+			summary.status = EventCaptureStatus::Completed;
+			summary.stopReason = EventStopReason::CtrlC;
+			summary.eventCount = 2;
+			summary.contextCollectedAt = ctxTime;
+			// Flush spool writer cleanly (leaving single open handle alive) before arming assembly-phase fault injection
+			Check(
+			    SUCCEEDED(session.Writer().WriteCaptureFinished(summary)),
+			    "Fault-injection capture_finished failed.");
+			Check(SUCCEEDED(session.Writer().Flush()), "Fault-injection spool flush failed.");
+
+			state->inAssembly = true;
+			const HRESULT hr = session.AssembleFinalReport(summary, false);
+			Check(state->faultInjected, "Expected fault injection hook did not trigger during assembly.");
+			Check(hr == state->injectedHr, "Fault injection did not return expected ERROR_DISK_FULL HRESULT.");
+			Check(ReadFileBytes(targetPath) == sentinel, "Fault during assembly corrupted existing target file.");
+			Check(std::filesystem::exists(spoolPath), "Fault during assembly deleted spool file.");
+			const auto preservedLines = ParseJsonlFile(spoolPath);
+			Check(preservedLines.size() == 4, "Preserved spool after assembly fault is missing lines.");
+
+			// Verify zero leftover .tmp files in directory
+			for (const auto& entry : std::filesystem::directory_iterator(subDir))
+			{
+				Check(
+				    entry.path() == targetPath || entry.path() == spoolPath,
+				    "Leftover .tmp file was not cleaned up after assembly fault.");
+			}
+		}
+	}
+
+	// 7. Truncated / malformed trailing line in open spool before AssembleFinalReport -> fails cleanly,
+	//    target untouched, .tmp deleted, spool preserved (injected via EventSpoolFileOps without closing handle).
+	{
+		const auto subDir = workDir / L"truncated-spool";
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"target.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+		const std::string sentinel = "{\"existingTarget\":\"must-survive-truncated-spool\"}\n";
+		WriteFileBytes(targetPath, sentinel);
+
+		auto appendTruncated = std::make_shared<bool>(false);
+		EventSpoolFileOps ops{};
+		ops.writeFile = [appendTruncated](HANDLE file, const void* buf, DWORD len, DWORD* written) -> HRESULT
+		{
+			if (::WriteFile(file, buf, len, written, nullptr) == FALSE)
+			{
+				return HRESULT_FROM_WIN32(::GetLastError());
+			}
+			if (*appendTruncated)
+			{
+				*appendTruncated = false;
+				constexpr std::string_view c_partial = "{\"schemaVersion\":\"1.0\",\"recordType\":\"ev";
+				DWORD extraWritten = 0;
+				if (::WriteFile(file, c_partial.data(), static_cast<DWORD>(c_partial.size()), &extraWritten, nullptr) ==
+				    FALSE)
+				{
+					return HRESULT_FROM_WIN32(::GetLastError());
+				}
+			}
+			return S_OK;
+		};
+
+		EventJsonSpoolSession session;
+		session.Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime, ops);
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Truncated-spool event write failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.eventCount = 1;
+		*appendTruncated = true;
+		Check(SUCCEEDED(session.Writer().WriteCaptureFinished(summary)), "Truncated-spool finish failed.");
+		Check(!*appendTruncated, "Truncated-spool fault hook did not append partial trailing line.");
+
+		const HRESULT hr = session.AssembleFinalReport(summary, false);
+		Check(
+		    hr == HRESULT_FROM_WIN32(ERROR_INVALID_DATA) && ReadFileBytes(targetPath) == sentinel &&
+		        std::filesystem::exists(spoolPath),
+		    "Truncated spool must fail assembly with ERROR_INVALID_DATA, keep target untouched, and preserve spool.");
+		for (const auto& entry : std::filesystem::directory_iterator(subDir))
+		{
+			Check(
+			    entry.path() == targetPath || entry.path() == spoolPath,
+			    "Leftover .tmp file after truncated spool assembly failure.");
+		}
+	}
+
+	// 8. Closing spool writer before AssembleFinalReport returns E_HANDLE (confirms single open handle, no reopen TOCTOU)
+	{
+		const auto subDir = workDir / L"closed-before-assemble";
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"target.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+		const std::string sentinel = "{\"existingTarget\":\"must-survive-early-close\"}\n";
+		WriteFileBytes(targetPath, sentinel);
+
+		EventJsonSpoolSession session;
+		session.Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime);
+		Check(
+		    SUCCEEDED(session.Writer().WriteWfpEvent(MakeSampleWfpClassifyDropRecord(false), ctxTime)),
+		    "Early-close event write failed.");
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Completed;
+		summary.stopReason = EventStopReason::CtrlC;
+		summary.eventCount = 1;
+		Check(SUCCEEDED(session.Writer().WriteCaptureFinished(summary)), "Early-close capture_finished failed.");
+		Check(SUCCEEDED(session.Writer().Flush()), "Early-close flush failed.");
+		session.Writer().Close();
+
+		const HRESULT hr = session.AssembleFinalReport(summary, false);
+		Check(
+		    hr == E_HANDLE && ReadFileBytes(targetPath) == sentinel && std::filesystem::exists(spoolPath),
+		    "AssembleFinalReport after Writer().Close() must return E_HANDLE without reopening spool by path.");
+		for (const auto& entry : std::filesystem::directory_iterator(subDir))
+		{
+			Check(
+			    entry.path() == targetPath || entry.path() == spoolPath,
+			    "Leftover .tmp file after E_HANDLE early-close failure.");
+		}
+	}
+
+	// 9. Production-writer blocked-I/O detach & lock-free abandonment (EventJsonSpoolSession + standalone JSONL writer)
+	{
+		// 9a. Spool session detached writer blocked in WriteFile while owner abandons and destroys session
+		const auto subDir = workDir / L"detached-blocked-io-spool";
+		std::filesystem::create_directories(subDir);
+		const auto targetPath = subDir / L"target.json";
+		const auto spoolPath = std::filesystem::path(targetPath.wstring() + L".spool.jsonl");
+		const std::string sentinel = "{\"existingTarget\":\"must-survive-detached-io\"}\n";
+		WriteFileBytes(targetPath, sentinel);
+
+		struct BlockedIoState
+		{
+			wil::unique_event enteredWrite{wil::EventOptions::ManualReset};
+			wil::unique_event releaseWrite{wil::EventOptions::ManualReset};
+			std::atomic<bool> blockNextWrite{false};
+			std::atomic<int> writeCallsAfterRelease{0};
+			std::atomic<bool> afterReleasePhase{false};
+			std::atomic<HRESULT> workerHr{E_FAIL};
+			std::atomic<HRESULT> postAbandonHr{S_OK};
+		};
+		auto ioState = std::make_shared<BlockedIoState>();
+
+		EventSpoolFileOps ops{};
+		ops.writeFile = [ioState](HANDLE file, const void* buf, DWORD len, DWORD* written) -> HRESULT
+		{
+			if (ioState->afterReleasePhase.load(std::memory_order_acquire))
+			{
+				ioState->writeCallsAfterRelease.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (ioState->blockNextWrite.exchange(false, std::memory_order_acq_rel))
+			{
+				ioState->enteredWrite.SetEvent();
+				if (!ioState->releaseWrite.wait(5000))
+				{
+					return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+				}
+			}
+			if (::WriteFile(file, buf, len, written, nullptr) == FALSE)
+			{
+				return HRESULT_FROM_WIN32(::GetLastError());
+			}
+			return S_OK;
+		};
+		ops.flushFile = [ioState](HANDLE file) -> HRESULT
+		{
+			if (ioState->afterReleasePhase.load(std::memory_order_acquire))
+			{
+				ioState->writeCallsAfterRelease.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (::FlushFileBuffers(file) == FALSE)
+			{
+				return HRESULT_FROM_WIN32(::GetLastError());
+			}
+			return S_OK;
+		};
+
+		auto session = std::make_optional<EventJsonSpoolSession>();
+		session->Open(targetPath.c_str(), {L"-wfp-events"}, ctxTime, ops);
+		std::shared_ptr<EventJsonLinesWriter> detachedWriter = session->SharedWriter();
+		Check(detachedWriter != nullptr && detachedWriter->IsOpen(), "SharedWriter must return open writer.");
+
+		ioState->blockNextWrite.store(true, std::memory_order_release);
+		const auto sampleRec = MakeSampleWfpClassifyDropRecord(false);
+		std::thread worker(
+		    [writer = detachedWriter, rec = sampleRec, ctx = ctxTime, ioState]() noexcept
+		    {
+			    ioState->workerHr.store(writer->WriteWfpEvent(rec, ctx), std::memory_order_release);
+		    });
+		const auto joinWorkerOnError = wil::scope_exit(
+		    [&]() noexcept
+		    {
+			    ioState->releaseWrite.SetEvent();
+			    if (worker.joinable())
+			    {
+				    worker.join();
+			    }
+		    });
+
+		Check(ioState->enteredWrite.wait(5000), "Detached writer thread did not reach blocked writeFile.");
+
+		// Abandon lock-free and completely destroy EventJsonSpoolSession while worker holds m_mutex in writeFile.
+		session->AbandonDetachedWriterPreserveSpool();
+		Check(
+		    session->IsWriterAbandoned() && !session->IsOpen() && detachedWriter->IsAbandoned() &&
+		        !detachedWriter->IsOpen(),
+		    "AbandonDetachedWriterPreserveSpool must mark session and shared writer abandoned lock-free.");
+
+		EventCaptureFinishedSummary summary{};
+		summary.status = EventCaptureStatus::Partial;
+		summary.stopReason = EventStopReason::CtrlClose;
+		Check(
+		    session->AssembleFinalReport(summary, false) == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED),
+		    "AssembleFinalReport after abandonment must return ERROR_OPERATION_ABORTED without blocking.");
+		Check(
+		    session->RecordSourceStartupFailure(JsonCommand::WfpEvents, false, E_FAIL, L"op", L"msg") ==
+		        HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED),
+		    "RecordSourceStartupFailure after abandonment must return ERROR_OPERATION_ABORTED without blocking.");
+
+		session.reset();
+
+		// Release the blocked writer AFTER EventJsonSpoolSession destruction; handle must still be valid.
+		ioState->releaseWrite.SetEvent();
+		worker.join();
+		Check(
+		    SUCCEEDED(ioState->workerHr.load(std::memory_order_acquire)),
+		    "Detached writer's in-flight WriteWfpEvent must succeed cleanly after owner session destruction.");
+
+		// Post-abandonment calls on the shared writer must immediately fail with ERROR_OPERATION_ABORTED without I/O.
+		ioState->afterReleasePhase.store(true, std::memory_order_release);
+		Check(
+		    detachedWriter->WriteWfpEvent(sampleRec, ctxTime) == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) &&
+		        detachedWriter->WriteTcpipEvent(MakeTcpipTransportDropRecord(false, false)) ==
+		            HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) &&
+		        detachedWriter->WriteCaptureFinished(summary) == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) &&
+		        detachedWriter->Flush() == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) &&
+		        detachedWriter->ForEachLineFromStart(
+		            [](const std::string&) noexcept
+		            {
+			            return S_OK;
+		            }) == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED) &&
+		        ioState->writeCallsAfterRelease.load(std::memory_order_relaxed) == 0,
+		    "Post-abandonment writer calls must return ERROR_OPERATION_ABORTED without touching the file handle.");
+
+		// Drop the last shared_ptr ref to close the handle cleanly, then inspect preserved target and spool.
+		detachedWriter.reset();
+		Check(
+		    ReadFileBytes(targetPath) == sentinel && std::filesystem::exists(spoolPath),
+		    "Detached-writer abandonment must keep target untouched and preserve spool.");
+		const auto preservedLines = ParseJsonlFile(spoolPath);
+		Check(
+		    preservedLines.size() == 2 && preservedLines[0].GetNamedString(L"recordType") == L"capture_started" &&
+		        preservedLines[1].GetNamedString(L"recordType") == L"event",
+		    "Preserved spool after detached-writer completion must contain valid JSONL lines.");
+		for (const auto& entry : std::filesystem::directory_iterator(subDir))
+		{
+			Check(
+			    entry.path() == targetPath || entry.path() == spoolPath,
+			    "Leftover .tmp file after detached-writer abandonment.");
+		}
+
+		// 9b. Standalone EventJsonLinesWriter (-jsonl mode) blocked-I/O AbandonNoClose()
+		const auto jsonlPath = subDir / L"standalone-detached.jsonl";
+		auto jsonlIoState = std::make_shared<BlockedIoState>();
+		EventSpoolFileOps jsonlOps{};
+		jsonlOps.writeFile = [jsonlIoState](HANDLE file, const void* buf, DWORD len, DWORD* written) -> HRESULT
+		{
+			if (jsonlIoState->blockNextWrite.exchange(false, std::memory_order_acq_rel))
+			{
+				jsonlIoState->enteredWrite.SetEvent();
+				if (!jsonlIoState->releaseWrite.wait(5000))
+				{
+					return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+				}
+			}
+			if (::WriteFile(file, buf, len, written, nullptr) == FALSE)
+			{
+				return HRESULT_FROM_WIN32(::GetLastError());
+			}
+			return S_OK;
+		};
+
+		auto mainWriter = std::make_shared<EventJsonLinesWriter>();
+		mainWriter->Open(jsonlPath.c_str(), jsonlOps);
+		Check(
+		    SUCCEEDED(mainWriter->WriteCaptureStarted(
+		        L"{55555555-6666-7777-8888-999999999999}",
+		        {JsonCommand::TcpipEvents},
+		        false,
+		        L"")),
+		    "Standalone detached JSONL capture_started failed.");
+
+		jsonlIoState->blockNextWrite.store(true, std::memory_order_release);
+		std::thread jsonlWorker(
+		    [writer = mainWriter, rec = MakeTcpipTransportDropRecord(false, false), jsonlIoState]() noexcept
+		    {
+			    jsonlIoState->workerHr.store(writer->WriteTcpipEvent(rec), std::memory_order_release);
+			    jsonlIoState->postAbandonHr.store(writer->WriteTcpipEvent(rec), std::memory_order_release);
+		    });
+		const auto joinJsonlWorker = wil::scope_exit(
+		    [&]() noexcept
+		    {
+			    jsonlIoState->releaseWrite.SetEvent();
+			    if (jsonlWorker.joinable())
+			    {
+				    jsonlWorker.join();
+			    }
+		    });
+
+		Check(jsonlIoState->enteredWrite.wait(5000), "Standalone JSONL detached worker did not enter writeFile.");
+		mainWriter->AbandonNoClose();
+		Check(mainWriter->IsAbandoned() && !mainWriter->IsOpen(), "AbandonNoClose must mark writer abandoned.");
+		mainWriter.reset();
+
+		jsonlIoState->releaseWrite.SetEvent();
+		jsonlWorker.join();
+		Check(
+		    SUCCEEDED(jsonlIoState->workerHr.load(std::memory_order_acquire)) &&
+		        jsonlIoState->postAbandonHr.load(std::memory_order_acquire) ==
+		            HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED),
+		    "Standalone AbandonNoClose must let in-flight write complete and abort subsequent writes.");
+	}
+}
+
+static void
+TestBatch6BEventJson()
+{
+	const auto workDir = CreateUniqueEventTestDir(L"events");
+	const auto cleanupDir = wil::scope_exit(
+	    [&]() noexcept
+	    {
+		    std::error_code ec;
+		    std::filesystem::remove_all(workDir, ec);
+	    });
+
+	TestEventJsonCommandLineMatrix(workDir);
+	TestWfpEventJsonAllVariantsAndConformance(workDir);
+	TestTcpipEventJsonAllKindsAndConformance(workDir);
+	TestDualSourceEventCaptureReportAndJsonl(workDir);
+	TestEventJsonSpoolAndAssembleContract(workDir);
+}
+
 int
 wmain(int argc, wchar_t** argv)
 try
@@ -7063,8 +11475,10 @@ try
 	// FWDIAGNOSE_JSON_CAPTURE_DIR names an empty folder for tests\Test-FwDiagnoseJsonSchemas.ps1 to validate; the
 	// folder is created when it does not exist
 	std::wstring captureFolder(32768, L'\0');
-	const auto captureFolderLength =
-	    GetEnvironmentVariableW(L"FWDIAGNOSE_JSON_CAPTURE_DIR", captureFolder.data(), static_cast<DWORD>(captureFolder.size()));
+	const auto captureFolderLength = GetEnvironmentVariableW(
+	    L"FWDIAGNOSE_JSON_CAPTURE_DIR",
+	    captureFolder.data(),
+	    static_cast<DWORD>(captureFolder.size()));
 	if (captureFolderLength != 0)
 	{
 		Check(captureFolderLength < captureFolder.size(), "FWDIAGNOSE_JSON_CAPTURE_DIR is too long.");
@@ -7072,6 +11486,23 @@ try
 		g_captureSink.folder = std::filesystem::absolute(captureFolder);
 		std::filesystem::create_directories(g_captureSink.folder);
 		Check(std::filesystem::is_empty(g_captureSink.folder), "FWDIAGNOSE_JSON_CAPTURE_DIR is not an empty folder.");
+	}
+
+	// FWDIAGNOSE_JSONL_CAPTURE_DIR names an empty folder for tests\Test-FwDiagnoseJsonSchemas.ps1 -JsonLinesPath
+	std::wstring jsonlCaptureFolder(32768, L'\0');
+	const auto jsonlCaptureFolderLength = GetEnvironmentVariableW(
+	    L"FWDIAGNOSE_JSONL_CAPTURE_DIR",
+	    jsonlCaptureFolder.data(),
+	    static_cast<DWORD>(jsonlCaptureFolder.size()));
+	if (jsonlCaptureFolderLength != 0)
+	{
+		Check(jsonlCaptureFolderLength < jsonlCaptureFolder.size(), "FWDIAGNOSE_JSONL_CAPTURE_DIR is too long.");
+		jsonlCaptureFolder.resize(jsonlCaptureFolderLength);
+		g_jsonlCaptureSink.folder = std::filesystem::absolute(jsonlCaptureFolder);
+		std::filesystem::create_directories(g_jsonlCaptureSink.folder);
+		Check(
+		    std::filesystem::is_empty(g_jsonlCaptureSink.folder),
+		    "FWDIAGNOSE_JSONL_CAPTURE_DIR is not an empty folder.");
 	}
 
 	using namespace winrt::Windows::Data::Json;
@@ -7521,6 +11952,7 @@ try
 	PackageAnalysis packages;
 	packages.packageIdRuleCount = 2;
 	packages.packageFamilyNameRuleCount = 3;
+	packages.missingPackageFamilyNameShapeRuleCount = 1;
 	// a rule missing both references appears in both lists
 	packages.missingPackageRules.push_back(
 	    {L"both-rule", L"Both rule", PackageReference::PackageId, L"S-1-15-2-999", L"both rule"});
@@ -7543,6 +11975,9 @@ try
 		Check(
 		    section.GetNamedNumber(L"missingPackageFamilyNameRuleCount") == 2,
 		    "Missing package family name count incorrect.");
+		Check(
+		    section.GetNamedNumber(L"missingPackageFamilyNameShapeRuleCount") == 1,
+		    "Missing package family name shape count incorrect.");
 		Check(!section.HasKey(L"diagnostics"), "Completed package analysis has diagnostics.");
 		Check(
 		    section.HasKey(L"missingPackageIdRules") == verbose &&
@@ -7567,6 +12002,7 @@ try
 		      L"missingPackageIdRuleCount",
 		      L"packageFamilyNameRuleCount",
 		      L"missingPackageFamilyNameRuleCount",
+		      L"missingPackageFamilyNameShapeRuleCount",
 		      L"missingPackageIdRules",
 		      L"missingPackageFamilyNameRules"})
 		{
@@ -7618,7 +12054,8 @@ try
 		     {L"packageIdRuleCount",
 		      L"missingPackageIdRuleCount",
 		      L"packageFamilyNameRuleCount",
-		      L"missingPackageFamilyNameRuleCount"})
+		      L"missingPackageFamilyNameRuleCount",
+		      L"missingPackageFamilyNameShapeRuleCount"})
 		{
 			Check(empty.GetNamedNumber(key) == 0, "Empty package analysis count not zero.");
 		}
@@ -8099,13 +12536,20 @@ try
 	Check(readRunStatus() == L"partial", "A run whose stores failed or were not collected not reported as partial.");
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
-	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::RanToEnd, L"analyze-rules-empty-access-denied", CaptureClass::Conformance);
-	// Batch C section 1.2: the run rule applies to every run, so a run with no results collected nothing and is failed
-	// (it was partial under the pre-Batch C rule, ITEM14-DESIGN.md section 2.6)
+	FinishTestReport(
+	    E_ACCESSDENIED,
+	    ReportRunOutcome::RanToEnd,
+	    L"analyze-rules-empty-access-denied",
+	    CaptureClass::Conformance);
+	// the run rule (JSON-OUTPUT.md, "Run"): a run with no results collected nothing and is failed
 	Check(readRunStatus() == L"failed", "A run with no results and a recorded failure was not reported as failed.");
 
 	InitializeProfileJsonReport(outputPath, {L"-analyze-rules"});
-	FinishTestReport(E_ACCESSDENIED, ReportRunOutcome::StoppedEarly, L"analyze-rules-empty-stopped-early", CaptureClass::Conformance);
+	FinishTestReport(
+	    E_ACCESSDENIED,
+	    ReportRunOutcome::StoppedEarly,
+	    L"analyze-rules-empty-stopped-early",
+	    CaptureClass::Conformance);
 	Check(readRunStatus() == L"failed", "A run that stopped early was not reported as failed.");
 
 	// -clean-rules: one action of each kind, with null and present fields, every outcome, and a keep choice
@@ -8515,11 +12959,17 @@ try
 		const bool clean = command == JsonCommand::CleanRules;
 		WriteFirewallProfileJson(completedProfile, command);
 		WriteFirewallRuleStatusJson(statusStore, 1, {}, command, RuleStatusAnalysis::Performed);
-		WriteRuleTextResolutionFailuresJson(statusStore, GetRuleTextResolutionFailures(statusStore.normalizedRules), command);
+		WriteRuleTextResolutionFailuresJson(
+		    statusStore,
+		    GetRuleTextResolutionFailures(statusStore.normalizedRules),
+		    command);
 		WriteApplicationAnalysisJson(statusStore, ApplicationAnalysis{}, command);
 		WritePackageAnalysisJson(statusStore, PackageAnalysis{}, command);
 		WriteUserOwnerAnalysisJson(statusStore, UserOwnerAnalysis{}, command);
-		WriteFilterRankingsJson(statusStore, FilterRankings{.limit = 10}, command);
+		if (!clean)
+		{
+			WriteFilterRankingsJson(statusStore, FilterRankings{.limit = 10}, command);
+		}
 		WriteDuplicateAnalysisJson(statusStore, DuplicateAnalysis{}, command);
 		if (clean)
 		{
@@ -8560,7 +13010,8 @@ try
 		writeCompletedResult(JsonCommand::AnalyzeRules);
 	};
 	Check(
-	    reportStatus(L"status-analyze-completed", CaptureClass::Conformance, {L"-analyze-rules"}, analyzeCompleted) == allCompleted,
+	    reportStatus(L"status-analyze-completed", CaptureClass::Conformance, {L"-analyze-rules"}, analyzeCompleted) ==
+	        allCompleted,
 	    "A fully exported -analyze-rules run is not completed.");
 	Check(
 	    ReadJsonReport(outputPath)
@@ -8589,7 +13040,12 @@ try
 	            .Size() == 0,
 	    "A -clean-rules result has a diagnostic.");
 	Check(
-	    reportStatus(L"status-analyze-exit-nonzero", CaptureClass::Conformance, {L"-analyze-rules"}, analyzeCompleted, 1) == runPartial,
+	    reportStatus(
+	        L"status-analyze-exit-nonzero",
+	        CaptureClass::Conformance,
+	        {L"-analyze-rules"},
+	        analyzeCompleted,
+	        1) == runPartial,
 	    "A nonzero exit code must make only the run partial.");
 	Check(
 	    reportStatus(
@@ -8621,7 +13077,11 @@ try
 	{
 		Check(
 		    reportStatus(
-		        std::format(L"status-analyze-gpo-load-{}", loadResult == E_ACCESSDENIED ? L"access-denied" : loadResult == E_PENDING ? L"pending" : L"file-not-found"),
+		        std::format(
+		            L"status-analyze-gpo-load-{}",
+		            loadResult == E_ACCESSDENIED ? L"access-denied"
+		            : loadResult == E_PENDING    ? L"pending"
+		                                         : L"file-not-found"),
 		        CaptureClass::Conformance,
 		        {L"-analyze-rules"},
 		        [&]()
@@ -8701,18 +13161,11 @@ try
 	    PackageNameKind::FamilyName,
 	    E_OUTOFMEMORY,
 	    AppContainerSidStep::ConvertSidToString};
-	for (const auto& sidFailure : {familySidFailure, fullSidFailure, convertSidFailure})
+	for (const auto& sidFailure : {familySidFailure, convertSidFailure})
 	{
 		const bool converted = sidFailure.step == AppContainerSidStep::ConvertSidToString;
-		PCWSTR scenarioId = L"status-analyze-sid-failure-full";
-		if (converted)
-		{
-			scenarioId = L"status-analyze-sid-failure-convert";
-		}
-		else if (sidFailure.kind == PackageNameKind::FamilyName)
-		{
-			scenarioId = L"status-analyze-sid-failure-family";
-		}
+		const PCWSTR scenarioId =
+		    converted ? L"status-analyze-sid-failure-convert" : L"status-analyze-sid-failure-family";
 		PackageAnalysis withSidFailure;
 		withSidFailure.sidFailures = {sidFailure};
 		// helper: writes packageAnalysis a second time for the store
@@ -8725,8 +13178,8 @@ try
 		        {
 			        analyzeCompleted();
 			        WritePackageAnalysisJson(statusStore, withSidFailure, JsonCommand::AnalyzeRules);
-		        }) == (sidFailure.kind == PackageNameKind::FamilyName ? resultPartial : allCompleted),
-		    "Only a family-name SID failure may make the result partial.");
+		        }) == resultPartial,
+		    "A family-name SID failure must make the result partial.");
 		// the diagnostic names the call that failed: ConvertSidToStringSidW, or the derivation as a whole
 		bool namesOperation = false;
 		const auto sidResult = ReadJsonReport(outputPath).GetNamedArray(L"results").GetAt(0).GetObject();
@@ -8812,12 +13265,11 @@ try
 	    true,
 	    {MakeShieldsUpJsonProfile(NET_FW_PROFILE2_PUBLIC, E_ACCESSDENIED, ShieldsUpObservation::Observed, false)});
 	// runs -analyze-rules with a Shields Up change and returns the report
-	const auto shieldsWithAnalyze =
-	    [&](const auto& writeAnalyze,
-	        const ShieldsUpChangeResult& change,
-	        int exitCode,
-	        std::wstring_view scenarioId,
-	        CaptureClass captureClass) -> JsonObject
+	const auto shieldsWithAnalyze = [&](const auto& writeAnalyze,
+	                                    const ShieldsUpChangeResult& change,
+	                                    int exitCode,
+	                                    std::wstring_view scenarioId,
+	                                    CaptureClass captureClass) -> JsonObject
 	{
 		InitializeProfileJsonReport(outputPath, {L"-analyze-rules", L"-enable-shields-up:public"});
 		writeAnalyze();
@@ -8827,7 +13279,11 @@ try
 		return ReadJsonReport(outputPath);
 	};
 	const auto shieldsReport = shieldsWithAnalyze(
-	    analyzeCompleted, shieldsSucceeded, 0, L"analyze-rules-with-shields-up-succeeded", CaptureClass::Conformance);
+	    analyzeCompleted,
+	    shieldsSucceeded,
+	    0,
+	    L"analyze-rules-with-shields-up-succeeded",
+	    CaptureClass::Conformance);
 	const auto shieldsResults = shieldsReport.GetNamedArray(L"results");
 	Check(shieldsResults.Size() == 2, "One result per command expected.");
 	const auto shieldsResult = shieldsResults.GetAt(1).GetObject();
@@ -8869,7 +13325,11 @@ try
 	    "A completed Shields Up change with a completed -analyze-rules must make the run completed.");
 
 	const auto failedShieldsReport = shieldsWithAnalyze(
-	    analyzeCompleted, shieldsFailed, E_ACCESSDENIED, L"analyze-rules-with-shields-up-failed", CaptureClass::Conformance);
+	    analyzeCompleted,
+	    shieldsFailed,
+	    E_ACCESSDENIED,
+	    L"analyze-rules-with-shields-up-failed",
+	    CaptureClass::Conformance);
 	const auto failedShieldsResults = failedShieldsReport.GetNamedArray(L"results");
 	Check(
 	    failedShieldsResults.Size() == 2 &&
@@ -9281,13 +13741,33 @@ try
 	        uncheckedEntry.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070008",
 	    "The unchecked application entry is incorrect.");
 
-	// SID failures: a family-name failure is an error that makes the section partial; a full-name failure
-	// is informational
-	for (const auto& sidFailure : {familySidFailure, fullSidFailure})
+	// SID failures: a full-name-only failure list is dropped by AnalyzePackageRules, leaving no diagnostics
+	// and a completed section; a family-name failure is an error that makes the section partial
 	{
-		const bool familyName = sidFailure.kind == PackageNameKind::FamilyName;
+		std::vector<NormalizedFirewallRule> noRules;
+		const PackageLookups emptyLookups{
+		    [](PCWSTR)
+		    {
+			    return false;
+		    },
+		    [](const NormalizedString&)
+		    {
+			    return false;
+		    }};
+		const auto fullOnlyAnalysis = AnalyzePackageRules(noRules, S_OK, emptyLookups, {fullSidFailure});
+		Check(fullOnlyAnalysis.sidFailures.empty(), "AnalyzePackageRules must drop a full-name-only SID failure list.");
+		WriteFirewallRuleStatusJson(statusStore, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
+		WritePackageAnalysisJson(statusStore, fullOnlyAnalysis, JsonCommand::AnalyzeRules);
+		const auto fullOnlySection = JsonReport::Active()
+		                                 .FindStore(JsonCommand::AnalyzeRules, FW_STORE_TYPE_LOCAL)
+		                                 .GetNamedObject(L"packageAnalysis");
+		Check(
+		    fullOnlySection.GetNamedString(L"status") == L"completed" && !fullOnlySection.HasKey(L"diagnostics"),
+		    "A full-name-only SID failure must produce a completed packageAnalysis with no diagnostics key.");
+	}
+	{
 		PackageAnalysis withSidFailure;
-		withSidFailure.sidFailures = {sidFailure};
+		withSidFailure.sidFailures = {familySidFailure};
 		WriteFirewallRuleStatusJson(statusStore, 0, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
 		WritePackageAnalysisJson(statusStore, withSidFailure, JsonCommand::AnalyzeRules);
 		const auto sidSection = JsonReport::Active()
@@ -9295,23 +13775,24 @@ try
 		                            .GetNamedObject(L"packageAnalysis");
 		const auto sidDiagnostics = sidSection.GetNamedArray(L"diagnostics");
 		Check(
-		    sidSection.GetNamedString(L"status") == (familyName ? L"partial" : L"completed") &&
-		        sidDiagnostics.Size() == 1 &&
+		    sidSection.GetNamedString(L"status") == L"partial" && sidDiagnostics.Size() == 1 &&
 		        keysInOrder(
 		            PrettifyJson(sidSection),
-		            {L"status", L"missingPackageFamilyNameRuleCount", L"diagnostics"}),
-		    "The package section status for a SID failure is incorrect.");
+		            {L"status",
+		             L"missingPackageFamilyNameRuleCount",
+		             L"missingPackageFamilyNameShapeRuleCount",
+		             L"diagnostics"}),
+		    "The package section status for a family-name SID failure is incorrect.");
 		const auto sidDiagnostic = sidDiagnostics.GetAt(0).GetObject();
 		const auto sidSubject = sidDiagnostic.GetNamedObject(L"subject");
 		Check(
-		    sidDiagnostic.GetNamedString(L"severity") == (familyName ? L"error" : L"info") &&
+		    sidDiagnostic.GetNamedString(L"severity") == L"error" &&
 		        sidDiagnostic.GetNamedString(L"code") == L"app_container_sid_not_derived" &&
 		        sidDiagnostic.GetNamedString(L"operation") == L"DeriveAppContainerSidFromAppContainerName" &&
 		        sidDiagnostic.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x80070057" &&
 		        sidSubject.GetNamedString(L"property") == L"installedPackages" &&
-		        sidSubject.GetNamedString(familyName ? L"packageFamilyName" : L"packageFullName") ==
-		            sidFailure.packageName &&
-		        !sidSubject.HasKey(familyName ? L"packageFullName" : L"packageFamilyName"),
+		        sidSubject.GetNamedString(L"packageFamilyName") == familySidFailure.packageName &&
+		        !sidSubject.HasKey(L"packageFullName"),
 		    "The app_container_sid_not_derived diagnostic is incorrect.");
 	}
 	// helper: rewrites the same store's sections in a loop
@@ -9353,10 +13834,20 @@ try
 	TestRollUpJsonStoreStatus();
 	TestDerivationFailureSectionsProductionOrderJson(outputPath);
 	TestInboundUserResolutionJson(outputPath);
+	TestUserAnalysisConsoleAndJsonAgree(outputPath);
+	TestCleanRulesInboundExcludedDeletedJson(outputPath);
 	// Batch C scenarios run last so the numbering of the earlier captures stays comparable with the base
 	TestWfpJsonEarlyFailure(outputPath, true);
 	TestBatchCWfpFailureScenarios(outputPath);
 	TestBatchCPackageAndShieldsUpScenarios(outputPath);
+	TestCleanRulesRemainingDuplicatesJson(outputPath);
+	TestCleanRulesMissingPackageJson(outputPath);
+	TestPackageFamilyNameVerboseListKeptJson(outputPath);
+	TestWfpDriverGroupingAndResolutionJson(outputPath);
+	TestCommandLineParsing();
+	TestCommandLineCreatesNoFile(outputPath);
+	// Batch 6B live-event JSON tests run last so captures 0001..0164 remain byte-identical to Batch 6A
+	TestBatch6BEventJson();
 
 	// every report the collection sink copied is in the folder, and nothing else; none when it is not set
 	if (g_captureSink.folder.empty())
@@ -9366,11 +13857,30 @@ try
 	else
 	{
 		const auto captured = std::distance(
-		    std::filesystem::directory_iterator(g_captureSink.folder), std::filesystem::directory_iterator{});
+		    std::filesystem::directory_iterator(g_captureSink.folder),
+		    std::filesystem::directory_iterator{});
 		Check(
 		    captured == static_cast<std::ptrdiff_t>(g_captureSink.written),
 		    "The capture folder does not hold exactly the reports the tests captured.");
 		std::printf("Captured %u reports in %ls.\n", g_captureSink.written, g_captureSink.folder.c_str());
+	}
+
+	if (g_jsonlCaptureSink.folder.empty())
+	{
+		Check(g_jsonlCaptureSink.written == 0, "JSONL streams were captured with no JSONL capture folder.");
+	}
+	else
+	{
+		const auto capturedJsonl = std::distance(
+		    std::filesystem::directory_iterator(g_jsonlCaptureSink.folder),
+		    std::filesystem::directory_iterator{});
+		Check(
+		    capturedJsonl == static_cast<std::ptrdiff_t>(g_jsonlCaptureSink.written),
+		    "The JSONL capture folder does not hold exactly the streams the tests captured.");
+		std::printf(
+		    "Captured %u JSONL streams in %ls.\n",
+		    g_jsonlCaptureSink.written,
+		    g_jsonlCaptureSink.folder.c_str());
 	}
 
 	// every object a test wrote must have a key order that lists all its keys, so a new key cannot fall back to
@@ -9384,9 +13894,10 @@ try
 	}
 	Check(keyOrderDrift.empty(), "PrettifyJson wrote an object whose keys its key order does not list.");
 
-	std::printf("Profile, rule-status, application-analysis, package-analysis, SID-owner-analysis, filter-ranking, "
-	            "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, package inventory/reference, "
-	            "WFP analysis, result-status, and key-order JSON tests passed.\n");
+	std::printf(
+	    "Profile, rule-status, application-analysis, package-analysis, SID-owner-analysis, filter-ranking, "
+	    "duplicate-analysis, -clean-rules, package-identity, inbound-analysis, package inventory/reference, "
+	    "WFP analysis, result-status, and key-order JSON tests passed.\n");
 	return 0;
 }
 catch (const std::exception& ex)

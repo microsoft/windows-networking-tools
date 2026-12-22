@@ -21,12 +21,12 @@ struct RuleStatusCategory
 
 struct RuleStatusCategories
 {
-	RuleStatusCategory partiallyIgnored{L"partially_ignored", {}};
-	RuleStatusCategory ignored{L"ignored", {}};
-	RuleStatusCategory parsingError{L"parsing_error", {}};
-	RuleStatusCategory semanticError{L"semantic_error", {}};
-	RuleStatusCategory runtimeError{L"runtime_error", {}};
-	RuleStatusCategory unknown{L"unknown", {}};
+	RuleStatusCategory partiallyIgnored{.name = L"partially_ignored", .rules = {}};
+	RuleStatusCategory ignored{.name = L"ignored", .rules = {}};
+	RuleStatusCategory parsingError{.name = L"parsing_error", .rules = {}};
+	RuleStatusCategory semanticError{.name = L"semantic_error", .rules = {}};
+	RuleStatusCategory runtimeError{.name = L"runtime_error", .rules = {}};
+	RuleStatusCategory unknown{.name = L"unknown", .rules = {}};
 };
 
 // one store's rule-status analysis; the categories point at the analyzed rules, which must outlive the result and
@@ -50,10 +50,14 @@ struct RuleStatusConsoleLines
 	std::vector<std::wstring> unknown;
 };
 
-// These stores deny read/write access, even to Administrators
-// -clean-rules opens them read-only to report issues, but cannot delete rules from them
+// These stores deny read/write access, even to Administrators;
+// -clean-rules opens them read-only and skips them without analysis
 bool
 StoreAllowsOnlyReadAccess(FW_STORE_TYPE store_type) noexcept;
+
+// explains why findings in a read-only store under -analyze-rules remain after -clean-rules
+std::wstring
+GetReadOnlyStoreNote(PCSTR storeTypeString);
 
 // A store that does not exist on this system is not a failure: it simply has no rules
 bool

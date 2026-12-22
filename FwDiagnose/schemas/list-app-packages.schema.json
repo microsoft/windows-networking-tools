@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/list-app-packages.schema.json",
   "title": "FwDiagnose JSON report: list_app_packages data",
-  "description": "The data of a list_app_packages result: the installed-package inventory, defined in analyze-app-package-rules.schema.json. Results are created lazily, so data is {} only when the run was interrupted before the inventory was written; resultStatus allows that only with result status failed.",
+  "description": "The data of a list_app_packages result: the installed-package inventory. Results are created lazily, so data is {} only when the run was interrupted before the inventory was written; resultStatus allows that only with result status failed.",
   "$defs": {
     "verbose": {
       "description": "No verbose-only members."
@@ -47,9 +47,184 @@
       "type": "object",
       "properties": {
         "inventory": {
-          "$ref": "analyze-app-package-rules.schema.json#/$defs/inventory"
+          "$ref": "#/$defs/inventory"
         }
       },
+      "additionalProperties": false
+    },
+    "inventory": {
+      "description": "The installed app packages. completed: nothing failed (diagnostics are info only); partial: some packages were collected and a family-name SID or the enumeration failed; failed: enumeration failed and no package was collected. A failed derivation keeps the raw name and writes the SID as null.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed"
+          ]
+        },
+        "packageCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "packages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/package"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "packageCount",
+        "packages",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "diagnostics": {
+                "items": {
+                  "properties": {
+                    "severity": {
+                      "const": "info"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "partial",
+                  "failed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "diagnostics": {
+                "contains": {
+                  "properties": {
+                    "severity": {
+                      "const": "error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "packageCount": {
+                "const": 0
+              },
+              "packages": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "package": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "object",
+          "properties": {
+            "major": {
+              "$ref": "common.schema.json#/$defs/count"
+            },
+            "minor": {
+              "$ref": "common.schema.json#/$defs/count"
+            },
+            "build": {
+              "$ref": "common.schema.json#/$defs/count"
+            },
+            "revision": {
+              "$ref": "common.schema.json#/$defs/count"
+            }
+          },
+          "required": [
+            "major",
+            "minor",
+            "build",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        "architecture": {
+          "type": "string"
+        },
+        "resourceId": {
+          "description": "Empty for a main package.",
+          "type": "string"
+        },
+        "publisher": {
+          "type": "string"
+        },
+        "publisherId": {
+          "type": "string"
+        },
+        "fullName": {
+          "type": "string"
+        },
+        "fullNameSid": {
+          "description": "null when the SID could not be derived from the full name; that failure is an info diagnostic.",
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "familyName": {
+          "type": "string"
+        },
+        "familyNameSid": {
+          "description": "null when the SID could not be derived from the family name; that failure is an error diagnostic.",
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "architecture",
+        "resourceId",
+        "publisher",
+        "publisherId",
+        "fullName",
+        "fullNameSid",
+        "familyName",
+        "familyNameSid"
+      ],
       "additionalProperties": false
     }
   }

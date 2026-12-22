@@ -30,6 +30,7 @@
 #include "AppContainers.h"
 #include "AppPackageReferenceAnalysis.h"
 #include "InboundProfileAnalysis.h"
+#include "RuleTargetAnalysis.h"
 #include "ShieldsUpChange.h"
 
 #include "ctWmiInstance.hpp"
@@ -275,7 +276,9 @@ RankRulesByFilterCounts(const FirewallPolicyObjects& policy, JsonCommand command
 	    VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary,
 	    [](const NormalizedString& rule_name)
 	    {
-		    return FilterCounts{CountFiltersByName(rule_name), CountFilterConditionsByName(rule_name)};
+		    return FilterCounts{
+		        .filterCount = CountFiltersByName(rule_name),
+		        .filterConditionCount = CountFilterConditionsByName(rule_name)};
 	    });
 	if (FAILED(rankings.filtersLoadResult))
 	{
@@ -328,11 +331,13 @@ static void
 CheckForMissingAppPackage(FirewallPolicyObjects& policy, JsonCommand command)
 {
 	const PackageLookups lookups{
-	    [](PCWSTR package_sid)
+	    .packageIdExists =
+	        [](PCWSTR package_sid)
 	    {
 		    return std::get<1>(FindPackageSid(package_sid)) != AppContainerName::None;
 	    },
-	    [](const NormalizedString& package_family_name)
+	    .packageFamilyNameExists =
+	        [](const NormalizedString& package_family_name)
 	    {
 		    return std::get<1>(FindPackageFamilyName(package_family_name)) != AppContainerName::None;
 	    }};
@@ -344,10 +349,58 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy, JsonCommand command)
 		RecordOperationFailure(analysis.packagesLoadResult);
 	}
 
+	std::vector<AppPackageRuleInput> inputs;
+	inputs.reserve(policy.normalizedRules.size());
+	for (const auto& rule : policy.normalizedRules)
+	{
+		const auto package_family_name = rule.PackageFamilyName();
+		AppPackageRuleInput input;
+		input.ruleId = rule.fw_rule->wszRuleId ? std::optional<std::wstring>(rule.fw_rule->wszRuleId) : std::nullopt;
+		input.classificationName = rule.rule_name.value;
+		input.displayName = rule.GetRuleNameForConsole();
+		if (package_family_name && package_family_name[0] != L'\0')
+		{
+			input.packageFamilyName = package_family_name;
+		}
+		if (rule.fw_rule->wszPackageId)
+		{
+			input.packageId = rule.fw_rule->wszPackageId;
+		}
+		inputs.emplace_back(std::move(input));
+	}
+	const auto referenceAnalysis = GetAppPackageReferenceAnalysis(inputs);
+
 	WritePackageAnalysisJson(policy, analysis, command);
+	WritePackageReferenceAnalysisJson(policy, referenceAnalysis, command);
+	const auto output = VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary;
+	std::printf("%ls", PrintPackageAnalysis(analysis, output, &referenceAnalysis).c_str());
+	std::printf("%ls", PrintAppPackageReferenceLines(referenceAnalysis, output).c_str());
+}
+
+static void
+CheckRuleTargets(const FirewallPolicyObjects& policy, JsonCommand command)
+{
+	const auto analysis = AnalyzeRuleTargets(policy.normalizedRules);
+	WriteUserAnalysisJson(policy, analysis, command);
+	std::printf("%ls", PrintRuleTargetAnalysis(analysis).c_str());
+}
+
+static void
+CheckInboundProfiles(const FirewallPolicyObjects& policy, JsonCommand command, bool& equivalenceNotePrinted)
+{
+	const auto analysis = AnalyzeInboundProfiles(policy.normalizedRules);
+	WriteInboundProfileAnalysisJson(policy, analysis, command);
+	const bool showNote = !equivalenceNotePrinted && analysis.totalRuleCount > 0;
+	if (showNote)
+	{
+		equivalenceNotePrinted = true;
+	}
 	std::printf(
 	    "%ls",
-	    PrintPackageAnalysis(analysis, VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
+	    PrintInboundProfileAnalysis(
+	        analysis,
+	        VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary,
+	        showNote)
 	        .c_str());
 }
 
@@ -405,7 +458,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy, JsonCommand comma
 				    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 			}
 			print_unresolved_profile(sid_string);
-			return LocalProfileNameError{UserOwnerResolveFailure::InvalidSidString, HRESULT_FROM_WIN32(gle)};
+			return LocalProfileNameError{
+			    .step = UserOwnerResolveFailure::InvalidSidString,
+			    .error = HRESULT_FROM_WIN32(gle)};
 		}
 
 		DWORD localUserOwnerNameSize = 0;
@@ -443,7 +498,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy, JsonCommand comma
 						    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 					}
 					print_unresolved_profile(sid_string);
-					return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
+					return LocalProfileNameError{
+					    .step = UserOwnerResolveFailure::AccountLookupFailed,
+					    .error = HRESULT_FROM_WIN32(gle)};
 				}
 
 				// on success, the sizes exclude the null terminator that the first call included
@@ -480,7 +537,9 @@ CheckUnresolvedUserAccountRules(FirewallPolicyObjects& policy, JsonCommand comma
 					    static_cast<uint32_t>(HRESULT_FROM_WIN32(gle)));
 				}
 				print_unresolved_profile(sid_string);
-				return LocalProfileNameError{UserOwnerResolveFailure::AccountLookupFailed, HRESULT_FROM_WIN32(gle)};
+				return LocalProfileNameError{
+				    .step = UserOwnerResolveFailure::AccountLookupFailed,
+				    .error = HRESULT_FROM_WIN32(gle)};
 			}
 		}
 		else
@@ -792,92 +851,6 @@ try
 }
 CATCH_RETURN()
 
-//
-// AnalyzeFirewallRulesReferencingAppPackages
-//
-// Reports package inventory separately and classifies each collected firewall store without using installed
-// inventory to decide rule-reference categories.
-//
-// Returns:
-//   S_OK after the configured stores have been processed; failures are recorded by store collection.
-//
-HRESULT
-AnalyzeFirewallRulesReferencingAppPackages()
-{
-	WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), JsonCommand::AnalyzeAppPackageRules);
-
-	for (auto& policy : g_policy_objects)
-	{
-		if (StoreFailedToLoad(policy))
-		{
-			PrintStoreLoadFailure(policy);
-			WriteAppPackageReferenceStoreJson(policy, nullptr, JsonCommand::AnalyzeAppPackageRules);
-			continue;
-		}
-		if (policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-		{
-			WriteAppPackageReferenceStoreJson(policy, nullptr, JsonCommand::AnalyzeAppPackageRules);
-			continue;
-		}
-
-		std::vector<AppPackageRuleInput> inputs;
-		inputs.reserve(policy.normalizedRules.size());
-		for (const auto& rule : policy.normalizedRules)
-		{
-			const auto package_family_name = rule.PackageFamilyName();
-			AppPackageRuleInput input;
-			input.ruleId = rule.fw_rule->wszRuleId ? std::optional<std::wstring>(rule.fw_rule->wszRuleId) : std::nullopt;
-			input.classificationName = rule.rule_name.value;
-			if (package_family_name && package_family_name[0] != L'\0')
-			{
-				input.packageFamilyName = package_family_name;
-			}
-			if (rule.fw_rule->wszPackageId)
-			{
-				input.packageId = rule.fw_rule->wszPackageId;
-			}
-			inputs.emplace_back(std::move(input));
-		}
-
-		const auto analysis = GetAppPackageReferenceAnalysis(inputs);
-		WriteAppPackageReferenceStoreJson(policy, &analysis, JsonCommand::AnalyzeAppPackageRules);
-
-		if (analysis.packageFamilyName.rules.empty() && analysis.packageIdWithoutFamilyName.rules.empty() &&
-		    analysis.packageLikeName.rules.empty())
-		{
-			continue;
-		}
-
-		const auto print_category = [&](PCWSTR description, const AppPackageReferenceCategoryResult& category)
-		{
-			wprintf(
-			    L"*** Firewall Rules in %hs Store %ws [%zu rules] ***\n",
-			    policy.store_type_string,
-			    description,
-			    category.rules.size());
-			if (VerboseOutputEnabled())
-			{
-				for (const auto& rule : category.rules)
-				{
-					wprintf(
-					    L"  RuleId: %ws\n",
-					    GetEscapedConsoleText(rule.ruleId.has_value() ? rule.ruleId->c_str() : L"").c_str());
-				}
-				wprintf(L"\n\n");
-			}
-		};
-
-		wprintf(L"\n\n");
-		print_category(L"with a Package Family Name", analysis.packageFamilyName);
-		print_category(L"with a Package ID and no Package Family Name", analysis.packageIdWithoutFamilyName);
-		print_category(
-		    L"without a Package ID or Package Family Name but a Firewall name that looks like a package-name",
-		    analysis.packageLikeName);
-	}
-
-	return S_OK;
-}
-
 static std::string
 PrintFirewallAction(const std::optional<int32_t>& value)
 {
@@ -1160,7 +1133,7 @@ ProcessFirewallPolicy(JsonCommand command) noexcept
 			    "    Allow User Ports: %hs\n"
 			    "    Allow Unicast Response To Multicast: %hs\n",
 			    data.name.has_value() ? data.name->c_str() : L"Unavailable",
-			    data.enabled.has_value() ? std::to_wstring(*data.enabled).c_str() : L"Unavailable",
+			    GetFirewallProfileEnabledConsoleText(data.enabled).c_str(),
 			    data.blockAllInboundTraffic.has_value() ? (*data.blockAllInboundTraffic ? "Enabled" : "Disabled")
 			                                            : "Unavailable",
 			    PrintFirewallAction(data.defaultInboundAction).c_str(),
@@ -1211,6 +1184,7 @@ void
 ProcessFirewallRules()
 {
 	const auto command = CleanBrokenRulesEnabled() ? JsonCommand::CleanRules : JsonCommand::AnalyzeRules;
+	bool inboundEquivalenceNotePrinted = false;
 	for (auto& policy : g_policy_objects)
 	{
 		// cannot directly modify MDM or GP rules locally
@@ -1306,6 +1280,11 @@ ProcessFirewallRules()
 				continue;
 			}
 
+			if (!CleanBrokenRulesEnabled() && StoreAllowsOnlyReadAccess(policy.store_type))
+			{
+				std::printf("%ls", GetReadOnlyStoreNote(policy.store_type_string).c_str());
+			}
+
 			ChronoTimer timer;
 			timer.start("SortRulesByName");
 			SortRulesByName(policy.normalizedRules);
@@ -1335,6 +1314,15 @@ ProcessFirewallRules()
 			details::CheckForMissingAppPackage(policy, command);
 			timer.end();
 
+			if (VerboseOutputEnabled())
+			{
+				std::printf("\n");
+			}
+			step = L"check_rule_targets";
+			timer.start("CheckRuleTargets");
+			details::CheckRuleTargets(policy, command);
+			timer.end();
+
 			if (CleanBrokenRulesEnabled())
 			{
 				std::printf("\n");
@@ -1342,6 +1330,20 @@ ProcessFirewallRules()
 				step = L"delete_missing_application_rules";
 				DeleteMissingAppRules(
 				    policy.normalizedRules,
+				    std::wcin,
+				    [&policy](PCWSTR ruleId)
+				    {
+					    return g_FWDeleteFirewallRule(policy.store_handle, ruleId);
+				    },
+				    cleanup);
+
+				std::printf("\n");
+				step = L"delete_missing_package_rules";
+				DeleteMissingPackageRules(
+				    policy.normalizedRules,
+				    GetAppPackagesLoadResult(),
+				    &GetAppContainerCoverage,
+				    &CheckPackageFamilyInstalled,
 				    std::wcin,
 				    [&policy](PCWSTR ruleId)
 				    {
@@ -1378,38 +1380,62 @@ ProcessFirewallRules()
 				    cleanup);
 			}
 
-			if (VerboseOutputEnabled())
+			if (!CleanBrokenRulesEnabled())
 			{
-				std::printf("\n");
-			}
+				if (VerboseOutputEnabled())
+				{
+					std::printf("\n");
+				}
 
-			step = L"rank_filters";
-			timer.start("RankRulesByFilterCounts");
-			details::RankRulesByFilterCounts(policy, command);
-			timer.end();
+				step = L"rank_filters";
+				timer.start("RankRulesByFilterCounts");
+				details::RankRulesByFilterCounts(policy, command);
+				timer.end();
+			}
 
 			step = L"check_duplicates";
 			timer.start("Counting duplicate rules");
-			const auto duplicateRules = details::CheckForDuplicateRules(policy, command);
-			timer.end();
+			bool hadDuplicates = false;
+			{
+				const auto duplicateRules = details::CheckForDuplicateRules(policy, command);
+				timer.end();
+				hadDuplicates = !duplicateRules.duplicateSets.empty();
+
+				if (CleanBrokenRulesEnabled())
+				{
+					std::printf("\n");
+					step = L"delete_duplicates";
+					DeleteDuplicateRules(
+					    duplicateRules,
+					    std::wcin,
+					    [&policy](PCWSTR ruleId)
+					    {
+						    return g_FWDeleteFirewallRule(policy.store_handle, ruleId);
+					    },
+					    cleanup);
+				}
+			}
 
 			if (CleanBrokenRulesEnabled())
 			{
-				std::printf("\n");
-				step = L"delete_duplicates";
-				DeleteDuplicateRules(
-				    duplicateRules,
-				    std::wcin,
-				    [&policy](PCWSTR ruleId)
-				    {
-					    return g_FWDeleteFirewallRule(policy.store_handle, ruleId);
-				    },
-				    cleanup);
+				if (hadDuplicates)
+				{
+					const auto remaining = AnalyzeDuplicateRules(policy.normalizedRules);
+					cleanup.remainingDuplicates = RemainingDuplicateCounts{
+					    .setCount = remaining.duplicateSets.size(),
+					    .ruleCount = remaining.duplicateRuleCount};
+					std::printf("%ls", PrintRemainingDuplicates(cleanup.remainingDuplicates).c_str());
+				}
 				// a failure writing it is not reported again as an interrupted cleanup
 				cleanup_started = false;
 				step = L"write_cleanup";
 				WriteCleanupJson(policy, cleanup, JsonCommand::CleanRules, S_OK);
 			}
+
+			step = L"check_inbound_profiles";
+			timer.start("CheckInboundProfiles");
+			details::CheckInboundProfiles(policy, command, inboundEquivalenceNotePrinted);
+			timer.end();
 		}
 		catch (const wil::ResultException& ex)
 		{
@@ -1423,97 +1449,6 @@ ProcessFirewallRules()
 			std::printf(" -- an unexpected error occurred in %ls: %s -- \n", step, ex.what());
 			RecordOperationFailure(wil::ResultFromCaughtException());
 			writeInterruptedCleanup(wil::ResultFromCaughtException());
-			writeInterruptedStore(wil::ResultFromCaughtException(), ex.what());
-		}
-	}
-}
-
-void
-ProcessInboundRules()
-{
-	for (auto& policy : g_policy_objects)
-	{
-		// the step that was running, for the console and the JSON report when an exception stops this store's analysis
-		PCWSTR step = L"analyze_inbound_profiles";
-		// writes the store_analysis_interrupted diagnostic when an exception stops this store's analysis
-		const auto writeInterruptedStore = [&](HRESULT error, PCSTR detail) noexcept
-		{
-			try
-			{
-				WriteStoreInterruptedJson(policy, JsonCommand::AnalyzeInboundRules, step, error, detail);
-			}
-			catch (...)
-			{
-				RecordOperationFailure(wil::ResultFromCaughtException());
-			}
-		};
-
-		try
-		{
-			std::wstring banner_header;
-			banner_header.insert(banner_header.begin(), g_minimumBannerSize, L'*');
-
-			auto banner_output = wil::str_printf<std::wstring>(
-			    L"Analyzing rules allowing Inbound connectivity in the %hs Firewall Policy Store",
-			    policy.store_type_string);
-			const size_t prefix_spaces =
-			    banner_header.size() > banner_output.size() ? (banner_header.size() - banner_output.size()) / 2 : 0;
-			banner_output.insert(0, prefix_spaces, L' ');
-
-			if (banner_output.size() > banner_header.size())
-			{
-				banner_header.insert(banner_header.end(), banner_output.size() - banner_header.size(), L'*');
-			}
-			std::printf(
-			    "\n"
-			    "%ls\n"
-			    "%ls\n"
-			    "%ls\n",
-			    banner_header.c_str(),
-			    banner_output.c_str(),
-			    banner_header.c_str());
-
-			if (StoreFailedToLoad(policy))
-			{
-				PrintStoreLoadFailure(policy);
-				WriteInboundStoreUnavailableJson(policy, JsonCommand::AnalyzeInboundRules);
-				continue;
-			}
-
-			ChronoTimer timer;
-			timer.start("AnalyzeInboundProfiles");
-			// a store that is not present has no rules, and is reported with zero counts
-			const auto inbound_rule_analysis = AnalyzeInboundProfiles(policy.normalizedRules);
-			timer.end();
-
-			step = L"print_inbound_analysis";
-			timer.start("PrintInboundProfileAnalysis");
-			std::printf(
-			    "%ls",
-			    PrintInboundProfileAnalysis(
-			        inbound_rule_analysis,
-			        VerboseOutputEnabled() ? AnalysisOutput::Verbose : AnalysisOutput::Summary)
-			        .c_str());
-			timer.end();
-
-			step = L"write_inbound_analysis";
-			WriteInboundProfileAnalysisJson(policy, inbound_rule_analysis, JsonCommand::AnalyzeInboundRules);
-			step = L"report_rule_text_failures";
-			details::ReportRuleTextResolutionFailures(
-			    policy,
-			    JsonCommand::AnalyzeInboundRules,
-			    PropertyFailureScope::PackageIdAndLocalUserOwner);
-		}
-		catch (const wil::ResultException& ex)
-		{
-			std::printf(" -- an error occurred in %ls (0x%08X) -- \n", step, static_cast<uint32_t>(ex.GetErrorCode()));
-			RecordOperationFailure(ex.GetErrorCode());
-			writeInterruptedStore(ex.GetErrorCode(), nullptr);
-		}
-		catch (const std::exception& ex)
-		{
-			std::printf(" -- an unexpected error occurred in %ls: %s -- \n", step, ex.what());
-			RecordOperationFailure(wil::ResultFromCaughtException());
 			writeInterruptedStore(wil::ResultFromCaughtException(), ex.what());
 		}
 	}

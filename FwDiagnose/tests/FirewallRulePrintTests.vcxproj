@@ -107,6 +107,7 @@
     <ClCompile Include="..\FilterRanking.cpp" />
     <ClCompile Include="..\DuplicateAnalysis.cpp" />
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
+    <ClCompile Include="..\RuleTargetAnalysis.cpp" />
     <ClCompile Include="..\AppPackageReferenceAnalysis.cpp" />
     <ClCompile Include="..\WfpAnalysis.cpp" />
     <ClCompile Include="..\ShieldsUpChange.cpp" />
@@ -120,6 +121,7 @@
     <ClInclude Include="..\FilterRanking.h" />
     <ClInclude Include="..\DuplicateAnalysis.h" />
     <ClInclude Include="..\InboundProfileAnalysis.h" />
+    <ClInclude Include="..\RuleTargetAnalysis.h" />
     <ClInclude Include="..\AppPackageReferenceAnalysis.h" />
     <ClInclude Include="..\WfpAnalysis.h" />
     <ClInclude Include="..\WfpCounters.h" />

@@ -80,6 +80,10 @@ struct ShieldsUpChangeResult
 std::string
 GetFirewallProfileConsoleName(uint32_t profileBitmask);
 
+// the console text of a profile's Enabled setting, as the Windows Firewall UI words it
+std::wstring
+GetFirewallProfileEnabledConsoleText(const std::optional<int32_t>& enabled);
+
 // Sets every profile, in order, through setter. When policyError is a failure, setter is never called and every
 // profile is Failed with the CreatePolicy operation and that error. Every observation is NotCollected.
 ShieldsUpChangeResult

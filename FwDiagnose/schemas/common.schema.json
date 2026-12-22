@@ -20,21 +20,143 @@
       "minimum": 0,
       "maximum": 4294967295
     },
+    "uint16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "nullableInt32": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/int32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableUint16": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/uint16"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nullableUint32": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/uint32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "uint64String": {
       "description": "An unsigned 64-bit integer written as a decimal string: 0 through 18446744073709551615, with no leading zeros.",
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]{1}|1844674407370955161[0-4]|18446744073709551615)$"
+    },
+    "nullableUint64String": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/uint64String"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "guid": {
       "description": "A GUID in registry format: braces and uppercase hex digits.",
       "type": "string",
       "pattern": "^\\{[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}\\}$"
     },
+    "nullableGuid": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/guid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "timestamp": {
       "description": "A UTC time with milliseconds. The pattern is enforced; format is an annotation only.",
       "type": "string",
       "format": "date-time",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "nullableTimestamp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/timestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "eventStopReason": {
+      "description": "Why a live event capture session stopped.",
+      "enum": [
+        "ctrl_c",
+        "ctrl_break",
+        "console_close",
+        "logoff",
+        "shutdown",
+        "error",
+        "api_stop"
+      ]
+    },
+    "eventCaptureMetadata": {
+      "description": "Capture session metadata for a live event command result.",
+      "type": "object",
+      "properties": {
+        "startedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "stopReason": {
+          "$ref": "#/$defs/eventStopReason"
+        },
+        "eventCount": {
+          "$ref": "#/$defs/count"
+        },
+        "droppedCount": {
+          "$ref": "#/$defs/count"
+        },
+        "etwLostCount": {
+          "$ref": "#/$defs/count"
+        },
+        "diagnosticCount": {
+          "$ref": "#/$defs/count"
+        },
+        "abandonedOnCloseCount": {
+          "$ref": "#/$defs/count"
+        },
+        "contextCollectedAt": {
+          "$ref": "#/$defs/nullableTimestamp"
+        }
+      },
+      "required": [
+        "startedAt",
+        "finishedAt",
+        "stopReason",
+        "eventCount",
+        "droppedCount",
+        "etwLostCount",
+        "diagnosticCount",
+        "abandonedOnCloseCount",
+        "contextCollectedAt"
+      ],
+      "additionalProperties": false
     },
     "hex32": {
       "type": "string",
@@ -108,7 +230,21 @@
         "firewall_admin_access_denied",
         "local_profile_name_not_resolved",
         "package_id_not_derived",
-        "local_user_owner_not_resolved"
+        "local_user_owner_not_resolved",
+        "missing_package_not_confirmed",
+        "wfp_callout_driver_display_name_unavailable",
+        "wfp_callout_driver_image_path_unavailable",
+        "events_dropped",
+        "etw_events_lost",
+        "event_capture_callback_failed",
+        "event_writer_failed",
+        "event_timestamp_invalid",
+        "wfp_event_user_not_resolved",
+        "wfp_event_filter_not_found",
+        "wfp_event_sublayer_not_found",
+        "etw_property_read_failed",
+        "etw_property_parse_failed",
+        "etw_property_not_set"
       ]
     },
     "diagnostic": {
@@ -314,17 +450,16 @@
                   "check_rule_status",
                   "check_missing_applications",
                   "check_missing_packages",
+                  "check_rule_targets",
                   "delete_missing_application_rules",
+                  "delete_missing_package_rules",
                   "check_user_owners",
                   "delete_user_owner_rules",
                   "rank_filters",
                   "check_duplicates",
                   "delete_duplicates",
                   "write_cleanup",
-                  "analyze_inbound_profiles",
-                  "print_inbound_analysis",
-                  "write_inbound_analysis",
-                  "report_rule_text_failures"
+                  "check_inbound_profiles"
                 ]
               },
               "subject": {
@@ -1069,16 +1204,14 @@
               },
               "operation": {
                 "enum": [
-                  "parse_arguments",
                   "list_app_packages",
-                  "analyze_app_package_rules",
                   "load_configuration",
                   "remove_wfp_callout_filters",
                   "clean_rules",
                   "analyze_rules",
-                  "analyze_inbound_rules",
                   "change_shields_up",
                   "analyze_wfp",
+                  "listen_events",
                   "listen_wfp_events",
                   "listen_tcpip_events"
                 ]
@@ -1099,8 +1232,620 @@
               "error"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "missing_package_not_confirmed"
+              }
+            }
+          },
+          "then": {
+            "description": "Info diagnostic summarizing rules flagged by package analysis that were not offered for deletion, or withheld at the pre-deletion re-check. error is present only when the coverage probe failed with an HRESULT.",
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "const": "delete_missing_package_rules"
+              },
+              "subject": {
+                "$ref": "#/$defs/packageNotConfirmedSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_callout_driver_display_name_unavailable"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the SCM call that failed, or resolve_display_name when resolving an @-prefixed display name string resource failed.",
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "enum": [
+                  "OpenSCManagerW",
+                  "OpenServiceW",
+                  "QueryServiceConfigW",
+                  "resolve_display_name"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/driverSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_callout_driver_image_path_unavailable"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is QueryServiceConfigW when querying the service failed, EnumDeviceDrivers when enumerating or matching loaded drivers failed, or normalize_image_path when a reported path could not be normalized to an absolute drive path.",
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "enum": [
+                  "QueryServiceConfigW",
+                  "EnumDeviceDrivers",
+                  "normalize_image_path"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/driverSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "events_dropped"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "enqueue_event"
+              },
+              "subject": {
+                "$ref": "#/$defs/eventsDroppedSubject"
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "etw_events_lost"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "ControlTraceW"
+              },
+              "subject": {
+                "$ref": "#/$defs/etwEventsLostSubject"
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "event_capture_callback_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "subscribe_wfp_events",
+                  "subscribe_tcpip_events",
+                  "capture_wfp_event",
+                  "capture_tcpip_event"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/eventCaptureSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "event_writer_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "write_event_jsonl",
+                  "write_event_spool",
+                  "assemble_event_json"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "eventOutput"
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "event_timestamp_invalid"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "FileTimeToSystemTime"
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "const": "timestamp"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_event_user_not_resolved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "ConvertSidToStringSidW",
+                  "LookupAccountSidW"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpEventUserSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_event_filter_not_found"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "FindFilterByFilterId"
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpEventFilterSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "wfp_event_sublayer_not_found"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "FindSublayer"
+              },
+              "subject": {
+                "$ref": "#/$defs/wfpEventSublayerSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "etw_property_read_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "const": "TdhGetProperty"
+              },
+              "subject": {
+                "$ref": "#/$defs/etwPropertySubject"
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "etw_property_parse_failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "warning"
+              },
+              "operation": {
+                "enum": [
+                  "parse_etw_property",
+                  "parse_socket_address"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/etwPropertyParseSubject"
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "etw_property_not_set"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "severity": {
+                "const": "info"
+              },
+              "operation": {
+                "const": "read_etw_property"
+              },
+              "subject": {
+                "$ref": "#/$defs/etwPropertySubject"
+              }
+            },
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
         }
       ]
+    },
+    "eventsDroppedSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "events"
+        },
+        "droppedCount": {
+          "$ref": "#/$defs/count",
+          "minimum": 1
+        },
+        "firstDroppedSequenceGap": {
+          "$ref": "#/$defs/count",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "property",
+        "droppedCount"
+      ],
+      "additionalProperties": false
+    },
+    "etwEventsLostSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "etwSession"
+        },
+        "sessionName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lostCount": {
+          "$ref": "#/$defs/count",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "property",
+        "sessionName",
+        "lostCount"
+      ],
+      "additionalProperties": false
+    },
+    "eventCaptureSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "eventCapture"
+        },
+        "source": {
+          "enum": [
+            "wfp_events",
+            "tcpip_events"
+          ]
+        }
+      },
+      "required": [
+        "property",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "wfpEventUserSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "userId"
+        },
+        "sid": {
+          "$ref": "#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "property",
+        "sid"
+      ],
+      "additionalProperties": false
+    },
+    "wfpEventFilterSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "classifyDropContext"
+        },
+        "filterId": {
+          "$ref": "#/$defs/uint64String"
+        }
+      },
+      "required": [
+        "property",
+        "filterId"
+      ],
+      "additionalProperties": false
+    },
+    "wfpEventSublayerSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "classifyDropContext"
+        },
+        "filterId": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "sublayerKey": {
+          "$ref": "#/$defs/guid"
+        }
+      },
+      "required": [
+        "property",
+        "filterId",
+        "sublayerKey"
+      ],
+      "additionalProperties": false
+    },
+    "etwPropertySubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventId": {
+          "$ref": "#/$defs/uint32"
+        }
+      },
+      "required": [
+        "property",
+        "eventId"
+      ],
+      "additionalProperties": false
+    },
+    "etwPropertyParseSubject": {
+      "type": "object",
+      "properties": {
+        "property": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventId": {
+          "$ref": "#/$defs/uint32"
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "property",
+        "eventId",
+        "raw"
+      ],
+      "additionalProperties": false
+    },
+    "packageNotConfirmedRuleIdsBase": {
+      "description": "The verbose-only ruleIds key of packageNotConfirmedSubject; referenced by both packageNotConfirmedSubject and the clean-rules verbose/summary overlays.",
+      "type": "object",
+      "properties": {
+        "ruleIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nullableString"
+          }
+        }
+      }
+    },
+    "packageNotConfirmedSubject": {
+      "description": "The subject of a missing_package_not_confirmed diagnostic.",
+      "$ref": "#/$defs/packageNotConfirmedRuleIdsBase",
+      "type": "object",
+      "properties": {
+        "property": {
+          "const": "cleanup"
+        },
+        "ruleCount": {
+          "$ref": "#/$defs/count",
+          "minimum": 1
+        },
+        "coverage": {
+          "enum": [
+            "not_needed",
+            "complete",
+            "unresolved"
+          ]
+        }
+      },
+      "required": [
+        "property",
+        "ruleCount",
+        "coverage"
+      ],
+      "unevaluatedProperties": false
     },
     "propertySubject": {
       "description": "The subject of a diagnostic about one property; each code fixes the property name.",
@@ -1313,6 +2058,19 @@
       "required": [
         "calloutKey",
         "calloutId"
+      ],
+      "additionalProperties": false
+    },
+    "driverSubject": {
+      "type": "object",
+      "properties": {
+        "driverName": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "driverName"
       ],
       "additionalProperties": false
     },

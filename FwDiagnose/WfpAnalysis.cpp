@@ -5,12 +5,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include "NormalizedString.h"
 
 #include <wil/stl.h>
 #include <wil/resource.h>
@@ -128,7 +132,209 @@ CountThirdParty(const std::vector<T>& entries) noexcept
 		    return IsThirdParty(entry);
 	    }));
 }
+
+bool
+IsAsciiWhitespace(wchar_t ch) noexcept
+{
+	return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+}
+
+std::wstring_view
+TrimAsciiWhitespace(std::wstring_view text) noexcept
+{
+	while (!text.empty() && IsAsciiWhitespace(text.front()))
+	{
+		text.remove_prefix(1);
+	}
+	while (!text.empty() && IsAsciiWhitespace(text.back()))
+	{
+		text.remove_suffix(1);
+	}
+	return text;
+}
+
+wchar_t
+ToAsciiLower(wchar_t ch) noexcept
+{
+	return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+}
+
+bool
+StartsWithAsciiCaseInsensitive(std::wstring_view text, std::wstring_view prefix) noexcept
+{
+	if (text.size() < prefix.size())
+	{
+		return false;
+	}
+	for (size_t index = 0; index < prefix.size(); ++index)
+	{
+		if (ToAsciiLower(text[index]) != ToAsciiLower(prefix[index]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+struct DriverLookupEntry
+{
+	NormalizedString normalizedName;
+	std::wstring lookupName;
+	uint32_t lowestCalloutId{};
+	WfpDriverInfo info;
+};
+
+struct ThirdPartyDriverBuilder
+{
+	NormalizedString normalizedName;
+	std::wstring driverName;
+	uint32_t lowestCalloutId{};
+	WfpDriverInfo info;
+	std::vector<uint32_t> calloutIds;
+	std::vector<std::wstring> calloutNames;
+};
+
+const DriverLookupEntry*
+FindDriverLookupEntry(const std::vector<DriverLookupEntry>& cache, const NormalizedString& normalizedName) noexcept
+{
+	const auto it = std::ranges::lower_bound(
+	    cache,
+	    normalizedName,
+	    [](const NormalizedString& lhs, const NormalizedString& rhs) noexcept
+	    {
+		    return NormalizedString::AlphabeticalCompare(lhs, rhs) < 0;
+	    },
+	    &DriverLookupEntry::normalizedName);
+	if (it != cache.end() && it->normalizedName == normalizedName)
+	{
+		return &(*it);
+	}
+	return nullptr;
+}
 } // namespace
+
+std::wstring
+ExtractWfpDriverServiceName(std::wstring_view driverName)
+{
+	const auto trimmed = TrimAsciiWhitespace(driverName);
+	if (trimmed.empty())
+	{
+		return {};
+	}
+
+	constexpr std::wstring_view c_driverPrefix = L"\\Driver\\";
+	if (StartsWithAsciiCaseInsensitive(trimmed, c_driverPrefix))
+	{
+		return std::wstring{trimmed.substr(c_driverPrefix.size())};
+	}
+
+	const auto lastSlash = trimmed.rfind(L'\\');
+	if (lastSlash != std::wstring_view::npos)
+	{
+		return std::wstring{trimmed.substr(lastSlash + 1)};
+	}
+
+	return std::wstring{trimmed};
+}
+
+std::optional<std::wstring>
+NormalizeDriverImagePath(std::wstring_view rawPath, std::wstring_view systemRoot)
+{
+	auto path = TrimAsciiWhitespace(rawPath);
+	if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"')
+	{
+		path = TrimAsciiWhitespace(path.substr(1, path.size() - 2));
+	}
+	if (path.empty())
+	{
+		return std::nullopt;
+	}
+
+	constexpr std::wstring_view c_ntPrefix = L"\\??\\";
+	if (path.starts_with(c_ntPrefix))
+	{
+		path.remove_prefix(c_ntPrefix.size());
+		if (path.empty())
+		{
+			return std::nullopt;
+		}
+	}
+
+	auto root = TrimAsciiWhitespace(systemRoot);
+	while (!root.empty() && root.back() == L'\\')
+	{
+		root.remove_suffix(1);
+	}
+
+	std::wstring normalized;
+	constexpr std::wstring_view c_systemRootPrefix = L"\\SystemRoot\\";
+	constexpr std::wstring_view c_system32Prefix = L"System32\\";
+	if (StartsWithAsciiCaseInsensitive(path, c_systemRootPrefix))
+	{
+		if (root.empty())
+		{
+			return std::nullopt;
+		}
+		const auto rest = path.substr(c_systemRootPrefix.size());
+		normalized.reserve(root.size() + 1 + rest.size());
+		normalized.append(root);
+		normalized += L'\\';
+		normalized.append(rest);
+	}
+	else if (StartsWithAsciiCaseInsensitive(path, c_system32Prefix))
+	{
+		if (root.empty())
+		{
+			return std::nullopt;
+		}
+		normalized.reserve(root.size() + 1 + path.size());
+		normalized.append(root);
+		normalized += L'\\';
+		normalized.append(path);
+	}
+	else
+	{
+		normalized.assign(path);
+	}
+
+	if (normalized.size() < 3)
+	{
+		return std::nullopt;
+	}
+	const wchar_t drive = normalized[0];
+	const bool isAsciiDriveLetter = (drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z');
+	if (!isAsciiDriveLetter || normalized[1] != L':' || normalized[2] != L'\\')
+	{
+		return std::nullopt;
+	}
+
+	return normalized;
+}
+
+std::optional<std::wstring>
+NormalizeDriverImagePath(std::wstring_view rawPath)
+{
+	std::wstring systemRoot;
+	UINT length = GetSystemWindowsDirectoryW(nullptr, 0);
+	for (int attempt = 0; attempt < 4 && length > 0; ++attempt)
+	{
+		std::wstring buffer(length, L'\0');
+		const UINT written = GetSystemWindowsDirectoryW(buffer.data(), length);
+		if (written == 0)
+		{
+			systemRoot.clear();
+			break;
+		}
+		if (written < length)
+		{
+			buffer.resize(written);
+			systemRoot = std::move(buffer);
+			break;
+		}
+		length = written;
+	}
+	return NormalizeDriverImagePath(rawPath, systemRoot);
+}
 
 //
 // AnalyzeWfp
@@ -155,7 +361,8 @@ AnalyzeWfp(
     const std::vector<SubLayerDetails>& sublayers,
     const std::vector<ProviderDetails>& providers,
     const std::vector<FilterDetails>& filters,
-    const WfpLoadResults& loadResults)
+    const WfpLoadResults& loadResults,
+    std::function<WfpDriverInfo(const std::wstring& driverName)> lookupDriverInfo)
 {
 	WfpAnalysisResult result;
 	result.loadResults = loadResults;
@@ -176,6 +383,7 @@ AnalyzeWfp(
 		        .consoleName = GetCalloutConsoleName(callout),
 		        .symbolicName = GetInternalCalloutString(callout),
 		        .driverName = callout.driver_name,
+		        .driverImagePath = std::nullopt,
 		        .consoleText = PrintCallout(callout),
 		        .isThirdParty = !IsBuiltInCalloutKey(callout.callout_key),
 		        .enabledFilterCount = 0,
@@ -288,6 +496,171 @@ AnalyzeWfp(
 		result.callouts.push_back(std::move(calloutEntries[index]));
 	}
 
+	// look up each distinct non-empty driver name once across all callouts in deterministic alphabetical order
+	std::vector<DriverLookupEntry> driverCache;
+	for (const auto& callout : result.callouts)
+	{
+		if (callout.driverName.empty())
+		{
+			continue;
+		}
+		auto normalized = NormalizedString::Create(callout.driverName);
+		const auto existing = std::ranges::find_if(
+		    driverCache,
+		    [&normalized](const DriverLookupEntry& entry) noexcept
+		    {
+			    return entry.normalizedName == normalized;
+		    });
+		if (existing != driverCache.end())
+		{
+			if (callout.calloutId < existing->lowestCalloutId ||
+			    (callout.calloutId == existing->lowestCalloutId && callout.driverName < existing->lookupName))
+			{
+				existing->lowestCalloutId = callout.calloutId;
+				existing->lookupName = callout.driverName;
+			}
+		}
+		else
+		{
+			driverCache.push_back(
+			    DriverLookupEntry{
+			        .normalizedName = std::move(normalized),
+			        .lookupName = callout.driverName,
+			        .lowestCalloutId = callout.calloutId,
+			        .info = {},
+			    });
+		}
+	}
+	std::ranges::sort(
+	    driverCache,
+	    [](const DriverLookupEntry& lhs, const DriverLookupEntry& rhs) noexcept
+	    {
+		    return NormalizedString::AlphabeticalCompare(lhs.normalizedName, rhs.normalizedName) < 0;
+	    });
+	if (lookupDriverInfo)
+	{
+		for (auto& entry : driverCache)
+		{
+			entry.info = lookupDriverInfo(entry.lookupName);
+		}
+	}
+
+	for (auto& callout : result.callouts)
+	{
+		if (!callout.driverName.empty())
+		{
+			const auto normalized = NormalizedString::Create(callout.driverName);
+			if (const auto* cached = FindDriverLookupEntry(driverCache, normalized))
+			{
+				callout.driverImagePath = cached->info.imagePath;
+			}
+		}
+	}
+
+	// build thirdPartyCalloutDrivers from third-party callouts (hidden driver group last, no lookup)
+	std::vector<ThirdPartyDriverBuilder> driverBuilders;
+	for (const auto& callout : result.callouts)
+	{
+		if (!IsThirdParty(callout))
+		{
+			continue;
+		}
+		auto normalized = NormalizedString::Create(callout.driverName);
+		auto existing = std::ranges::find_if(
+		    driverBuilders,
+		    [&normalized](const ThirdPartyDriverBuilder& builder) noexcept
+		    {
+			    return builder.normalizedName == normalized;
+		    });
+		if (existing == driverBuilders.end())
+		{
+			WfpDriverInfo driverInfo;
+			if (!callout.driverName.empty())
+			{
+				if (const auto* cached = FindDriverLookupEntry(driverCache, normalized))
+				{
+					driverInfo = cached->info;
+				}
+			}
+			driverBuilders.push_back(
+			    ThirdPartyDriverBuilder{
+			        .normalizedName = std::move(normalized),
+			        .driverName = callout.driverName,
+			        .lowestCalloutId = callout.calloutId,
+			        .info = std::move(driverInfo),
+			        .calloutIds = {},
+			        .calloutNames = {},
+			    });
+			existing = std::prev(driverBuilders.end());
+		}
+		else if (
+		    callout.calloutId < existing->lowestCalloutId ||
+		    (callout.calloutId == existing->lowestCalloutId && callout.driverName < existing->driverName))
+		{
+			existing->lowestCalloutId = callout.calloutId;
+			existing->driverName = callout.driverName;
+		}
+
+		existing->calloutIds.push_back(callout.calloutId);
+		existing->calloutNames.push_back(
+		    callout.consoleName.empty() ? std::wstring{L"(no name)"} : callout.consoleName);
+	}
+
+	std::ranges::sort(
+	    driverBuilders,
+	    [](const ThirdPartyDriverBuilder& lhs, const ThirdPartyDriverBuilder& rhs) noexcept
+	    {
+		    if (lhs.driverName.empty() != rhs.driverName.empty())
+		    {
+			    return !lhs.driverName.empty();
+		    }
+		    return NormalizedString::AlphabeticalCompare(lhs.normalizedName, rhs.normalizedName) < 0;
+	    });
+
+	result.thirdPartyCalloutDrivers.reserve(driverBuilders.size());
+	for (auto& builder : driverBuilders)
+	{
+		std::ranges::sort(builder.calloutIds);
+		const auto duplicateIds = std::ranges::unique(builder.calloutIds);
+		builder.calloutIds.erase(duplicateIds.begin(), duplicateIds.end());
+
+		std::vector<std::pair<NormalizedString, std::wstring>> keyedNames;
+		keyedNames.reserve(builder.calloutNames.size());
+		for (auto& name : builder.calloutNames)
+		{
+			auto normalizedName = NormalizedString::Create(name);
+			keyedNames.emplace_back(std::move(normalizedName), std::move(name));
+		}
+		std::ranges::sort(
+		    keyedNames,
+		    [](const auto& lhs, const auto& rhs) noexcept
+		    {
+			    const int cmp = NormalizedString::AlphabeticalCompare(lhs.first, rhs.first);
+			    if (cmp != 0)
+			    {
+				    return cmp < 0;
+			    }
+			    return lhs.second < rhs.second;
+		    });
+		std::vector<std::wstring> distinctNames;
+		distinctNames.reserve(keyedNames.size());
+		for (auto& [normalized, raw] : keyedNames)
+		{
+			if (distinctNames.empty() || distinctNames.back() != raw)
+			{
+				distinctNames.push_back(std::move(raw));
+			}
+		}
+
+		result.thirdPartyCalloutDrivers.push_back(
+		    WfpCalloutDriverGroup{
+		        .driverName = std::move(builder.driverName),
+		        .info = std::move(builder.info),
+		        .calloutNames = std::move(distinctNames),
+		        .calloutIds = std::move(builder.calloutIds),
+		    });
+	}
+
 	for (const auto& callout : result.callouts)
 	{
 		result.enabledCalloutFilterCount += callout.enabledFilterCount;
@@ -382,18 +755,60 @@ GetWfpAnalysisConsoleLines(const WfpAnalysisResult& analysis, AnalysisOutput out
 	        L"  * Total 3rd party callouts: %zu\n",
 	        analysis.callouts.size(),
 	        analysis.thirdPartyCalloutCount));
-	for (const auto& callout : analysis.callouts)
+	for (const auto& group : analysis.thirdPartyCalloutDrivers)
 	{
-		if (IsThirdParty(callout))
+		std::wstring groupText;
+		if (group.driverName.empty())
 		{
-			const auto escapedDriverName = GetEscapedConsoleText(callout.driverName);
-			lines.push_back(
-			    wil::str_printf<std::wstring>(
-			        L"       %ls [callout id: %u] [%ls]\n",
-			        callout.consoleName.empty() ? L"(no name)" : GetEscapedConsoleText(callout.consoleName).c_str(),
-			        callout.calloutId,
-			        GetConsoleDriverName(callout, escapedDriverName)));
+			groupText += L"       (hidden) [driver name unavailable]\n";
 		}
+		else if (group.info.displayName.has_value())
+		{
+			groupText += wil::str_printf<std::wstring>(
+			    L"       %ls [%ls]\n",
+			    GetEscapedConsoleText(group.driverName).c_str(),
+			    GetEscapedConsoleText(*group.info.displayName).c_str());
+		}
+		else
+		{
+			groupText += wil::str_printf<std::wstring>(
+			    L"       %ls [display name unavailable]\n",
+			    GetEscapedConsoleText(group.driverName).c_str());
+		}
+
+		if (verbose)
+		{
+			if (!group.driverName.empty())
+			{
+				const std::wstring imageText = group.info.imagePath.has_value()
+				                                   ? GetEscapedConsoleText(*group.info.imagePath)
+				                                   : std::wstring{L"(not found)"};
+				groupText += wil::str_printf<std::wstring>(L"           image: %ls\n", imageText.c_str());
+			}
+
+			constexpr size_t c_calloutIdsPerLine = 10;
+			for (size_t index = 0; index < group.calloutIds.size(); index += c_calloutIdsPerLine)
+			{
+				groupText += index == 0 ? L"           callout ids: " : L"                        ";
+				const size_t lineEnd = std::min(index + c_calloutIdsPerLine, group.calloutIds.size());
+				for (size_t item = index; item < lineEnd; ++item)
+				{
+					if (item > index)
+					{
+						groupText += L", ";
+					}
+					groupText += std::to_wstring(group.calloutIds[item]);
+				}
+				groupText += L'\n';
+			}
+		}
+
+		for (const auto& name : group.calloutNames)
+		{
+			groupText += wil::str_printf<std::wstring>(L"           %ls\n", GetEscapedConsoleText(name).c_str());
+		}
+
+		lines.push_back(std::move(groupText));
 	}
 
 	if (verbose)

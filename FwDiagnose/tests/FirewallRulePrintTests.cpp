@@ -10,6 +10,7 @@
 #include <deque>
 #include <format>
 #include <functional>
+#include <map>
 #include <new>
 #include <numeric>
 #include <optional>
@@ -34,6 +35,7 @@
 #include "..\FilterRanking.h"
 #include "..\DuplicateAnalysis.h"
 #include "..\InboundProfileAnalysis.h"
+#include "..\RuleTargetAnalysis.h"
 #include "..\AppPackageReferenceAnalysis.h"
 #include "..\WfpAnalysis.h"
 #include "..\ProfileJsonReport.h"
@@ -777,7 +779,12 @@ wchar_t g_both_missing_rule_name[] = L"Both Missing";
 constexpr PCWSTR PackageSummaryHeader = L"  * Summary of app-package analysis of firewall rules:\n";
 
 std::wstring
-PackageCounts(size_t idRules, size_t missingIdRules, size_t familyNameRules, size_t missingFamilyNameRules)
+PackageCounts(
+    size_t idRules,
+    size_t missingIdRules,
+    size_t familyNameRules,
+    size_t missingFamilyNameRules,
+    size_t missingFamilyNameShapeRules = 0)
 {
 	return std::wstring{PackageSummaryHeader} + std::format(L"   - count of rules with a package ID: {}\n", idRules) +
 	       std::format(
@@ -785,8 +792,11 @@ PackageCounts(size_t idRules, size_t missingIdRules, size_t familyNameRules, siz
 	           missingIdRules) +
 	       std::format(L"   - count of rules with a package family name: {}\n", familyNameRules) +
 	       std::format(
-	           L"   - count of rules with a package family name referencing a non-existing package: {}\n",
-	           missingFamilyNameRules);
+	           L"   - count of rules with a package family name not matching an installed package: {}\n",
+	           missingFamilyNameRules) +
+	       std::format(
+	           L"     - of which have the shape of a package family name (can be offered by -clean-rules): {}\n",
+	           missingFamilyNameShapeRules);
 }
 
 PackageLookups
@@ -880,6 +890,9 @@ TestPackageAnalysisWithEveryKindOfPackageRule()
 	Check(analysis.packageFamilyNameRuleCount == 3, "the 2.27 rule's package family name is not counted");
 	Check(analysis.MissingCount(PackageReference::PackageId) == 1, "one package ID is missing");
 	Check(analysis.MissingCount(PackageReference::PackageFamilyName) == 2, "two package family names are missing");
+	Check(
+	    analysis.missingPackageFamilyNameShapeRuleCount == 0,
+	    "Missing.App_x does not have the shape of an MSIX package family name");
 	Check(lookupCount == 5, "every counted reference is looked up once");
 	Check(
 	    rules[2].missing_package_id && rules[2].missing_package_family_name && !rules[4].missing_package_id &&
@@ -1991,7 +2004,7 @@ TestDuplicateAnalysisFindsAndOrdersSets()
 	        analysis.duplicateSets[2].nameCount == 1,
 	    "names differing only in case are the same name");
 
-	const std::wstring summary = L"  * Summary of duplicate analysis of firewall rules:\n"
+	const std::wstring summary = L"\n  * Summary of duplicate analysis of firewall rules:\n"
 	                             L"   - count of sets of duplicate rules: 3\n"
 	                             L"   - count of rules in sets of duplicate rules: 6\n";
 	Check(PrintDuplicateAnalysis(analysis, AnalysisOutput::Summary) == summary, "the summary prints only the counts");
@@ -2025,7 +2038,7 @@ TestDuplicateAnalysisWithoutDuplicates()
 	    "the summary prints nothing when there are no duplicates");
 	Check(
 	    PrintDuplicateAnalysis(analysis, AnalysisOutput::Verbose) ==
-	        L"  * Summary of duplicate analysis of firewall rules:\n"
+	        L"\n  * Summary of duplicate analysis of firewall rules:\n"
 	        L"   - count of sets of duplicate rules: 0\n"
 	        L"   - count of rules in sets of duplicate rules: 0\n",
 	    "the verbose output prints zero counts and no list when there are no duplicates");
@@ -2408,10 +2421,75 @@ TestDuplicateAnalysisSkipsDeletedRules()
 	    "the deleted rules are sorted after the rules not deleted");
 	Check(
 	    PrintDuplicateAnalysis(analysis, AnalysisOutput::Summary) ==
-	        L"  * Summary of duplicate analysis of firewall rules:\n"
+	        L"\n  * Summary of duplicate analysis of firewall rules:\n"
 	        L"   - count of sets of duplicate rules: 2\n"
 	        L"   - count of rules in sets of duplicate rules: 4\n",
 	    "the summary counts only the live rules");
+	Check(
+	    PrintRemainingDuplicates(std::nullopt).empty(),
+	    "PrintRemainingDuplicates returns empty text when no remaining counts were recorded");
+
+	// after deleting all duplicate sets ('a'), a second analysis reports 0 sets / 0 rules
+	{
+		auto afterDeleteAll = NormalizeRules(fw_rules);
+		MarkRulesDeleted(afterDeleteAll);
+		{
+			const auto beforeCleanup = AnalyzeDuplicateRules(afterDeleteAll);
+			std::wistringstream input(L"a\n1\n");
+			StoreCleanup cleanup;
+			SuppressStdout quiet;
+			DeleteDuplicateRules(
+			    beforeCleanup,
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		const auto remaining = AnalyzeDuplicateRules(afterDeleteAll);
+		Check(
+		    remaining.duplicateSets.empty() && remaining.duplicateRuleCount == 0,
+		    "a second duplicate analysis after answering 'a' reports 0 sets and 0 rules");
+		const RemainingDuplicateCounts counts{
+		    .setCount = remaining.duplicateSets.size(),
+		    .ruleCount = remaining.duplicateRuleCount};
+		Check(
+		    PrintRemainingDuplicates(counts) ==
+		        L"  * After cleanup: count of sets of duplicate rules remaining: 0 (rules in them: 0)\n",
+		    "PrintRemainingDuplicates formats zero remaining sets and rules");
+	}
+
+	// after declining all duplicate sets ('n'), a second analysis reports the original sets / rules
+	{
+		auto afterDeclineAll = NormalizeRules(fw_rules);
+		MarkRulesDeleted(afterDeclineAll);
+		{
+			const auto beforeCleanup = AnalyzeDuplicateRules(afterDeclineAll);
+			std::wistringstream input(L"n\nn\n");
+			StoreCleanup cleanup;
+			SuppressStdout quiet;
+			DeleteDuplicateRules(
+			    beforeCleanup,
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		const auto remaining = AnalyzeDuplicateRules(afterDeclineAll);
+		Check(
+		    remaining.duplicateSets.size() == 2 && remaining.duplicateRuleCount == 4,
+		    "a second duplicate analysis after answering 'n' reports the original 2 sets and 4 rules");
+		const RemainingDuplicateCounts counts{
+		    .setCount = remaining.duplicateSets.size(),
+		    .ruleCount = remaining.duplicateRuleCount};
+		Check(
+		    PrintRemainingDuplicates(counts) ==
+		        L"  * After cleanup: count of sets of duplicate rules remaining: 2 (rules in them: 4)\n",
+		    "PrintRemainingDuplicates formats nonzero remaining sets and rules");
+	}
 }
 
 //
@@ -3186,9 +3264,10 @@ TestCleanupActionsForDuplicates()
 	        L"yes prompt {d5}=kept {d6}=deleted\nno - {d3}=- {d4}=-\nyes prompt {d1}=kept {d2}=deleted\n",
 	    "duplicates: each set is one action; the kept rule is recorded as kept");
 	Check(
-	    yes_no.actions.size() == 3 && yes_no.actions[0].keptRuleIndex == 0 && !yes_no.actions[1].keptRuleIndex &&
-	        yes_no.actions[2].keptRuleIndex == 0 && !yes_no.actions[0].keepChoice && !yes_no.actions[1].keepChoice &&
-	        !yes_no.actions[2].keepChoice && yes_no.actions[0].reason == CleanupReason::Duplicate,
+	    yes_no.actions.size() == 3 && yes_no.actions[0].keptRuleIndex == size_t{0} &&
+	        !yes_no.actions[1].keptRuleIndex && yes_no.actions[2].keptRuleIndex == size_t{0} &&
+	        !yes_no.actions[0].keepChoice && !yes_no.actions[1].keepChoice && !yes_no.actions[2].keepChoice &&
+	        yes_no.actions[0].reason == CleanupReason::Duplicate,
 	    "duplicates: a declined set has no kept rule, and no keep choice is recorded when the names match");
 	Check(
 	    CountsAre(CountCleanup(yes_no), 3, 2, 2, 0, 1, 0),
@@ -3204,7 +3283,7 @@ TestCleanupActionsForDuplicates()
 		const auto& keepChoice = *chosen.actions[1].keepChoice;
 		Check(
 		    keepChoice.choices == std::vector<std::wstring>{L"another", L"beta-long-name"} && keepChoice.answer == 2u &&
-		        chosen.actions[1].keptRuleIndex == 1,
+		        chosen.actions[1].keptRuleIndex == size_t{1},
 		    "duplicates: the keep choice records the names offered and the number entered");
 		Check(
 		    keepChoice.choiceRuleIds ==
@@ -3334,6 +3413,20 @@ TestCountCleanup()
 	Check(
 	    CountsAre(CountCleanup(mixed), 7, 4, 2, 2, 2, 1),
 	    "counts add up across actions, with declined and skipped kept apart");
+
+	CleanupAction missingPkg{.reason = CleanupReason::MissingPackageFamilyName, .decision = CleanupDecision::Yes};
+	missingPkg.rules.push_back({.outcome = DeletionOutcome::Succeeded});
+	mixed.actions.push_back(std::move(missingPkg));
+	mixed.packageNotConfirmed = PackageNotConfirmed{
+	    .ruleCount = 4,
+	    .coverage = AppContainerCoverage::Complete,
+	    .coverageError = S_OK,
+	    .ruleIds = {L"{nc1}", std::nullopt}};
+	mixed.remainingDuplicates = RemainingDuplicateCounts{.setCount = 1, .ruleCount = 2};
+	Check(
+	    CountsAre(CountCleanup(mixed), 8, 5, 3, 2, 2, 1),
+	    "MissingPackageFamilyName counts as a single-rule action, and packageNotConfirmed/remainingDuplicates do not "
+	    "change CountCleanup");
 }
 
 //
@@ -4212,6 +4305,7 @@ void
 TestPackageAnalysisWithSidFailures()
 {
 	const AppContainerSidFailure familyFailure{L"Bad.Family_x", PackageNameKind::FamilyName, E_INVALIDARG};
+	const AppContainerSidFailure secondFamilyFailure{L"Bad.SecondFamily_y", PackageNameKind::FamilyName, E_OUTOFMEMORY};
 	const AppContainerSidFailure fullFailure{
 	    L"Bad.Full_1.0.0.0_x64__x",
 	    PackageNameKind::FullName,
@@ -4225,21 +4319,25 @@ TestPackageAnalysisWithSidFailures()
 	const auto loaded =
 	    AnalyzePackageRules(none, S_OK, InstalledPackageLookups(lookupCount), {fullFailure, familyFailure});
 	Check(
-	    loaded.sidFailures.size() == 2 && loaded.sidFailures[0].packageName == fullFailure.packageName &&
-	        loaded.sidFailures[0].kind == PackageNameKind::FullName &&
-	        loaded.sidFailures[0].error == fullFailure.error &&
-	        loaded.sidFailures[1].packageName == familyFailure.packageName &&
-	        loaded.sidFailures[1].kind == PackageNameKind::FamilyName &&
-	        loaded.sidFailures[1].error == familyFailure.error,
-	    "the SID failures are kept in order when the installed packages were loaded");
+	    loaded.sidFailures.size() == 1 && loaded.sidFailures[0].packageName == familyFailure.packageName &&
+	        loaded.sidFailures[0].kind == PackageNameKind::FamilyName &&
+	        loaded.sidFailures[0].error == familyFailure.error,
+	    "AnalyzePackageRules keeps only the family-name SID failure and drops full-name failures");
+	const auto orderedFamilies = AnalyzePackageRules(
+	    none,
+	    S_OK,
+	    InstalledPackageLookups(lookupCount),
+	    {familyFailure, fullFailure, secondFamilyFailure});
+	Check(
+	    orderedFamilies.sidFailures.size() == 2 &&
+	        orderedFamilies.sidFailures[0].packageName == familyFailure.packageName &&
+	        orderedFamilies.sidFailures[1].packageName == secondFamilyFailure.packageName,
+	    "AnalyzePackageRules preserves input order of kept family-name SID failures");
 
 	const auto counts = PackageCounts(0, 0, 0, 0);
 	const std::wstring familyLine =
 	    L"   - WARNING: count of installed packages whose app-container SID could not be derived from the family "
 	    L"name (rules naming them by package ID are reported as referencing a non-existing package): 1\n";
-	const std::wstring fullLine =
-	    L"   - count of installed packages whose app-container SID could not be derived from the full name (rules "
-	    L"use the family name, so this does not affect the analysis): 1\n";
 
 	const auto familyOnly = AnalyzePackageRules(none, S_OK, InstalledPackageLookups(lookupCount), {familyFailure});
 	Check(
@@ -4251,19 +4349,20 @@ TestPackageAnalysisWithSidFailures()
 	    "verbose output lists the packages whose family-name SID could not be derived");
 
 	const auto fullOnly = AnalyzePackageRules(none, S_OK, InstalledPackageLookups(lookupCount), {fullFailure});
+	Check(fullOnly.sidFailures.empty(), "a full-name-only SID failure list is dropped by AnalyzePackageRules");
 	Check(
 	    PrintPackageAnalysis(fullOnly, AnalysisOutput::Summary) == counts,
 	    "the summary does not mention a full-name failure");
+	const auto fullOnlyVerbose = PrintPackageAnalysis(fullOnly, AnalysisOutput::Verbose);
 	Check(
-	    PrintPackageAnalysis(fullOnly, AnalysisOutput::Verbose) ==
-	        counts + fullLine + L"     'Bad.Full_1.0.0.0_x64__x'  (0x80070057)\n",
-	    "verbose output lists a full-name failure without a warning");
+	    fullOnlyVerbose == counts && fullOnlyVerbose.find(L"derived from the full name") == std::wstring::npos,
+	    "verbose output does not mention a full-name failure");
 
+	const auto loadedVerbose = PrintPackageAnalysis(loaded, AnalysisOutput::Verbose);
 	Check(
-	    PrintPackageAnalysis(loaded, AnalysisOutput::Verbose) == counts + familyLine +
-	                                                                 L"     'Bad.Family_x'  (0x80070057)\n" + fullLine +
-	                                                                 L"     'Bad.Full_1.0.0.0_x64__x'  (0x80070057)\n",
-	    "verbose output lists family-name failures before full-name failures");
+	    loadedVerbose == counts + familyLine + L"     'Bad.Family_x'  (0x80070057)\n" &&
+	        loadedVerbose.find(L"derived from the full name") == std::wstring::npos,
+	    "verbose output prints only the family-name failure and omits full-name failures");
 }
 
 // what a synthetic inbound rule targets
@@ -4909,23 +5008,92 @@ TestInboundDeletedRules()
 	only_deleted[0].is_rule_deleted = true;
 	Check(
 	    PrintInboundProfileAnalysis(AnalyzeInboundProfiles(only_deleted), AnalysisOutput::Verbose) ==
-	        L"\nAnalysis of Firewall rules allowing inbound connectivity\n"
+	        L"\n  * Summary of inbound analysis of firewall rules:\n"
 	        L"Total Firewall rules allowing inbound connectivity: 0\n"
 	        L"  Not analyzed because they were deleted earlier in this run: 1\n",
 	    "a store whose inbound rules were all deleted prints the total and the excluded count");
 }
 
 //
+// TestFirewallProfileEnabledConsoleText
+//
+// Checks the Enabled setting of a firewall profile is worded as the Windows Firewall UI words it.
+//
+void
+TestFirewallProfileEnabledConsoleText()
+{
+	Check(GetFirewallProfileEnabledConsoleText(1) == L"On", "Enabled 1 prints On");
+	Check(GetFirewallProfileEnabledConsoleText(0) == L"Off", "Enabled 0 prints Off");
+	Check(GetFirewallProfileEnabledConsoleText(2) == L"Not Configured", "Enabled 2 prints Not Configured");
+	Check(
+	    GetFirewallProfileEnabledConsoleText(7) == L"<Unknown Enabled value: 7>",
+	    "an unknown positive Enabled value prints the value");
+	Check(
+	    GetFirewallProfileEnabledConsoleText(-1) == L"<Unknown Enabled value: -1>",
+	    "an unknown negative Enabled value prints the value");
+	Check(
+	    GetFirewallProfileEnabledConsoleText(std::nullopt) == L"Unavailable",
+	    "an Enabled value that could not be read prints Unavailable");
+}
+
+//
+// TestInboundEquivalenceNoteText
+//
+// Checks the exact text of the Equivalent to Public note, and that PrintInboundProfileAnalysis prints it
+// directly after the heading and before the total only when includeEquivalenceNote is true and
+// totalRuleCount > 0.
+//
+void
+TestInboundEquivalenceNoteText()
+{
+	const std::wstring expected =
+	    L"\n"
+	    L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public\n"
+	    L"- Equivalent means the rules match on every setting except rule ID, name, description, schema version,\n"
+	    L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with the\n"
+	    L"  same target (application, System, NT Service, or neither) are compared\n"
+	    L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n"
+	    L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword\n"
+	    L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's "
+	    L"deployments)\n"
+	    L"\n";
+	Check(PrintInboundEquivalenceNote() == expected, "the note is the documented text with a blank line either side");
+
+	const std::wstring heading = L"\n  * Summary of inbound analysis of firewall rules:\n";
+	const std::vector<NormalizedFirewallRule> no_rules;
+	const auto empty_analysis = AnalyzeInboundProfiles(no_rules);
+	Check(
+	    PrintInboundProfileAnalysis(empty_analysis, AnalysisOutput::Summary, true) ==
+	        heading + L"Total Firewall rules allowing inbound connectivity: 0\n",
+	    "a store with zero inbound rules omits the equivalence note even when includeEquivalenceNote is true");
+
+	InboundTestRules rules;
+	rules.Add(L"{n1}", L"Public App", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::Application, 7101);
+	auto normalized = rules.Normalize();
+	const auto analysis = AnalyzeInboundProfiles(normalized);
+	for (const auto output : {AnalysisOutput::Summary, AnalysisOutput::Verbose})
+	{
+		Check(
+		    PrintInboundProfileAnalysis(analysis, output, false).find(L"Note that if a Private") == std::wstring::npos,
+		    "a store's inbound analysis omits the note when includeEquivalenceNote is false");
+		const auto with_note = PrintInboundProfileAnalysis(analysis, output, true);
+		Check(
+		    with_note.starts_with(heading + expected + L"Total Firewall rules allowing inbound connectivity: 1\n"),
+		    "the equivalence note prints directly after the heading and before the total when requested");
+	}
+}
+
+//
 // TestInboundConsoleText
 //
-// Checks the console text against JSON-REVIEWS.md, Review 10: the heading, note, summary, and group counts
-// without -verbose (no Block count, no debug lines, zero counts left out where documented), the lists by
-// target with -verbose, and that the not-installed line is never printed.
+// Checks the console text against the folded inbound section of -analyze-rules in COMMAND-LINE.md: the heading,
+// summary, and group counts without -verbose (no Block count, no debug lines, zero counts left out where
+// documented), the lists by target with -verbose, and that the not-installed line is never printed.
 //
 void
 TestInboundConsoleText()
 {
-	const std::wstring heading = L"\nAnalysis of Firewall rules allowing inbound connectivity\n";
+	const std::wstring heading = L"\n  * Summary of inbound analysis of firewall rules:\n";
 	const std::vector<NormalizedFirewallRule> no_rules;
 	const auto empty = PrintInboundProfileAnalysis(AnalyzeInboundProfiles(no_rules), AnalysisOutput::Verbose);
 	Check(
@@ -4957,15 +5125,6 @@ TestInboundConsoleText()
 
 	const std::wstring expected_summary =
 	    heading +
-	    L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public\n"
-	    L"- Equivalent means the rules match on every setting except rule ID, name, description, schema version,\n"
-	    L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with the\n"
-	    L"  same target (application, System, NT Service, or neither) are compared\n"
-	    L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n"
-	    L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword\n"
-	    L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's "
-	    L"deployments)\n"
-	    L"\n"
 	    L"Total Firewall rules allowing inbound connectivity: 6\n"
 	    L"  Private profile only: 1\n"
 	    L"  Domain profile (exclusive of the Public profile): 1\n"
@@ -5089,7 +5248,7 @@ TestInboundConsoleText()
 //
 // TestEscapedConsoleText
 //
-// Checks GetEscapedConsoleText against the escape set in JSON-OUTPUT-PLAN.md, "Console and JSON agreement": line
+// Checks GetEscapedConsoleText against the escape set in JSON-OUTPUT.md, "Console and JSON agreement": line
 // feed, carriage return, and tab print as \n, \r, and \t; other C0 controls, U+007F-U+009F, and U+2028/U+2029 print
 // as \uXXXX with uppercase hex; backslashes, non-ASCII text, and Unicode format characters print unchanged.
 //
@@ -5459,8 +5618,9 @@ TestRuleTextCannotForgeConsoleLines()
 //
 // TestInboundRuleTextCannotForgeConsoleLines
 //
-// Checks SDL-1 for -analyze-inbound-rules -verbose: a rule's name, description, and application path, and the
-// name and rule ID of each Public rule it matches, print escaped, so a hostile rule adds no console lines.
+// Checks SDL-1 for the inbound section of -analyze-rules -verbose: a rule's name, description, and application
+// path, and the name and rule ID of each Public rule it matches, print escaped, so a hostile rule adds no
+// console lines.
 //
 void
 TestInboundRuleTextCannotForgeConsoleLines()
@@ -6339,9 +6499,9 @@ TestRuleTextInFindingPrinters()
 //
 // TestRuleTextInInboundConsole
 //
-// Checks -analyze-inbound-rules -verbose for a Domain rule with a resolved name and a description that was not
-// found, matching a Public rule whose name failed: the rule lines show the escaped resolved name, the
-// description and the Public rule's name show the raw text and the marker, and the description in the entry's
+// Checks the inbound section of -analyze-rules -verbose for a Domain rule with a resolved name and a description
+// that was not found, matching a Public rule whose name failed: the rule lines show the escaped resolved name,
+// the description and the Public rule's name show the raw text and the marker, and the description in the entry's
 // contents (also written to the JSON) has no marker.
 //
 void
@@ -7047,6 +7207,161 @@ TestAppPackageReferenceClassificationAndOrdering()
 	    "inventory status names are stable for JSON");
 }
 
+void
+TestPrintAppPackageReferenceLines()
+{
+	const std::vector<AppPackageRuleInput> inputs{
+	    {L"{pfn-only}", L"Installed App", L"Contoso.App_8wekyb3d8bbwe", L"S-1-15-2-1", L"Installed App"},
+	    {L"{id-\r\nbad}", L"Alpha\tId", std::nullopt, L"S-1-15-2-2", L"Alpha\r\nId\x1b"},
+	    {std::nullopt, L"", std::nullopt, L"S-1-15-2-3", L""},
+	    {L"{pkg-like}", L"@Contoso.App", std::nullopt, std::nullopt, L"@Contoso\tApp"}};
+	const auto refAnalysis = GetAppPackageReferenceAnalysis(inputs);
+
+	const std::wstring expectedSummary =
+	    L"   - count of rules with a package ID and no package family name: 2\n"
+	    L"   - count of rules with no package ID or package family name but a package-like name: 1\n";
+	Check(
+	    PrintAppPackageReferenceLines(refAnalysis, AnalysisOutput::Summary) == expectedSummary,
+	    "PrintAppPackageReferenceLines summary prints the two folded reference count lines without rule IDs");
+
+	const std::wstring expectedVerbose =
+	    L"   - count of rules with a package ID and no package family name: 2\n"
+	    L"     (no Rule Name) (RuleId: (none))\n"
+	    L"     Alpha\\r\\nId\\u001B (RuleId: {id-\\r\\nbad})\n"
+	    L"   - count of rules with no package ID or package family name but a package-like name: 1\n"
+	    L"     @Contoso\\tApp (RuleId: {pkg-like})\n";
+	Check(
+	    PrintAppPackageReferenceLines(refAnalysis, AnalysisOutput::Verbose) == expectedVerbose,
+	    "PrintAppPackageReferenceLines verbose prints escaped rule names and IDs with fallbacks");
+
+	// package-load-failed path still prints the skip message followed by the two reference lines
+	std::vector<NormalizedFirewallRule> noRules;
+	size_t lookupCalls = 0;
+	auto failedPackageAnalysis = AnalyzePackageRules(noRules, E_ACCESSDENIED, InstalledPackageLookups(lookupCalls), {});
+	failedPackageAnalysis.packagesLoadOperation = L"PackageManager.FindPackages";
+	const auto combined = PrintPackageAnalysis(failedPackageAnalysis, AnalysisOutput::Summary, &refAnalysis) +
+	                      PrintAppPackageReferenceLines(refAnalysis, AnalysisOutput::Summary);
+	Check(
+	    combined == L"  * Skipping the app-package analysis: installed packages could not be loaded: "
+	                L"PackageManager.FindPackages failed (0x80070005)\n" +
+	                    expectedSummary,
+	    "the two package-reference lines still print after the skip message when installed packages fail to load");
+}
+
+void
+TestPackageFamilyNameVerboseListKept()
+{
+	InboundTestRules fixture;
+	auto& rule =
+	    fixture
+	        .Add(L"{out-block-pfn}", L"Outbound Installed App", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 8443);
+	rule.Direction = FW_DIR_OUT;
+	rule.Action = FW_RULE_ACTION_BLOCK;
+	rule.wszPackageFamilyName = g_package_family_name;
+
+	auto normalized = fixture.Normalize();
+	size_t lookupCalls = 0;
+	const auto pkgAnalysis = AnalyzePackageRules(normalized, S_OK, InstalledPackageLookups(lookupCalls), {});
+	Check(
+	    pkgAnalysis.packageFamilyNameRuleCount == 1 &&
+	        pkgAnalysis.MissingCount(PackageReference::PackageFamilyName) == 0,
+	    "the outbound Block rule is counted as an installed package family name rule with zero missing packages");
+
+	const auto inboundAnalysis = AnalyzeInboundProfiles(normalized);
+	Check(inboundAnalysis.totalRuleCount == 0, "the outbound Block rule is outside the inbound Allow population");
+
+	std::vector<AppPackageRuleInput> refInputs;
+	refInputs.push_back(
+	    {normalized[0].fw_rule->wszRuleId ? std::optional<std::wstring>(normalized[0].fw_rule->wszRuleId)
+	                                      : std::nullopt,
+	     normalized[0].rule_name.value,
+	     normalized[0].PackageFamilyName() ? std::optional<std::wstring>(normalized[0].PackageFamilyName())
+	                                       : std::nullopt,
+	     std::nullopt,
+	     normalized[0].GetRuleNameForConsole()});
+	const auto refAnalysis = GetAppPackageReferenceAnalysis(refInputs);
+	Check(
+	    refAnalysis.packageFamilyName.rules.size() == 1 &&
+	        refAnalysis.packageFamilyName.rules[0].ruleId == std::optional<std::wstring>{L"{out-block-pfn}"},
+	    "packageReferenceAnalysis records the outbound Block rule under package_family_name");
+
+	const auto summary = PrintPackageAnalysis(pkgAnalysis, AnalysisOutput::Summary, &refAnalysis);
+	const auto verbose = PrintPackageAnalysis(pkgAnalysis, AnalysisOutput::Verbose, &refAnalysis);
+	const std::wstring familyCountLine = L"   - count of rules with a package family name: 1\n";
+	Check(
+	    summary.find(L"{out-block-pfn}") == std::wstring::npos && summary.find(familyCountLine) != std::wstring::npos &&
+	        summary.find(familyCountLine, summary.find(familyCountLine) + familyCountLine.size()) == std::wstring::npos,
+	    "summary output prints the family-name count once and omits the verbose rule list");
+	Check(
+	    verbose.find(familyCountLine + L"     outbound installed app (RuleId: {out-block-pfn})\n") !=
+	            std::wstring::npos &&
+	        verbose.find(familyCountLine, verbose.find(familyCountLine) + familyCountLine.size()) == std::wstring::npos,
+	    "verbose output prints the installed package-family-name rule directly under the family-name count with no "
+	    "repeated count");
+}
+
+void
+TestRuleTargetAnalysis()
+{
+	const std::vector<NormalizedFirewallRule> emptyRules;
+	const auto emptyAnalysis = AnalyzeRuleTargets(emptyRules);
+	Check(
+	    PrintRuleTargetAnalysis(emptyAnalysis) == L"  * Summary of user analysis of firewall rules:\n"
+	                                              L"   - count of rules: 0\n"
+	                                              L"   - Targeting specific applications: 0\n"
+	                                              L"   - Targeting System (drivers): 0\n"
+	                                              L"   - Targeting an NT Service: 0\n"
+	                                              L"   - Targeting neither an application nor an NT Service: 0\n"
+	                                              L"   - Targeting an individual user: 0\n",
+	    "an empty store prints all six user-analysis lines with zero counts");
+
+	InboundTestRules fixture;
+	// 1. Inbound Allow application rule with LocalUserAuthorizationList (overlaps Application and individual user)
+	auto& appUserRule =
+	    fixture.Add(L"{t-app-user}", L"App User", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::Application, 9001);
+	appUserRule.wszLocalUserAuthorizationList = fixture.Text(L"O:LSD:(A;;CC;;;S-1-5-18)");
+	// 2. Outbound Block package rule (counts as Application target, proves outbound + Block rules are counted)
+	auto& outPkgRule =
+	    fixture.Add(L"{t-out-pkg}", L"Outbound Package", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::None, 9002);
+	outPkgRule.Direction = FW_DIR_OUT;
+	outPkgRule.Action = FW_RULE_ACTION_BLOCK;
+	outPkgRule.wszPackageFamilyName = g_package_family_name;
+	// 3. Outbound Allow System rule
+	auto& sysRule = fixture.Add(L"{t-sys}", L"System Out", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::System, 9003);
+	sysRule.Direction = FW_DIR_OUT;
+	// 4. Inbound Allow-bypass Service rule (Service takes precedence over Application)
+	auto& svcRule =
+	    fixture.Add(L"{t-svc}", L"Service Bypass", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::Service, 9004);
+	svcRule.Action = FW_RULE_ACTION_ALLOW_BYPASS;
+	svcRule.wszLocalApplication = g_inbound_application;
+	// 5. Neither application nor service (with LocalUserOwner SID only: must NOT count as individual user)
+	auto& noneRule = fixture.Add(L"{t-none}", L"Neither", FW_PROFILE_TYPE_PRIVATE, InboundTestTarget::None, 9005);
+	noneRule.Direction = FW_DIR_MAX;
+	noneRule.wszLocalUserOwner = fixture.Text(L"S-1-5-21-1-2-3-1001");
+
+	const auto normalized = fixture.Normalize();
+	const auto analysis = AnalyzeRuleTargets(normalized);
+	const size_t targetSum = analysis.targetRuleCounts[static_cast<size_t>(InboundRuleTarget::Application)] +
+	                         analysis.targetRuleCounts[static_cast<size_t>(InboundRuleTarget::System)] +
+	                         analysis.targetRuleCounts[static_cast<size_t>(InboundRuleTarget::Service)] +
+	                         analysis.targetRuleCounts[static_cast<size_t>(InboundRuleTarget::NoApplicationOrService)];
+	Check(
+	    analysis.ruleCount == 5 && targetSum == analysis.ruleCount && analysis.localUserRuleCount == 1,
+	    "AnalyzeRuleTargets counts all directions and actions, sums mutually exclusive targets to ruleCount, and "
+	    "counts only LocalUserAuthorizationList for localUserRuleCount");
+
+	const std::wstring expectedText = L"  * Summary of user analysis of firewall rules:\n"
+	                                  L"   - count of rules: 5\n"
+	                                  L"   - Targeting specific applications: 2\n"
+	                                  L"   - Targeting System (drivers): 1\n"
+	                                  L"   - Targeting an NT Service: 1\n"
+	                                  L"   - Targeting neither an application nor an NT Service: 1\n"
+	                                  L"   - Targeting an individual user: 1\n";
+	Check(
+	    PrintRuleTargetAnalysis(analysis) == expectedText,
+	    "PrintRuleTargetAnalysis prints the exact six-line user summary");
+}
+
 constexpr GUID
 WfpGuid(unsigned long id, unsigned short marker = 0) noexcept
 {
@@ -7262,10 +7577,28 @@ MakeWfpFixture()
 	return fixture;
 }
 
-WfpAnalysisResult
-AnalyzeWfpFixture(const WfpFixture& fixture, const WfpLoadResults& loadResults = {})
+auto
+NoDriverInfo()
 {
-	return AnalyzeWfp(fixture.callouts, fixture.sublayers, fixture.providers, fixture.filters, loadResults);
+	return [](const std::wstring&) -> WfpDriverInfo
+	{
+		return {};
+	};
+}
+
+WfpAnalysisResult
+AnalyzeWfpFixture(
+    const WfpFixture& fixture,
+    const WfpLoadResults& loadResults = {},
+    std::function<WfpDriverInfo(const std::wstring& driverName)> lookupDriverInfo = NoDriverInfo())
+{
+	return AnalyzeWfp(
+	    fixture.callouts,
+	    fixture.sublayers,
+	    fixture.providers,
+	    fixture.filters,
+	    loadResults,
+	    std::move(lookupDriverInfo));
 }
 
 //
@@ -7308,9 +7641,23 @@ GetExpectedWfpFixtureLines(AnalysisOutput output)
 	std::vector<std::wstring> lines{
 	    WfpCalloutsBanner,
 	    L"  * Total callouts: 4\n  * Total 3rd party callouts: 3\n",
-	    L"       Contoso Inspect [callout id: 101] [contoso.sys]\n",
-	    L"       Woodgrove [callout id: 104] [woodgrove.sys]\n",
-	    L"       Fabrikam Filter [callout id: 103] [(hidden)]\n"};
+	    verbose ? L"       contoso.sys [display name unavailable]\n"
+	              L"           image: (not found)\n"
+	              L"           callout ids: 101\n"
+	              L"           Contoso Inspect\n"
+	            : L"       contoso.sys [display name unavailable]\n"
+	              L"           Contoso Inspect\n",
+	    verbose ? L"       woodgrove.sys [display name unavailable]\n"
+	              L"           image: (not found)\n"
+	              L"           callout ids: 104\n"
+	              L"           Woodgrove\n"
+	            : L"       woodgrove.sys [display name unavailable]\n"
+	              L"           Woodgrove\n",
+	    verbose ? L"       (hidden) [driver name unavailable]\n"
+	              L"           callout ids: 103\n"
+	              L"           Fabrikam Filter\n"
+	            : L"       (hidden) [driver name unavailable]\n"
+	              L"           Fabrikam Filter\n"};
 	if (verbose)
 	{
 		// the layer header repeats whenever the count order changes layer
@@ -7679,7 +8026,7 @@ TestWfpCalloutDriverName()
 	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
 	const auto lines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
 	Check(
-	    FindWfpLine(lines, L"       Fabrikam Filter [callout id: 103] [(hidden)]\n") < lines.size() &&
+	    FindWfpLine(lines, L"       (hidden) [driver name unavailable]\n           Fabrikam Filter\n") < lines.size() &&
 	        lines.back().ends_with(L"[driver name: (hidden)]\n"),
 	    "a callout without a driver name prints (hidden) in the callout list and the tail");
 
@@ -7687,7 +8034,8 @@ TestWfpCalloutDriverName()
 	escaped.callouts = {MakeWfpCallout(WfpContosoCallout, 7, WfpLayerA, L"Contoso", L"evil\r\nx.sys")};
 	const auto escapedLines = GetWfpAnalysisConsoleLines(AnalyzeWfpFixture(escaped), AnalysisOutput::Summary);
 	Check(
-	    FindWfpLine(escapedLines, L"       Contoso [callout id: 7] [evil\\r\\nx.sys]\n") < escapedLines.size() &&
+	    FindWfpLine(escapedLines, L"       evil\\r\\nx.sys [display name unavailable]\n           Contoso\n") <
+	            escapedLines.size() &&
 	        escapedLines.back() ==
 	            L"      callout id 7 : [0 filters enabled] [0 filters disabled] [callout name: Contoso] [driver name: "
 	            L"evil\\r\\nx.sys]\n",
@@ -7785,8 +8133,31 @@ TestWfpConsoleTextIsEscaped()
 			if (line.find(L"end") != std::wstring::npos)
 			{
 				++hostileLines;
-				allEscaped = allEscaped && line.find(escaped) != std::wstring::npos &&
-				             std::ranges::count(line, L'\n') == 1 && line.ends_with(L'\n');
+				allEscaped = allEscaped && line.ends_with(L'\n');
+				if (line.starts_with(L"       driver "))
+				{
+					const auto expectedLineCount = output == AnalysisOutput::Verbose ? 4 : 2;
+					allEscaped = allEscaped && std::ranges::count(line, L'\n') == expectedLineCount;
+					size_t pos = 0;
+					size_t hostileSublines = 0;
+					while (pos < line.size())
+					{
+						const auto nl = line.find(L'\n', pos);
+						const auto subline = std::wstring_view{line}.substr(pos, nl - pos);
+						if (subline.find(L"end") != std::wstring_view::npos)
+						{
+							++hostileSublines;
+							allEscaped = allEscaped && subline.find(escaped) != std::wstring_view::npos;
+						}
+						pos = nl + 1;
+					}
+					allEscaped = allEscaped && hostileSublines == 2;
+				}
+				else
+				{
+					allEscaped =
+					    allEscaped && line.find(escaped) != std::wstring::npos && std::ranges::count(line, L'\n') == 1;
+				}
 			}
 		}
 		Check(allEscaped, "every WFP external string prints escaped, in an element that ends its own single line");
@@ -7984,10 +8355,10 @@ TestWfpCalloutNullEmptyAndLiteralNamesPrintTheSame()
 		text += line;
 	}
 	Check(
-	    text.contains(L"       (no name) [callout id: 1] [null.sys]\n") &&
-	        text.contains(L"       (no name) [callout id: 2] [empty.sys]\n") &&
-	        text.contains(L"       (no name) [callout id: 3] [literal.sys]\n"),
-	    "N1: a null, empty and literal callout name print the same console line as before");
+	    text.contains(L"       empty.sys [display name unavailable]\n           (no name)\n") &&
+	        text.contains(L"       literal.sys [display name unavailable]\n           (no name)\n") &&
+	        text.contains(L"       null.sys [display name unavailable]\n           (no name)\n"),
+	    "N1: a null, empty and literal callout name print the same grouped console lines");
 }
 
 // T17: printed through the C runtime, the elements give the same bytes as the 3bbf85e printf calls
@@ -8040,10 +8411,10 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 		    size_t{1},
 		    ptrdiff_t{1});
 		std::printf(
-		    "       %ls [callout id: %u] [%ls]\n",
-		    GetEscapedConsoleText(calloutName).c_str(),
-		    7u,
-		    GetEscapedConsoleText(L"cafe.sys").c_str());
+		    "       %ls [display name unavailable]\n"
+		    "           %ls\n",
+		    GetEscapedConsoleText(L"cafe.sys").c_str(),
+		    GetEscapedConsoleText(calloutName).c_str());
 		std::printf(
 		    "\n"
 		    "**************************************************************************************\n"
@@ -8119,7 +8490,7 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 	Check(!current.empty() && current == earlier, "the WFP console bytes match the 3bbf85e printf calls");
 	// U+4E2D has no C-locale conversion, so it cuts its own line; U+00E9 converts to one byte
 	Check(
-	    current.find("Caf\xE9 callout [callout id: 7] [cafe.sys]") != std::string::npos &&
+	    current.find("       cafe.sys [display name unavailable]\n           Caf\xE9 callout\n") != std::string::npos &&
 	        current.find("layer [weight 5]") == std::string::npos,
 	    "the C locale prints U+00E9 and cuts the line at U+4E2D");
 	Check(
@@ -8128,6 +8499,401 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 	        current.find("        - filter id 2 : [filter name: after filter] [layer: LAYER_A1] [sublayer: Sub ") !=
 	            std::string::npos,
 	    "the WFP element after each cut line is printed");
+}
+
+void
+TestExtractWfpDriverServiceName()
+{
+	Check(
+	    ExtractWfpDriverServiceName(L"\\Driver\\ilowfp") == L"ilowfp",
+	    "ExtractWfpDriverServiceName strips leading \\Driver\\");
+	Check(
+	    ExtractWfpDriverServiceName(L"\\DRIVER\\WdNisDrv") == L"WdNisDrv",
+	    "ExtractWfpDriverServiceName strips \\DRIVER\\ case-insensitively");
+	Check(
+	    ExtractWfpDriverServiceName(L"\\FileSystem\\fltMgr") == L"fltMgr",
+	    "ExtractWfpDriverServiceName returns the segment after the last backslash");
+	Check(
+	    ExtractWfpDriverServiceName(L"myDrv") == L"myDrv",
+	    "ExtractWfpDriverServiceName keeps a plain service name unchanged");
+	Check(
+	    ExtractWfpDriverServiceName(L"") == L"" && ExtractWfpDriverServiceName(L" \t\r\n ") == L"",
+	    "ExtractWfpDriverServiceName returns empty for empty or whitespace input");
+	Check(
+	    ExtractWfpDriverServiceName(L"\\Driver\\") == L"" && ExtractWfpDriverServiceName(L"\\FileSystem\\") == L"" &&
+	        ExtractWfpDriverServiceName(L"foo\\") == L"" && ExtractWfpDriverServiceName(L"\\") == L"",
+	    "ExtractWfpDriverServiceName returns empty for a trailing backslash");
+	Check(
+	    ExtractWfpDriverServiceName(L"  \\Driver\\ilowfp\t ") == L"ilowfp",
+	    "ExtractWfpDriverServiceName trims surrounding ASCII whitespace");
+}
+
+void
+TestNormalizeDriverImagePath()
+{
+	Check(
+	    NormalizeDriverImagePath(L"\\??\\C:\\Windows\\System32\\drivers\\foo.sys", L"C:\\Windows") ==
+	        std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"},
+	    "NormalizeDriverImagePath strips the \\??\\ prefix");
+	Check(
+	    NormalizeDriverImagePath(L"\\SystemRoot\\System32\\drivers\\foo.sys", L"C:\\Windows") ==
+	        std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"},
+	    "NormalizeDriverImagePath expands \\SystemRoot\\ with explicit systemRoot");
+	Check(
+	    NormalizeDriverImagePath(L"\\SYSTEMROOT\\System32\\drivers\\foo.sys", L"C:\\Windows\\") ==
+	        std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"},
+	    "NormalizeDriverImagePath expands \\SYSTEMROOT\\ case-insensitively and trims trailing slash on systemRoot");
+	Check(
+	    NormalizeDriverImagePath(L"System32\\drivers\\foo.sys", L"C:\\Windows") ==
+	            std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"} &&
+	        NormalizeDriverImagePath(L"System32\\drivers\\foo.sys", L"C:\\Windows\\") ==
+	            std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"},
+	    "NormalizeDriverImagePath expands System32\\ relative paths using systemRoot");
+	Check(
+	    NormalizeDriverImagePath(L"  \" C:\\Windows\\System32\\drivers\\foo.sys \" \t", L"C:\\Windows") ==
+	        std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\foo.sys"},
+	    "NormalizeDriverImagePath trims outer whitespace and matching quotes");
+	Check(
+	    !NormalizeDriverImagePath(L"", L"C:\\Windows").has_value() &&
+	        !NormalizeDriverImagePath(L"   \t\r\n", L"C:\\Windows").has_value() &&
+	        !NormalizeDriverImagePath(L"\"\"", L"C:\\Windows").has_value() &&
+	        !NormalizeDriverImagePath(L"\\??\\", L"C:\\Windows").has_value(),
+	    "NormalizeDriverImagePath rejects empty and whitespace-only paths");
+	Check(
+	    !NormalizeDriverImagePath(L"drivers\\foo.sys", L"C:\\Windows").has_value(),
+	    "NormalizeDriverImagePath rejects relative paths outside System32\\");
+	Check(
+	    !NormalizeDriverImagePath(L"\u00C9:\\Windows\\System32\\drivers\\foo.sys", L"C:\\Windows").has_value(),
+	    "NormalizeDriverImagePath rejects a non-ASCII drive letter");
+	Check(
+	    !NormalizeDriverImagePath(L"\\\\server\\share\\x.sys", L"C:\\Windows").has_value() &&
+	        !NormalizeDriverImagePath(L"\\??\\UNC\\server\\share\\x.sys", L"C:\\Windows").has_value(),
+	    "NormalizeDriverImagePath rejects UNC paths");
+	Check(
+	    !NormalizeDriverImagePath(L"\\SystemRoot\\System32\\drivers\\foo.sys", L"").has_value() &&
+	        !NormalizeDriverImagePath(L"System32\\drivers\\foo.sys", L"").has_value(),
+	    "NormalizeDriverImagePath returns nullopt when systemRoot is empty for SystemRoot/System32 paths");
+
+	// 1-arg overload using the real system Windows directory
+	std::wstring realSystemRoot;
+	const UINT length = GetSystemWindowsDirectoryW(nullptr, 0);
+	if (length > 0)
+	{
+		realSystemRoot.resize(length);
+		const UINT written = GetSystemWindowsDirectoryW(realSystemRoot.data(), length);
+		realSystemRoot.resize(written);
+		while (!realSystemRoot.empty() && realSystemRoot.back() == L'\\')
+		{
+			realSystemRoot.pop_back();
+		}
+	}
+	Check(!realSystemRoot.empty(), "GetSystemWindowsDirectoryW returned a non-empty system root");
+	const auto expectedRealPath = realSystemRoot + L"\\System32\\drivers\\foo.sys";
+	Check(
+	    NormalizeDriverImagePath(L"\\SystemRoot\\System32\\drivers\\foo.sys") ==
+	            std::optional<std::wstring>{expectedRealPath} &&
+	        NormalizeDriverImagePath(L"System32\\drivers\\foo.sys") == std::optional<std::wstring>{expectedRealPath} &&
+	        !NormalizeDriverImagePath(L"drivers\\foo.sys").has_value(),
+	    "NormalizeDriverImagePath 1-arg overload resolves against the real system root");
+}
+
+bool
+DriverInfoEquals(const WfpDriverInfo& lhs, const WfpDriverInfo& rhs) noexcept
+{
+	const auto sameStr = [](PCWSTR left, PCWSTR right) noexcept
+	{
+		if (left == nullptr || right == nullptr)
+		{
+			return left == right;
+		}
+		return std::wstring_view{left} == std::wstring_view{right};
+	};
+	return lhs.displayName == rhs.displayName && lhs.imagePath == rhs.imagePath &&
+	       sameStr(lhs.imagePathSource, rhs.imagePathSource) && sameStr(lhs.operation, rhs.operation) &&
+	       lhs.error == rhs.error && sameStr(lhs.imagePathOperation, rhs.imagePathOperation) &&
+	       lhs.imagePathError == rhs.imagePathError;
+}
+
+bool
+DriverGroupsEqual(const std::vector<WfpCalloutDriverGroup>& lhs, const std::vector<WfpCalloutDriverGroup>& rhs) noexcept
+{
+	if (lhs.size() != rhs.size())
+	{
+		return false;
+	}
+	for (size_t index = 0; index < lhs.size(); ++index)
+	{
+		if (lhs[index].driverName != rhs[index].driverName || !DriverInfoEquals(lhs[index].info, rhs[index].info) ||
+		    lhs[index].calloutNames != rhs[index].calloutNames || lhs[index].calloutIds != rhs[index].calloutIds)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void
+TestWfpThirdPartyCalloutsGroupByDriver()
+{
+	const auto builtInKey = WfpGuid(0x500, WfpBuiltInMarker);
+	WfpFixture fixture;
+	fixture.callouts = {
+	    // Alpha: mixed-case driver spellings; ID 10 has "\Driver\alpha" (lowest ID), ID 50 has "\Driver\Alpha"
+	    MakeWfpCallout(WfpGuid(0x511), 50, WfpLayerA, L"Zulu Inspect", L"\\Driver\\Alpha"),
+	    MakeWfpCallout(WfpGuid(0x512), 10, WfpLayerA, L"alpha filter", L"\\Driver\\alpha"),
+	    MakeWfpCallout(WfpGuid(0x513), 30, WfpLayerA, L"Alpha Filter", L"\\Driver\\ALPHA"),
+	    MakeWfpCallout(WfpGuid(0x514), 40, WfpLayerA, L"Zulu Inspect", L"\\Driver\\alpha"),
+	    MakeWfpCallout(WfpGuid(0x515), 20, WfpLayerA, L"Bravo Inspect", L"\\Driver\\alpha"),
+	    MakeWfpCallout(WfpGuid(0x516), 60, WfpLayerA, L"", L"\\Driver\\alpha", true),
+	    MakeWfpCallout(WfpGuid(0x517), 70, WfpLayerA, L"", L"\\Driver\\alpha"),
+	    MakeWfpCallout(WfpGuid(0x518), 80, WfpLayerA, L"(no name)", L"\\Driver\\alpha"),
+	    // Gamma: display name failure + absent image path
+	    MakeWfpCallout(WfpGuid(0x531), 301, WfpLayerA, L"Gamma Callout", L"\\Driver\\Gamma"),
+	    // Hidden driver: must sort strictly last and never invoke lookupDriverInfo
+	    MakeWfpCallout(WfpGuid(0x541), 405, WfpLayerB, L"Hidden Two", L""),
+	    MakeWfpCallout(WfpGuid(0x542), 401, WfpLayerB, L"Hidden One", L""),
+	    // Built-in callout with a non-empty driverName: gets driverImagePath via lookup, excluded from third-party groups
+	    MakeWfpCallout(builtInKey, 5, WfpLayerB, L"Built-in TCP", L"\\Driver\\Tcpip")};
+
+	// Beta: 12 callouts with IDs out of order to test sorting and 10-per-line wrap
+	const std::array<uint32_t, 12> betaIds{212, 203, 201, 211, 205, 202, 210, 204, 209, 206, 208, 207};
+	for (size_t index = 0; index < betaIds.size(); ++index)
+	{
+		fixture.callouts.push_back(MakeWfpCallout(
+		    WfpGuid(static_cast<unsigned long>(0x520 + index)),
+		    betaIds[index],
+		    WfpLayerA,
+		    L"Beta Callout",
+		    L"\\Driver\\Beta"));
+	}
+
+	const auto makeLookup = [](std::vector<std::wstring>& calls)
+	{
+		return [&calls](const std::wstring& driverName) -> WfpDriverInfo
+		{
+			calls.push_back(driverName);
+			if (driverName == L"\\Driver\\alpha")
+			{
+				return WfpDriverInfo{
+				    .displayName = L"Alpha Firewall",
+				    .imagePath = L"C:\\Windows\\System32\\drivers\\alpha.sys",
+				    .imagePathSource = L"service_config"};
+			}
+			if (driverName == L"\\Driver\\Beta")
+			{
+				return WfpDriverInfo{
+				    .displayName = L"Beta Filter",
+				    .imagePath = L"C:\\Windows\\System32\\drivers\\beta.sys",
+				    .imagePathSource = L"loaded_driver_list"};
+			}
+			if (driverName == L"\\Driver\\Gamma")
+			{
+				return WfpDriverInfo{
+				    .displayName = std::nullopt,
+				    .imagePath = std::nullopt,
+				    .imagePathSource = nullptr,
+				    .operation = L"OpenServiceW",
+				    .error = HRESULT_FROM_WIN32(ERROR_SERVICE_DOES_NOT_EXIST),
+				    .imagePathOperation = L"EnumDeviceDrivers",
+				    .imagePathError = HRESULT_FROM_WIN32(ERROR_NOT_FOUND)};
+			}
+			if (driverName == L"\\Driver\\Tcpip")
+			{
+				return WfpDriverInfo{
+				    .displayName = L"TCP/IP Protocol Driver",
+				    .imagePath = L"C:\\Windows\\System32\\drivers\\tcpip.sys",
+				    .imagePathSource = L"service_config"};
+			}
+			return {};
+		};
+	};
+
+	std::vector<std::wstring> lookupCalls;
+	const auto analysis = AnalyzeWfpFixture(fixture, {}, makeLookup(lookupCalls));
+
+	Check(
+	    lookupCalls ==
+	        std::vector<std::wstring>{L"\\Driver\\alpha", L"\\Driver\\Beta", L"\\Driver\\Gamma", L"\\Driver\\Tcpip"},
+	    "AnalyzeWfp looks up each distinct non-empty driver once in alphabetical order using lowest-ID spelling and "
+	    "skips hidden drivers");
+
+	const auto* builtIn = FindWfpCallout(analysis, builtInKey);
+	Check(
+	    builtIn != nullptr && !builtIn->isThirdParty &&
+	        builtIn->driverImagePath == std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\tcpip.sys"},
+	    "a built-in callout gets driverImagePath populated from the same driver lookup");
+
+	Check(
+	    analysis.thirdPartyCalloutDrivers.size() == 4,
+	    "thirdPartyCalloutDrivers has three named third-party drivers plus the hidden group, excluding built-in "
+	    "drivers");
+
+	const auto& alpha = analysis.thirdPartyCalloutDrivers[0];
+	const auto& beta = analysis.thirdPartyCalloutDrivers[1];
+	const auto& gamma = analysis.thirdPartyCalloutDrivers[2];
+	const auto& hidden = analysis.thirdPartyCalloutDrivers[3];
+	Check(
+	    alpha.driverName == L"\\Driver\\alpha" &&
+	        alpha.info.displayName == std::optional<std::wstring>{L"Alpha Firewall"} &&
+	        alpha.info.imagePath == std::optional<std::wstring>{L"C:\\Windows\\System32\\drivers\\alpha.sys"} &&
+	        alpha.info.imagePathSource != nullptr &&
+	        std::wstring_view{alpha.info.imagePathSource} == L"service_config" &&
+	        alpha.calloutIds == std::vector<uint32_t>{10, 20, 30, 40, 50, 60, 70, 80} &&
+	        alpha.calloutNames ==
+	            std::vector<std::wstring>{
+	                L"(no name)",
+	                L"Alpha Filter",
+	                L"alpha filter",
+	                L"Bravo Inspect",
+	                L"Zulu Inspect"},
+	    "case-insensitive driver group uses lowest-ID spelling, sorts IDs, canonicalizes empty names before dedup, "
+	    "deduplicates exact names, and preserves distinct-case names with ordinal tie-break");
+	Check(
+	    beta.driverName == L"\\Driver\\Beta" && beta.info.imagePathSource != nullptr &&
+	        std::wstring_view{beta.info.imagePathSource} == L"loaded_driver_list" &&
+	        beta.calloutIds == std::vector<uint32_t>{201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212} &&
+	        beta.calloutNames == std::vector<std::wstring>{L"Beta Callout"},
+	    "Beta driver group sorts 12 out-of-order callout IDs ascending and keeps loaded_driver_list imagePathSource");
+	Check(
+	    gamma.driverName == L"\\Driver\\Gamma" && !gamma.info.displayName.has_value() &&
+	        !gamma.info.imagePath.has_value() && gamma.info.operation != nullptr &&
+	        std::wstring_view{gamma.info.operation} == L"OpenServiceW" && gamma.info.imagePathOperation != nullptr &&
+	        std::wstring_view{gamma.info.imagePathOperation} == L"EnumDeviceDrivers",
+	    "Gamma driver group retains unavailable display name and image path metadata");
+	Check(
+	    hidden.driverName.empty() && !hidden.info.displayName.has_value() && !hidden.info.imagePath.has_value() &&
+	        hidden.calloutIds == std::vector<uint32_t>{401, 405} &&
+	        hidden.calloutNames == std::vector<std::wstring>{L"Hidden One", L"Hidden Two"},
+	    "hidden driver group sorts strictly last with empty driverName and no lookup");
+
+	// summary console output: no image: line and no callout ids: line
+	const auto summaryLines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Summary);
+	Check(
+	    FindWfpLine(
+	        summaryLines,
+	        L"       \\Driver\\alpha [Alpha Firewall]\n"
+	        L"           (no name)\n"
+	        L"           Alpha Filter\n"
+	        L"           alpha filter\n"
+	        L"           Bravo Inspect\n"
+	        L"           Zulu Inspect\n") < summaryLines.size() &&
+	        FindWfpLine(
+	            summaryLines,
+	            L"       \\Driver\\Beta [Beta Filter]\n"
+	            L"           Beta Callout\n") < summaryLines.size() &&
+	        FindWfpLine(
+	            summaryLines,
+	            L"       \\Driver\\Gamma [display name unavailable]\n"
+	            L"           Gamma Callout\n") < summaryLines.size() &&
+	        FindWfpLine(
+	            summaryLines,
+	            L"       (hidden) [driver name unavailable]\n"
+	            L"           Hidden One\n"
+	            L"           Hidden Two\n") < summaryLines.size(),
+	    "summary WFP console prints driver headers and distinct callout names without image or callout ids");
+	Check(
+	    std::ranges::none_of(
+	        summaryLines,
+	        [](const std::wstring& line)
+	        {
+		        return line.find(L"image:") != std::wstring::npos || line.find(L"callout ids:") != std::wstring::npos;
+	        }),
+	    "summary WFP console omits image: and callout ids: lines");
+
+	// verbose console output: image: (absent for hidden) and 10-per-line wrapped callout ids:
+	const auto verboseLines = GetWfpAnalysisConsoleLines(analysis, AnalysisOutput::Verbose);
+	Check(
+	    FindWfpLine(
+	        verboseLines,
+	        L"       \\Driver\\alpha [Alpha Firewall]\n"
+	        L"           image: C:\\Windows\\System32\\drivers\\alpha.sys\n"
+	        L"           callout ids: 10, 20, 30, 40, 50, 60, 70, 80\n"
+	        L"           (no name)\n"
+	        L"           Alpha Filter\n"
+	        L"           alpha filter\n"
+	        L"           Bravo Inspect\n"
+	        L"           Zulu Inspect\n") < verboseLines.size() &&
+	        FindWfpLine(
+	            verboseLines,
+	            L"       \\Driver\\Beta [Beta Filter]\n"
+	            L"           image: C:\\Windows\\System32\\drivers\\beta.sys\n"
+	            L"           callout ids: 201, 202, 203, 204, 205, 206, 207, 208, 209, 210\n"
+	            L"                        211, 212\n"
+	            L"           Beta Callout\n") < verboseLines.size() &&
+	        FindWfpLine(
+	            verboseLines,
+	            L"       \\Driver\\Gamma [display name unavailable]\n"
+	            L"           image: (not found)\n"
+	            L"           callout ids: 301\n"
+	            L"           Gamma Callout\n") < verboseLines.size() &&
+	        FindWfpLine(
+	            verboseLines,
+	            L"       (hidden) [driver name unavailable]\n"
+	            L"           callout ids: 401, 405\n"
+	            L"           Hidden One\n"
+	            L"           Hidden Two\n") < verboseLines.size(),
+	    "verbose WFP console wraps 12 callout IDs at 10 per line with 11/24-space indent, prints image: or (not "
+	    "found), and omits image: for hidden drivers");
+
+	// escaping of CR/LF/TAB/ESC in driverName, displayName, imagePath, and calloutName
+	{
+		const std::wstring hostile = std::wstring{L"a\rb\nc\td"} + L"\x1B" + L"e";
+		const std::wstring escaped = GetEscapedConsoleText(hostile);
+		WfpFixture escFixture;
+		escFixture.callouts = {
+		    MakeWfpCallout(WfpGuid(0x560), 99, WfpLayerA, L"call" + hostile, L"\\Driver\\drv" + hostile)};
+		const auto escAnalysis = AnalyzeWfpFixture(
+		    escFixture,
+		    {},
+		    [&hostile](const std::wstring&) -> WfpDriverInfo
+		    {
+			    return WfpDriverInfo{
+			        .displayName = L"disp" + hostile,
+			        .imagePath = L"C:\\drv\\" + hostile + L".sys",
+			        .imagePathSource = L"service_config"};
+		    });
+		const auto escSummary = GetWfpAnalysisConsoleLines(escAnalysis, AnalysisOutput::Summary);
+		const auto escVerbose = GetWfpAnalysisConsoleLines(escAnalysis, AnalysisOutput::Verbose);
+		Check(
+		    FindWfpLine(
+		        escSummary,
+		        L"       \\Driver\\drv" + escaped + L" [disp" + escaped + L"]\n" + L"           call" + escaped +
+		            L"\n") < escSummary.size() &&
+		        FindWfpLine(
+		            escVerbose,
+		            L"       \\Driver\\drv" + escaped + L" [disp" + escaped + L"]\n" + L"           image: C:\\drv\\" +
+		                escaped + L".sys\n" + L"           callout ids: 99\n" + L"           call" + escaped + L"\n") <
+		            escVerbose.size(),
+		    "driverName, displayName, imagePath, and calloutName are all console-escaped");
+	}
+
+	// order-independence: reversing input callouts produces identical groups, callouts, and console lines
+	std::ranges::reverse(fixture.callouts);
+	std::vector<std::wstring> reversedLookupCalls;
+	const auto reversedAnalysis = AnalyzeWfpFixture(fixture, {}, makeLookup(reversedLookupCalls));
+	Check(
+	    reversedLookupCalls == lookupCalls &&
+	        DriverGroupsEqual(reversedAnalysis.thirdPartyCalloutDrivers, analysis.thirdPartyCalloutDrivers) &&
+	        GetWfpCalloutKeys(reversedAnalysis) == GetWfpCalloutKeys(analysis),
+	    "reversing input callouts produces identical lookup order, driver groups, and callout order");
+	bool calloutFieldsMatch = reversedAnalysis.callouts.size() == analysis.callouts.size();
+	for (size_t index = 0; calloutFieldsMatch && index < analysis.callouts.size(); ++index)
+	{
+		const auto& lhs = reversedAnalysis.callouts[index];
+		const auto& rhs = analysis.callouts[index];
+		calloutFieldsMatch = lhs.calloutKey == rhs.calloutKey && lhs.calloutId == rhs.calloutId &&
+		                     lhs.driverName == rhs.driverName && lhs.driverImagePath == rhs.driverImagePath &&
+		                     lhs.consoleName == rhs.consoleName;
+	}
+	Check(calloutFieldsMatch, "reversing input callouts preserves every callout's driverImagePath and identity");
+	CheckWfpLines(
+	    GetWfpAnalysisConsoleLines(reversedAnalysis, AnalysisOutput::Summary),
+	    summaryLines,
+	    "reversing input callouts produces identical summary WFP console lines");
+	CheckWfpLines(
+	    GetWfpAnalysisConsoleLines(reversedAnalysis, AnalysisOutput::Verbose),
+	    verboseLines,
+	    "reversing input callouts produces identical verbose WFP console lines");
 }
 
 // one call the fake BlockAllInboundTraffic setter received
@@ -8674,6 +9440,993 @@ TestRuleStoreAccessAndLoadChecks()
 		        .c_str());
 	}
 }
+
+//
+// TestReadOnlyStoreNote
+//
+// Each of the five read-only stores gets the exact two-line note naming the store and explaining that
+// -clean-rules does not delete rules from it; nullptr is handled safely; writable stores are not read-only.
+//
+void
+TestReadOnlyStoreNote()
+{
+	const std::pair<FW_STORE_TYPE, PCSTR> readOnlyStores[]{
+	    {FW_STORE_TYPE_GP_RSOP, "Group Policy (RSOP)"},
+	    {FW_STORE_TYPE_GPO, "Group Policy"},
+	    {FW_STORE_TYPE_MDM, "MDM"},
+	    {FW_STORE_TYPE_WSH_STATIC, "Windows Service Hardening (Static)"},
+	    {FW_STORE_TYPE_WSH_CONFIGURABLE, "Windows Service Hardening (Configurable)"}};
+	for (const auto& [storeType, storeName] : readOnlyStores)
+	{
+		Check(
+		    StoreAllowsOnlyReadAccess(storeType),
+		    std::format("read-only store '{}' reports read-only access", storeName).c_str());
+		const std::wstring wideName(storeName, storeName + std::char_traits<char>::length(storeName));
+		const std::wstring expected = L"  NOTE: The " + wideName +
+		                              L" Firewall Policy Store cannot be modified locally.\n"
+		                              L"        -clean-rules does not delete rules from this store, so the findings "
+		                              L"below remain after it runs.\n";
+		Check(
+		    GetReadOnlyStoreNote(storeName) == expected,
+		    std::format("GetReadOnlyStoreNote matches exact two-line wording for '{}'", storeName).c_str());
+	}
+	Check(
+	    GetReadOnlyStoreNote(nullptr) == L"  NOTE: The  Firewall Policy Store cannot be modified locally.\n"
+	                                     L"        -clean-rules does not delete rules from this store, so the findings "
+	                                     L"below remain after it runs.\n",
+	    "GetReadOnlyStoreNote handles nullptr safely");
+	for (const auto storeType : {FW_STORE_TYPE_LOCAL, FW_STORE_TYPE_DYNAMIC, FW_STORE_TYPE_APP_ISO})
+	{
+		Check(
+		    !StoreAllowsOnlyReadAccess(storeType),
+		    std::format("writable store type {} does not trigger the read-only store note", static_cast<int>(storeType))
+		        .c_str());
+	}
+}
+
+void
+TestIsPackageFamilyNameShape()
+{
+	// Valid MSIX package family names: Name [A-Za-z0-9.-]{3,50} + '_' + 13 Crockford base32 chars
+	const std::wstring name50(50, L'A');
+	const std::wstring validNames[]{
+	    L"Microsoft.Copilot_8wekyb3d8bbwe",
+	    L"Contoso.App_1234567890abc",
+	    L"Contoso-App.123_0123456789aBc",
+	    L"abc_0000000000000",
+	    name50 + L"_8wekyb3d8bbwe",
+	    L"All.Lower_0123456789abc",
+	    L"All.Lower2_defghjkmnpqrs",
+	    L"All.Lower3_tvwxyz0123456",
+	    L"All.Upper_ABCDEFGHJKMNP",
+	    L"All.Upper2_QRSTVWXYZ0123"};
+	for (const auto& valid : validNames)
+	{
+		Check(IsPackageFamilyNameShape(valid), "valid package family name shape must pass");
+	}
+
+	// Embedded '_' splits at the last '_': any earlier '_' stays in Name and fails Name's [A-Za-z0-9.-] check,
+	// and a trailing '_extra' splits at the last '_' leaving a non-13-char suffix.
+	Check(
+	    !IsPackageFamilyNameShape(L"Foo_Bar_8wekyb3d8bbwe"),
+	    "embedded '_' in Name fails after splitting at the last '_'");
+	Check(
+	    !IsPackageFamilyNameShape(L"Foo.Bar_8wekyb3d8bbwe_extra"),
+	    "splitting at the last '_' rejects trailing underscore segments");
+
+	// Name length boundaries: 2 fails, 3 passes, 50 passes, 51 fails
+	Check(!IsPackageFamilyNameShape(L"ab_8wekyb3d8bbwe"), "2-character Name must fail");
+	Check(IsPackageFamilyNameShape(L"abc_8wekyb3d8bbwe"), "3-character Name must pass");
+	Check(IsPackageFamilyNameShape(name50 + L"_8wekyb3d8bbwe"), "50-character Name must pass");
+	Check(!IsPackageFamilyNameShape(std::wstring(51, L'a') + L"_8wekyb3d8bbwe"), "51-character Name must fail");
+
+	// PublisherId length boundaries: 12 fails, 13 passes, 14 fails
+	Check(!IsPackageFamilyNameShape(L"Contoso.App_1234567890ab"), "12-character PublisherId must fail");
+	Check(IsPackageFamilyNameShape(L"Contoso.App_1234567890abc"), "13-character PublisherId must pass");
+	Check(!IsPackageFamilyNameShape(L"Contoso.App_1234567890abcd"), "14-character PublisherId must fail");
+
+	// Crockford base32 exclusions: i, I, l, L, o, O, u, U
+	for (const wchar_t excluded : {L'i', L'I', L'l', L'L', L'o', L'O', L'u', L'U'})
+	{
+		std::wstring candidate = L"Contoso.App_8wekyb3d8bbw";
+		candidate.push_back(excluded);
+		Check(!IsPackageFamilyNameShape(candidate), "Crockford excluded letter in PublisherId must fail");
+	}
+
+	// Non-ASCII, Unicode, and UTF-16 surrogate pairs
+	const std::wstring_view unicodeInvalid[]{
+	    L"Contoso.\x00E9_8wekyb3d8bbwe",
+	    L"Contoso.App_8wekyb3d8bbw\x00E9",
+	    L"\xFF21\xFF22\xFF23_8wekyb3d8bbwe",
+	    L"App\xD83D\xDE00_8wekyb3d8bbwe",
+	    L"Contoso.App_8wekyb3d8bb\xD83D\xDE00"};
+	for (const auto candidate : unicodeInvalid)
+	{
+		Check(!IsPackageFamilyNameShape(candidate), "non-ASCII or surrogate-pair name must fail");
+	}
+
+	// Structural invalids and known non-packaged AppContainer names
+	const std::wstring_view otherInvalid[]{
+	    L"",
+	    L"_",
+	    L"_8wekyb3d8bbwe",
+	    L"Contoso.App_",
+	    L"Contoso App_8wekyb3d8bbwe",
+	    L"Contoso/App_8wekyb3d8bbwe",
+	    L"Microsoft.AAD.BrokerPlugin",
+	    L"windows_ie_ac_001",
+	    L"cr.sb.cdmf5200eafd3ad904629cbb0f87a78a3c7211081fe",
+	    L"defenderaiplatformhost",
+	    L"lpacsensendr",
+	    L"lpacsenseimdscollector",
+	    L"sensebrowsercookiesparser",
+	    L"microsoft.windows.fontdrvhost",
+	    L"1_https___df.addin.insights.static.microsoft04aca5"};
+	for (const auto candidate : otherInvalid)
+	{
+		Check(!IsPackageFamilyNameShape(candidate), "non-packaged AppContainer or malformed name must fail");
+	}
+}
+
+void
+TestPackageAnalysisShapeSubCount()
+{
+	wchar_t copilotPfn[] = L"Microsoft.Copilot_8wekyb3d8bbwe";
+	wchar_t writingPfn[] = L"Microsoft.WritingAssistant_8wekyb3d8bbwe";
+	wchar_t ieContainer[] = L"windows_ie_ac_001";
+	wchar_t defenderContainer[] = L"defenderaiplatformhost";
+
+	FW_RULE fwRules[5]{};
+	for (size_t i = 0; i < std::size(fwRules); ++i)
+	{
+		fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fwRules[i].wszRuleId = g_package_rule_ids[i];
+	}
+	// [0]: installed shaped PFN
+	fwRules[0].wszPackageFamilyName = g_package_family_name;
+	// [1]: missing shaped PFN
+	fwRules[1].wszPackageFamilyName = copilotPfn;
+	// [2]: missing non-shaped AppContainer name
+	fwRules[2].wszPackageFamilyName = ieContainer;
+	// [3]: missing shaped PFN + missing package ID
+	fwRules[3].wszPackageId = g_missing_package_id;
+	fwRules[3].wszPackageFamilyName = writingPfn;
+	// [4]: missing package ID only, non-shaped missing PFN absent
+	fwRules[4].wszPackageId = g_missing_package_id;
+	fwRules[4].wszPackageFamilyName = defenderContainer;
+
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fwRule : fwRules)
+	{
+		rules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
+	}
+
+	size_t lookupCount = 0;
+	const auto analysis = AnalyzePackageRules(rules, S_OK, InstalledPackageLookups(lookupCount), {});
+	Check(
+	    analysis.packageIdRuleCount == 2 && analysis.MissingCount(PackageReference::PackageId) == 2 &&
+	        analysis.packageFamilyNameRuleCount == 5 &&
+	        analysis.MissingCount(PackageReference::PackageFamilyName) == 4 &&
+	        analysis.missingPackageFamilyNameShapeRuleCount == 2,
+	    "AnalyzePackageRules counts missingPackageFamilyNameShapeRuleCount separately from non-shaped PFNs and "
+	    "missing package IDs");
+	const auto expectedSummary = PackageCounts(2, 2, 5, 4, 2);
+	Check(
+	    PrintPackageAnalysis(analysis, AnalysisOutput::Summary) == expectedSummary,
+	    "PrintPackageAnalysis summary prints the 03-3Q3 split counts");
+	const auto verboseText = PrintPackageAnalysis(analysis, AnalysisOutput::Verbose);
+	Check(
+	    verboseText.starts_with(expectedSummary + L"   - rules referencing a non-existing package:\n"),
+	    "PrintPackageAnalysis verbose prints the 03-3Q3 split counts before the missing-rule list");
+}
+
+void
+TestIsLiveAppContainer()
+{
+	const std::vector<AppContainerEntry> empty;
+	Check(
+	    !IsLiveAppContainer(L"Contoso.Sandbox_1234567890abc", L"S-1-15-2-100-200", empty),
+	    "empty container list matches nothing");
+
+	const std::vector<AppContainerEntry> containers{
+	    {.name = L"CONTOSO.SANDBOX_1234567890ABC", .sid = L"S-1-15-2-111-222", .userSid = L"S-1-5-21-1-2-3-1001"},
+	    {.name = L"Other.Name_1234567890abc", .sid = L"S-1-15-2-333-444", .userSid = L"S-1-5-21-1-2-3-1002"},
+	    {.name = L"", .sid = L"", .userSid = L""}};
+
+	Check(
+	    IsLiveAppContainer(L"Contoso.Sandbox_1234567890abc", L"S-1-15-2-999-999", containers),
+	    "IsLiveAppContainer matches package family name case-insensitively");
+	Check(
+	    IsLiveAppContainer(L"Fabrikam.Tool_abcdefghjkmnp", L"s-1-15-2-333-444", containers),
+	    "IsLiveAppContainer matches derived SID case-insensitively even when entry name differs");
+	Check(
+	    !IsLiveAppContainer(L"Fabrikam.Tool_abcdefghjkmnp", L"", containers),
+	    "empty derived SID does not match an empty entry SID");
+	Check(
+	    !IsLiveAppContainer(L"", L"", containers),
+	    "empty family name and empty derived SID do not match empty container fields");
+	Check(
+	    !IsLiveAppContainer(L"Uninstalled.App_8wekyb3d8bbwe", L"S-1-15-2-777-888", containers),
+	    "non-matching name and non-matching SID return false");
+}
+
+void
+TestPrintPackageNotConfirmed()
+{
+	Check(PrintPackageNotConfirmed(std::nullopt).empty(), "nullopt prints nothing");
+	Check(PrintPackageNotConfirmed(PackageNotConfirmed{.ruleCount = 0}).empty(), "zero count prints nothing");
+	Check(
+	    PrintPackageNotConfirmed(PackageNotConfirmed{.ruleCount = 1}) ==
+	        L"       - Not offered for deletion: 1 rule whose package family name could not be confirmed as a package "
+	        L"that is not installed (AppContainer names of non-packaged apps, or the check failed)\n",
+	    "count of 1 prints singular 'rule'");
+	Check(
+	    PrintPackageNotConfirmed(PackageNotConfirmed{.ruleCount = 30}) ==
+	        L"       - Not offered for deletion: 30 rules whose package family name could not be confirmed as a "
+	        L"package "
+	        L"that is not installed (AppContainer names of non-packaged apps, or the check failed)\n",
+	    "count > 1 prints plural 'rules'");
+}
+
+wchar_t g_pkg_clean_copilot[] = L"Microsoft.Copilot_8wekyb3d8bbwe";
+wchar_t g_pkg_clean_writing[] = L"Microsoft.WritingAssistant_8wekyb3d8bbwe";
+wchar_t g_pkg_clean_installed_recheck[] = L"Contoso.LiveContainer_1234567890abc";
+wchar_t g_pkg_clean_non_shape[] = L"windows_ie_ac_001";
+wchar_t g_pkg_clean_named_rule[] = L"Copilot rule";
+
+// Builds 7 rules {c1}..{c7} for DeleteMissingPackageRules decision tests:
+//   {c1}, {c4}, {c7}: missing shaped PFNs confirmed NotInstalled (offered)
+//   {c2}: missing non-shaped PFN (not offered, counted in packageNotConfirmed)
+//   {c3}: installed PFN (not flagged)
+//   {c5}: missing shaped PFN, already deleted (skipped, not counted in packageNotConfirmed)
+//   {c6}: missing shaped PFN, checker returns Installed (not offered, counted in packageNotConfirmed)
+std::vector<FW_RULE>
+MakeMissingPackageCleanupFwRules()
+{
+	auto fwRules = MakeCleanupRules();
+	fwRules[0].wszPackageFamilyName = g_pkg_clean_copilot;
+	fwRules[0].wszName = g_pkg_clean_named_rule;
+	fwRules[1].wszPackageFamilyName = g_pkg_clean_non_shape;
+	fwRules[2].wszPackageFamilyName = g_package_family_name;
+	fwRules[3].wszPackageFamilyName = g_pkg_clean_writing;
+	fwRules[4].wszPackageFamilyName = g_pkg_clean_copilot;
+	fwRules[5].wszPackageFamilyName = g_pkg_clean_installed_recheck;
+	fwRules[6].wszPackageFamilyName = g_pkg_clean_copilot;
+	return fwRules;
+}
+
+void
+SetMissingPackageResults(std::vector<NormalizedFirewallRule>& rules)
+{
+	const bool missing[7]{true, true, false, true, true, true, true};
+	for (size_t i = 0; i < rules.size(); ++i)
+	{
+		rules[i].missing_package_family_name = missing[i];
+	}
+	rules[4].is_rule_deleted = true;
+}
+
+void
+DeleteMissingPackageRulesCompleteForTest(
+    std::vector<NormalizedFirewallRule>& rules,
+    std::wistream& input,
+    const DeleteFirewallRuleFunction& deleteRule,
+    StoreCleanup& cleanup)
+{
+	const auto liveCheckName = NormalizedString::Create(g_pkg_clean_installed_recheck);
+	DeleteMissingPackageRules(
+	    rules,
+	    S_OK,
+	    [](HRESULT& error)
+	    {
+		    error = S_OK;
+		    return AppContainerCoverage::Complete;
+	    },
+	    [&liveCheckName](const NormalizedString& familyName)
+	    {
+		    return familyName == liveCheckName ? PackageInstallCheck::Installed : PackageInstallCheck::NotInstalled;
+	    },
+	    input,
+	    deleteRule,
+	    cleanup);
+}
+
+void
+TestDeleteMissingPackageRulesDecisionsAndWording()
+{
+	const auto fwRules = MakeMissingPackageCleanupFwRules();
+	const auto run = [&](const wchar_t* answers, const wchar_t* failingId = nullptr, StoreCleanup* outCleanup = nullptr)
+	{
+		auto rules = NormalizeRules(fwRules);
+		SetMissingPackageResults(rules);
+		return RunDeleteRules(&DeleteMissingPackageRulesCompleteForTest, rules, answers, failingId, outCleanup);
+	};
+
+	StoreCleanup yesNoCleanup;
+	Check(
+	    run(L"y\nn\ny\n", nullptr, &yesNoCleanup) == L"{c1};{c7};",
+	    "missing package: 'y' deletes the rule; 'n' declines and moves to the next");
+	Check(
+	    DescribeCleanup(yesNoCleanup) == L"yes prompt {c1}=deleted\nno - {c4}=-\nyes prompt {c7}=deleted\n",
+	    "missing package: yes/no actions record exact decisions, approvals, and outcomes");
+	Check(
+	    yesNoCleanup.actions.size() == 3 && std::ranges::all_of(
+	                                            yesNoCleanup.actions,
+	                                            [](const CleanupAction& a)
+	                                            {
+		                                            return a.reason == CleanupReason::MissingPackageFamilyName &&
+		                                                   a.rules.size() == 1 && !a.keptRuleIndex && !a.keepChoice;
+	                                            }),
+	    "missing package: every action has reason MissingPackageFamilyName and single rule");
+	Check(
+	    yesNoCleanup.packageNotConfirmed.has_value() && yesNoCleanup.packageNotConfirmed->ruleCount == 2 &&
+	        yesNoCleanup.packageNotConfirmed->coverage == AppContainerCoverage::Complete &&
+	        yesNoCleanup.packageNotConfirmed->coverageError == S_OK &&
+	        yesNoCleanup.packageNotConfirmed->ruleIds == std::vector<std::optional<std::wstring>>{L"{c2}", L"{c6}"},
+	    "missing package: non-shape {c2} and live {c6} go to packageNotConfirmed, skipping installed {c3} and deleted "
+	    "{c5}");
+
+	StoreCleanup skipCleanup;
+	Check(run(L"y\ns\ny\n", nullptr, &skipCleanup) == L"{c1};", "missing package: 's' deletes nothing more");
+	Check(
+	    DescribeCleanup(skipCleanup) == L"yes prompt {c1}=deleted\nskip - {c4}=-\nnone - {c7}=-\n",
+	    "missing package: 's' records remaining offered rules as not prompted");
+
+	StoreCleanup allCleanup;
+	Check(run(L"n\na\n", nullptr, &allCleanup) == L"{c4};{c7};", "missing package: 'a' deletes remaining rules");
+	Check(
+	    DescribeCleanup(allCleanup) == L"no - {c1}=-\nall prompt {c4}=deleted\nnone all {c7}=deleted\n",
+	    "missing package: 'a' records prompt approval then DeleteAll approval");
+
+	Check(run(L"Y\nx\nN\nS\n") == L"{c1};", "missing package: case-insensitive answers; invalid answer asks again");
+	Check(run(L"") == L"", "missing package: empty input deletes nothing");
+	StoreCleanup eofCleanup;
+	Check(run(L"y\n", nullptr, &eofCleanup) == L"{c1};", "missing package: EOF stops deleting");
+	Check(
+	    DescribeCleanup(eofCleanup) == L"yes prompt {c1}=deleted\neoi - {c4}=-\nnone - {c7}=-\n",
+	    "missing package: EOF records EndOfInput then NotPrompted");
+
+	StoreCleanup failCleanup;
+	Check(
+	    run(L"a\n", L"{c4}", &failCleanup) == L"{c1};{c4};{c7};",
+	    "missing package: failed deleteRule does not stop remaining deletions");
+	Check(
+	    g_recorded_failures.size() == 1 && g_recorded_failures[0] == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED) &&
+	        failCleanup.actions.size() == 3 && failCleanup.actions[1].rules[0].outcome == DeletionOutcome::Failed &&
+	        std::wstring_view{failCleanup.actions[1].rules[0].operation} == c_deleteFirewallRuleOperation &&
+	        failCleanup.actions[1].rules[0].error == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED),
+	    "missing package: failed deleteRule records Failed, FWDeleteFirewallRule, and HRESULT");
+
+	// Package-ID-only rules and 2.27 rules are never offered and never counted in packageNotConfirmed.
+	{
+		FW_RULE pkgIdOnly[3]{};
+		for (size_t i = 0; i < 3; ++i)
+		{
+			pkgIdOnly[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+			pkgIdOnly[i].wszRuleId = g_clean_rule_ids[i];
+			pkgIdOnly[i].wszPackageId = g_missing_package_id;
+		}
+		pkgIdOnly[0].wszPackageFamilyName = nullptr;
+		pkgIdOnly[1].wszPackageFamilyName = g_empty_string;
+		pkgIdOnly[2].wSchemaVersion = FW_BINARY_VERSION_27;
+		pkgIdOnly[2].wszPackageFamilyName = g_pkg_clean_copilot;
+
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto& r : pkgIdOnly)
+		{
+			rules.emplace_back(&r, FW_BINARY_VERSION_33);
+		}
+		rules[0].missing_package_id = true;
+		rules[1].missing_package_id = true;
+		rules[1].missing_package_family_name = true; // empty family name: must still be ignored
+		rules[2].missing_package_id = true;
+		rules[2].missing_package_family_name = true; // 2.27 schema: PackageFamilyName() is nullptr
+
+		size_t coverageCalls = 0;
+		size_t checkCalls = 0;
+		size_t deleteCalls = 0;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [&coverageCalls](HRESULT& err)
+			    {
+				    ++coverageCalls;
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [&checkCalls](const NormalizedString&)
+			    {
+				    ++checkCalls;
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [&deleteCalls](PCWSTR) -> DWORD
+			    {
+				    ++deleteCalls;
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    coverageCalls == 0 && checkCalls == 0 && deleteCalls == 0 && cleanup.actions.empty() &&
+		        !cleanup.packageNotConfirmed.has_value(),
+		    "package-ID-only, empty-PFN, and 2.27 rules are never offered and never counted in packageNotConfirmed");
+	}
+
+	// Console wording: header, named/unnamed Package-Family-Name prompt lines, skip/all messages, not-offered line.
+	{
+		auto rules = NormalizeRules(fwRules);
+		SetMissingPackageResults(rules);
+		std::wistringstream input(L"n\ns\n");
+		StoreCleanup cleanup;
+		std::string text;
+		{
+			CaptureStdout capture;
+			DeleteMissingPackageRulesCompleteForTest(
+			    rules,
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+			text = capture.Finish();
+		}
+		Check(
+		    text.find(
+		        "     Deleting rules with a package family name referencing a package that is not installed - "
+		        "will prompt for input (y/n/s/a)\n") != std::string::npos &&
+		        text.find(
+		            "     Package-Family-Name:  'Microsoft.Copilot_8wekyb3d8bbwe'  [Rule Name:  copilot rule]\n") !=
+		            std::string::npos &&
+		        text.find(
+		            "     Package-Family-Name:  'Microsoft.WritingAssistant_8wekyb3d8bbwe'  [(no Rule Name) "
+		            "RuleId:  {c4}]\n") != std::string::npos &&
+		        text.find(
+		            "       - Skipping the remainder of the rules with a package family name referencing a "
+		            "package that is not installed in this store\n") != std::string::npos &&
+		        text.find(
+		            "       - Not offered for deletion: 2 rules whose package family name could not be confirmed "
+		            "as a package that is not installed (AppContainer names of non-packaged apps, or the check "
+		            "failed)\n") != std::string::npos,
+		    "missing package console wording matches header, named/unnamed labels, skip text, and not-offered line");
+	}
+
+	// Delete-all wording and absence of not-offered line when all flagged rules are confirmed.
+	{
+		std::vector<FW_RULE> singleFw{fwRules[0]};
+		auto rules = NormalizeRules(singleFw);
+		rules[0].missing_package_family_name = true;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		std::string text;
+		{
+			CaptureStdout capture;
+			DeleteMissingPackageRulesCompleteForTest(
+			    rules,
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+			text = capture.Finish();
+		}
+		Check(
+		    text.find(
+		        "       - Deleting all rules with a package family name referencing a package that is not "
+		        "installed in this store\n") != std::string::npos &&
+		        text.find("Not offered for deletion") == std::string::npos && !cleanup.packageNotConfirmed.has_value(),
+		    "'a' prints delete-all wording and omits not-offered line when packageNotConfirmed is empty");
+	}
+}
+
+void
+TestCleanupPhasesSkipRulesDeletedEarlierWithPackages()
+{
+	auto fwRules = MakeMissingPackageCleanupFwRules();
+	fwRules.resize(2);
+	fwRules[0].wszPackageFamilyName = g_pkg_clean_copilot;
+	fwRules[1].wszPackageFamilyName = g_pkg_clean_writing;
+
+	for (const auto failingId : {static_cast<const wchar_t*>(nullptr), static_cast<const wchar_t*>(L"{c1}")})
+	{
+		// Missing app -> Missing package
+		{
+			auto rules = NormalizeRules(fwRules);
+			rules[0].local_application_exists = false;
+			rules[1].local_application_exists = true;
+			rules[0].missing_package_family_name = true;
+			rules[1].missing_package_family_name = true;
+
+			const auto appAttempted = RunDeleteRules(&DeleteMissingAppRules, rules, L"y\n", failingId);
+			const auto pkgAttempted = RunDeleteRules(&DeleteMissingPackageRulesCompleteForTest, rules, L"y\nn\n");
+			if (!failingId)
+			{
+				Check(
+				    appAttempted == L"{c1};" && pkgAttempted == L"{c2};",
+				    "a rule deleted by DeleteMissingAppRules is not offered by DeleteMissingPackageRules");
+			}
+			else
+			{
+				Check(
+				    appAttempted == L"{c1};" && pkgAttempted == L"{c1};",
+				    "a rule whose app deletion failed is offered again by DeleteMissingPackageRules");
+			}
+		}
+
+		// Missing package -> Unresolved owner
+		{
+			auto rules = NormalizeRules(fwRules);
+			rules[0].missing_package_family_name = true;
+			rules[1].missing_package_family_name = false;
+			rules[0].successfully_resolved_user_name = false;
+			rules[1].successfully_resolved_user_name = false;
+
+			const auto pkgAttempted =
+			    RunDeleteRules(&DeleteMissingPackageRulesCompleteForTest, rules, L"y\n", failingId);
+			const auto ownerAttempted = RunDeleteRules(&DeleteUnresolvedUserAccountRules, rules, L"y\nn\n");
+			if (!failingId)
+			{
+				Check(
+				    pkgAttempted == L"{c1};" && ownerAttempted == L"{c2};",
+				    "a rule deleted by DeleteMissingPackageRules is not offered by DeleteUnresolvedUserAccountRules");
+			}
+			else
+			{
+				Check(
+				    pkgAttempted == L"{c1};" && ownerAttempted == L"{c1};",
+				    "a rule whose package deletion failed is offered again by DeleteUnresolvedUserAccountRules");
+			}
+		}
+	}
+}
+
+void
+TestMissingPackageDeletionRevalidatesBeforeEachDeletion()
+{
+	wchar_t pfnFlipInstalled[] = L"Contoso.FlipInstalled_8wekyb3d8bbwe";
+	wchar_t pfnFlipFailed[] = L"Contoso.FlipFailed_8wekyb3d8bbwe";
+	wchar_t pfnStayMissing[] = L"Contoso.StayMissing_8wekyb3d8bbwe";
+	wchar_t pfnAllFlipInstalled[] = L"Contoso.AllFlipInst_8wekyb3d8bbwe";
+	wchar_t pfnAllFlipFailedNullId[] = L"Contoso.AllFlipFail_8wekyb3d8bbwe";
+
+	FW_RULE fwRules[5]{};
+	for (size_t i = 0; i < std::size(fwRules); ++i)
+	{
+		fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fwRules[i].wszRuleId = g_clean_rule_ids[i];
+	}
+	fwRules[0].wszPackageFamilyName = pfnFlipInstalled;
+	fwRules[1].wszPackageFamilyName = pfnFlipFailed;
+	fwRules[2].wszPackageFamilyName = pfnStayMissing;
+	fwRules[3].wszPackageFamilyName = pfnAllFlipInstalled;
+	fwRules[4].wszPackageFamilyName = pfnAllFlipFailedNullId;
+	fwRules[4].wszRuleId = nullptr;
+
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& r : fwRules)
+	{
+		rules.emplace_back(&r, FW_BINARY_VERSION_33);
+	}
+	for (auto& r : rules)
+	{
+		r.missing_package_family_name = true;
+	}
+
+	std::map<std::wstring, size_t> checkCounts;
+	const auto keyInstalled = NormalizedString::Create(pfnFlipInstalled).value;
+	const auto keyFailed = NormalizedString::Create(pfnFlipFailed).value;
+	const auto keyStay = NormalizedString::Create(pfnStayMissing).value;
+	const auto keyAllInstalled = NormalizedString::Create(pfnAllFlipInstalled).value;
+	const auto keyAllFailed = NormalizedString::Create(pfnAllFlipFailedNullId).value;
+
+	std::vector<std::wstring> deleteCalls;
+	StoreCleanup cleanup;
+	// Answers: 'y' for [0], 'y' for [1], 'a' for [2] (auto-approves [3] and [4] without prompts)
+	std::wistringstream input(L"y\ny\na\n");
+	std::string text;
+	{
+		CaptureStdout capture;
+		DeleteMissingPackageRules(
+		    rules,
+		    S_OK,
+		    [](HRESULT& err)
+		    {
+			    err = S_OK;
+			    return AppContainerCoverage::Complete;
+		    },
+		    [&](const NormalizedString& familyName)
+		    {
+			    const size_t call = ++checkCounts[familyName.value];
+			    if (call == 1)
+			    {
+				    return PackageInstallCheck::NotInstalled;
+			    }
+			    if (familyName.value == keyInstalled || familyName.value == keyAllInstalled)
+			    {
+				    return PackageInstallCheck::Installed;
+			    }
+			    if (familyName.value == keyFailed || familyName.value == keyAllFailed)
+			    {
+				    return PackageInstallCheck::CheckFailed;
+			    }
+			    return PackageInstallCheck::NotInstalled;
+		    },
+		    input,
+		    [&deleteCalls](PCWSTR ruleId) -> DWORD
+		    {
+			    deleteCalls.emplace_back(ruleId ? ruleId : L"(null)");
+			    return ERROR_SUCCESS;
+		    },
+		    cleanup);
+		text = capture.Finish();
+	}
+
+	Check(
+	    deleteCalls == std::vector<std::wstring>{L"{c3}"},
+	    "only the rule that stayed NotInstalled on its second check is deleted");
+	Check(
+	    checkCounts[keyInstalled] == 2 && checkCounts[keyFailed] == 2 && checkCounts[keyStay] == 2 &&
+	        checkCounts[keyAllInstalled] == 2 && checkCounts[keyAllFailed] == 2,
+	    "every approved rule (both 'y' and 'a') gets a fresh second check immediately before deletion");
+	Check(
+	    !rules[0].is_rule_deleted && !rules[1].is_rule_deleted && rules[2].is_rule_deleted &&
+	        !rules[3].is_rule_deleted && !rules[4].is_rule_deleted,
+	    "only the deleted rule is marked is_rule_deleted");
+	Check(
+	    cleanup.actions.size() == 5 && cleanup.actions[0].rules[0].outcome == DeletionOutcome::NotAttempted &&
+	        cleanup.actions[1].rules[0].outcome == DeletionOutcome::NotAttempted &&
+	        cleanup.actions[2].rules[0].outcome == DeletionOutcome::Succeeded &&
+	        cleanup.actions[3].rules[0].outcome == DeletionOutcome::NotAttempted &&
+	        cleanup.actions[3].approvalSource == ApprovalSource::DeleteAll &&
+	        cleanup.actions[4].rules[0].outcome == DeletionOutcome::NotAttempted &&
+	        cleanup.actions[4].approvalSource == ApprovalSource::DeleteAll,
+	    "rules withheld by the second check record DeletionOutcome::NotAttempted");
+	Check(
+	    CountsAre(CountCleanup(cleanup), 5, 1, 1, 0, 0, 4),
+	    "rules withheld by the second check count as skipped in CountCleanup");
+
+	constexpr std::string_view notDeletedLine =
+	    "       - Not deleted: the package or AppContainer now exists, or the check failed\n";
+	size_t notDeletedOccurrences = 0;
+	for (size_t pos = 0; (pos = text.find(notDeletedLine, pos)) != std::string::npos; pos += notDeletedLine.size())
+	{
+		++notDeletedOccurrences;
+	}
+	Check(notDeletedOccurrences == 4, "console prints the 'Not deleted' line once for each failed second check");
+
+	Check(
+	    cleanup.packageNotConfirmed.has_value() && cleanup.packageNotConfirmed->ruleCount == 4 &&
+	        cleanup.packageNotConfirmed->coverage == AppContainerCoverage::Complete &&
+	        cleanup.packageNotConfirmed->coverageError == S_OK &&
+	        cleanup.packageNotConfirmed->ruleIds ==
+	            std::vector<std::optional<std::wstring>>{L"{c1}", L"{c2}", L"{c4}", std::nullopt},
+	    "rules withheld by the second check are recorded in packageNotConfirmed with null wszRuleId preserved as "
+	    "std::nullopt");
+}
+
+void
+TestMissingPackageDeletionConfirmationGates()
+{
+	// (a) FAILED(packagesLoadResult): neither getAppContainerCoverage nor checkInstalled is called;
+	//     flagged family-name rules go to packageNotConfirmed with coverage == NotNeeded; package-ID-only excluded.
+	{
+		FW_RULE fwRules[3]{};
+		for (size_t i = 0; i < 3; ++i)
+		{
+			fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+			fwRules[i].wszRuleId = g_clean_rule_ids[i];
+		}
+		fwRules[0].wszPackageFamilyName = g_pkg_clean_copilot;
+		fwRules[1].wszPackageFamilyName = g_pkg_clean_non_shape;
+		fwRules[2].wszPackageId = g_missing_package_id;
+		fwRules[2].wszPackageFamilyName = nullptr;
+
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto& r : fwRules)
+		{
+			rules.emplace_back(&r, FW_BINARY_VERSION_33);
+		}
+		rules[0].missing_package_family_name = true;
+		rules[1].missing_package_family_name = true;
+		rules[2].missing_package_id = true;
+
+		size_t coverageCalls = 0;
+		size_t checkCalls = 0;
+		size_t deleteCalls = 0;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    E_ACCESSDENIED,
+			    [&coverageCalls](HRESULT& err)
+			    {
+				    ++coverageCalls;
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [&checkCalls](const NormalizedString&)
+			    {
+				    ++checkCalls;
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [&deleteCalls](PCWSTR) -> DWORD
+			    {
+				    ++deleteCalls;
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    coverageCalls == 0 && checkCalls == 0 && deleteCalls == 0 && cleanup.actions.empty() &&
+		        cleanup.packageNotConfirmed.has_value() && cleanup.packageNotConfirmed->ruleCount == 2 &&
+		        cleanup.packageNotConfirmed->coverage == AppContainerCoverage::NotNeeded &&
+		        cleanup.packageNotConfirmed->coverageError == S_OK &&
+		        cleanup.packageNotConfirmed->ruleIds == std::vector<std::optional<std::wstring>>{L"{c1}", L"{c2}"},
+		    "FAILED(packagesLoadResult) calls neither coverage probe nor checkInstalled and records NotNeeded");
+	}
+
+	// (b) No shape-passing candidates: neither getAppContainerCoverage nor checkInstalled is called;
+	//     non-shape rules go to packageNotConfirmed with coverage == NotNeeded.
+	{
+		wchar_t defenderName[] = L"defenderaiplatformhost";
+		FW_RULE fwRules[2]{};
+		fwRules[0] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fwRules[0].wszRuleId = g_clean_rule_ids[0];
+		fwRules[0].wszPackageFamilyName = g_pkg_clean_non_shape;
+		fwRules[1] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fwRules[1].wszRuleId = g_clean_rule_ids[1];
+		fwRules[1].wszPackageFamilyName = defenderName;
+
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto& r : fwRules)
+		{
+			rules.emplace_back(&r, FW_BINARY_VERSION_33);
+		}
+		rules[0].missing_package_family_name = true;
+		rules[1].missing_package_family_name = true;
+
+		size_t coverageCalls = 0;
+		size_t checkCalls = 0;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [&coverageCalls](HRESULT& err)
+			    {
+				    ++coverageCalls;
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [&checkCalls](const NormalizedString&)
+			    {
+				    ++checkCalls;
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    coverageCalls == 0 && checkCalls == 0 && cleanup.actions.empty() &&
+		        cleanup.packageNotConfirmed.has_value() && cleanup.packageNotConfirmed->ruleCount == 2 &&
+		        cleanup.packageNotConfirmed->coverage == AppContainerCoverage::NotNeeded &&
+		        cleanup.packageNotConfirmed->coverageError == S_OK &&
+		        cleanup.packageNotConfirmed->ruleIds == std::vector<std::optional<std::wstring>>{L"{c1}", L"{c2}"},
+		    "no shape-passing candidates never invokes coverage probe or checkInstalled and records NotNeeded");
+	}
+
+	// (c) AppContainerCoverage::Unresolved (both S_OK and a failed coverageError):
+	//     getAppContainerCoverage called at most ONCE per store; checkInstalled never called;
+	//     all flagged family-name rules go to packageNotConfirmed with Unresolved and coverageError preserved.
+	for (const HRESULT expectedError : {S_OK, E_ACCESSDENIED})
+	{
+		FW_RULE fwRules[3]{};
+		for (size_t i = 0; i < 3; ++i)
+		{
+			fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+			fwRules[i].wszRuleId = g_clean_rule_ids[i];
+		}
+		fwRules[0].wszPackageFamilyName = g_pkg_clean_copilot;
+		fwRules[1].wszPackageFamilyName = g_pkg_clean_non_shape;
+		fwRules[2].wszPackageFamilyName = g_pkg_clean_writing;
+
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto& r : fwRules)
+		{
+			rules.emplace_back(&r, FW_BINARY_VERSION_33);
+		}
+		for (auto& r : rules)
+		{
+			r.missing_package_family_name = true;
+		}
+
+		size_t coverageCalls = 0;
+		size_t checkCalls = 0;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [&coverageCalls, expectedError](HRESULT& err)
+			    {
+				    ++coverageCalls;
+				    err = expectedError;
+				    return AppContainerCoverage::Unresolved;
+			    },
+			    [&checkCalls](const NormalizedString&)
+			    {
+				    ++checkCalls;
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    coverageCalls == 1 && checkCalls == 0 && cleanup.actions.empty() &&
+		        cleanup.packageNotConfirmed.has_value() && cleanup.packageNotConfirmed->ruleCount == 3 &&
+		        cleanup.packageNotConfirmed->coverage == AppContainerCoverage::Unresolved &&
+		        cleanup.packageNotConfirmed->coverageError == expectedError &&
+		        cleanup.packageNotConfirmed->ruleIds ==
+		            std::vector<std::optional<std::wstring>>{L"{c1}", L"{c2}", L"{c3}"},
+		    "Unresolved coverage calls probe once per store, never calls checkInstalled, and preserves coverageError");
+	}
+
+	// (d) Non-packaged package-shaped AppContainers (same user by name, another user by derived SID):
+	//     neither is offered and both are counted in packageNotConfirmed.
+	{
+		wchar_t sandboxName[] = L"Contoso.Sandbox_1234567890abc";
+		wchar_t otherUserTool[] = L"Fabrikam.Tool_abcdefghjkmnp";
+
+		FW_RULE fwRules[3]{};
+		for (size_t i = 0; i < 3; ++i)
+		{
+			fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+			fwRules[i].wszRuleId = g_clean_rule_ids[i];
+		}
+		fwRules[0].wszPackageFamilyName = sandboxName;
+		fwRules[1].wszPackageFamilyName = otherUserTool;
+		fwRules[2].wszPackageFamilyName = g_pkg_clean_copilot;
+
+		std::vector<NormalizedFirewallRule> rules;
+		for (const auto& r : fwRules)
+		{
+			rules.emplace_back(&r, FW_BINARY_VERSION_33);
+		}
+		for (auto& r : rules)
+		{
+			r.missing_package_family_name = true;
+		}
+
+		// rules[1] derives its AppContainer SID during normalization; use that SID in a container with another name
+		const std::wstring derivedOtherUserSid = rules[1].package_identity.has_value()
+		                                             ? rules[1].package_identity->packageId.value_or(std::wstring{})
+		                                             : std::wstring{};
+		Check(!derivedOtherUserSid.empty(), "synthetic other-user package-shaped rule derived an AppContainer SID");
+
+		const std::vector<AppContainerEntry> liveContainers{
+		    {.name = L"CONTOSO.SANDBOX_1234567890ABC", .sid = L"S-1-15-2-1-2-3", .userSid = L"S-1-5-21-1-2-3-1001"},
+		    {.name = L"Different.Container_9999999999999",
+		     .sid = derivedOtherUserSid,
+		     .userSid = L"S-1-5-21-1-2-3-1002"}};
+
+		std::vector<std::wstring> deleted;
+		std::wistringstream input(L"y\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [](HRESULT& err)
+			    {
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [&liveContainers, &derivedOtherUserSid, &otherUserTool](const NormalizedString& familyName)
+			    {
+				    const std::wstring_view derived = familyName == NormalizedString::Create(otherUserTool)
+				                                          ? std::wstring_view{derivedOtherUserSid}
+				                                          : std::wstring_view{};
+				    return IsLiveAppContainer(familyName.value, derived, liveContainers)
+				               ? PackageInstallCheck::Installed
+				               : PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [&deleted](PCWSTR ruleId) -> DWORD
+			    {
+				    deleted.emplace_back(ruleId);
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    deleted == std::vector<std::wstring>{L"{c3}"} && cleanup.packageNotConfirmed.has_value() &&
+		        cleanup.packageNotConfirmed->ruleCount == 2 &&
+		        cleanup.packageNotConfirmed->coverage == AppContainerCoverage::Complete &&
+		        cleanup.packageNotConfirmed->ruleIds == std::vector<std::optional<std::wstring>>{L"{c1}", L"{c2}"},
+		    "package-shaped live AppContainers (same-user name match and other-user derived-SID match) are withheld");
+	}
+}
+
+void
+TestMissingPackageDeletionMidPhaseException()
+{
+	FW_RULE fwRules[2]{};
+	fwRules[0] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	fwRules[0].wszRuleId = g_clean_rule_ids[0];
+	fwRules[0].wszPackageFamilyName = g_pkg_clean_non_shape;
+	fwRules[1] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	fwRules[1].wszRuleId = g_clean_rule_ids[1];
+	fwRules[1].wszPackageFamilyName = g_pkg_clean_copilot;
+
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& r : fwRules)
+	{
+		rules.emplace_back(&r, FW_BINARY_VERSION_33);
+	}
+	rules[0].missing_package_family_name = true;
+	rules[1].missing_package_family_name = true;
+
+	std::wistringstream input(L"y\n");
+	StoreCleanup cleanup;
+	bool threw = false;
+	std::string text;
+	{
+		CaptureStdout capture;
+		try
+		{
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [](HRESULT& err)
+			    {
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [](const NormalizedString&)
+			    {
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [](PCWSTR) -> DWORD
+			    {
+				    throw std::runtime_error("simulated package delete interruption");
+			    },
+			    cleanup);
+		}
+		catch (const std::runtime_error&)
+		{
+			threw = true;
+		}
+		text = capture.Finish();
+	}
+	Check(threw, "mid-phase deleteRule exception propagates out of DeleteMissingPackageRules");
+	Check(
+	    !cleanup.packageNotConfirmed.has_value() && PrintPackageNotConfirmed(cleanup.packageNotConfirmed).empty() &&
+	        text.find("Not offered for deletion") == std::string::npos,
+	    "mid-phase deleteRule exception leaves cleanup.packageNotConfirmed unset and prints no Not offered line");
+}
 } // namespace
 int
 wmain()
@@ -8746,6 +10499,8 @@ wmain()
 	TestInboundMatchesAreAllRecordedAndSorted();
 	TestInboundLocalSubnetCount();
 	TestInboundDeletedRules();
+	TestFirewallProfileEnabledConsoleText();
+	TestInboundEquivalenceNoteText();
 	TestInboundConsoleText();
 	TestEscapedConsoleText();
 	TestRuleTextCannotForgeConsoleLines();
@@ -8764,6 +10519,9 @@ wmain()
 	TestAppPackageInventorySidDiagnostics();
 	TestAppPackageDisplayOrdering();
 	TestAppPackageReferenceClassificationAndOrdering();
+	TestPrintAppPackageReferenceLines();
+	TestPackageFamilyNameVerboseListKept();
+	TestRuleTargetAnalysis();
 	TestWfpAnalysisCounts();
 	TestWfpCalloutOrder();
 	TestWfpCalloutFilterOrder();
@@ -8778,6 +10536,9 @@ wmain()
 	TestWfpPartialCalloutEnumeration();
 	TestWfpCalloutNullEmptyAndLiteralNamesPrintTheSame();
 	TestWfpConsoleBytesMatchTheEarlierPrintfCalls();
+	TestExtractWfpDriverServiceName();
+	TestNormalizeDriverImagePath();
+	TestWfpThirdPartyCalloutsGroupByDriver();
 	TestApplyShieldsUpChangeCallsTheSetterPerProfile();
 	TestApplyShieldsUpChangePolicyCreationFailure();
 	TestShieldsUpChangeConsoleLines();
@@ -8786,6 +10547,16 @@ wmain()
 	TestRuleStatusPrecedence();
 	TestRuleStatusConsoleLinesAreEscaped();
 	TestRuleStoreAccessAndLoadChecks();
+	TestReadOnlyStoreNote();
+	TestIsPackageFamilyNameShape();
+	TestPackageAnalysisShapeSubCount();
+	TestIsLiveAppContainer();
+	TestPrintPackageNotConfirmed();
+	TestDeleteMissingPackageRulesDecisionsAndWording();
+	TestCleanupPhasesSkipRulesDeletedEarlierWithPackages();
+	TestMissingPackageDeletionRevalidatesBeforeEachDeletion();
+	TestMissingPackageDeletionConfirmationGates();
+	TestMissingPackageDeletionMidPhaseException();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

@@ -5,12 +5,14 @@
 #include <cstdint>
 #include <format>
 #include <iostream>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
 #include <utility>
 
 #include <windows.h>
+#include <netfw.h>
 
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.ApplicationModel.h>
@@ -98,7 +100,11 @@ GetAppPackageRecord(const AppContainerPackage& package)
 	record.publisherId = package.publisher_id.value;
 	record.resourceId = package.resource_id.value;
 	record.architecture = package.architecture;
-	record.version = {package.version.major, package.version.minor, package.version.build, package.version.revision};
+	record.version = {
+	    .major = package.version.major,
+	    .minor = package.version.minor,
+	    .build = package.version.build,
+	    .revision = package.version.revision};
 	record.fullNameSidError = package.full_name_sid_error;
 	record.fullNameSidFailedStep = package.full_name_sid_failed_step;
 	if (SUCCEEDED(package.full_name_sid_error))
@@ -210,7 +216,8 @@ LoadAllAppPackages() noexcept
 		for (const auto& package : inventory.packages)
 		{
 			lookupNames.push_back(
-			    {NormalizedString::Create(package.familyName), NormalizedString::Create(package.fullName)});
+			    {.familyName = NormalizedString::Create(package.familyName),
+			     .fullName = NormalizedString::Create(package.fullName)});
 		}
 		g_app_package_inventory = std::move(inventory);
 		g_app_package_lookup_names = std::move(lookupNames);
@@ -275,15 +282,18 @@ GetAppContainerSidFailures()
 		if (FAILED(package.familyNameSidError))
 		{
 			failures.push_back(
-			    {package.familyName,
-			     PackageNameKind::FamilyName,
-			     package.familyNameSidError,
-			     package.familyNameSidFailedStep});
+			    {.packageName = package.familyName,
+			     .kind = PackageNameKind::FamilyName,
+			     .error = package.familyNameSidError,
+			     .step = package.familyNameSidFailedStep});
 		}
 		if (FAILED(package.fullNameSidError))
 		{
 			failures.push_back(
-			    {package.fullName, PackageNameKind::FullName, package.fullNameSidError, package.fullNameSidFailedStep});
+			    {.packageName = package.fullName,
+			     .kind = PackageNameKind::FullName,
+			     .error = package.fullNameSidError,
+			     .step = package.fullNameSidFailedStep});
 		}
 	}
 	return failures;
@@ -331,4 +341,245 @@ FindPackageFamilyName(const NormalizedString& package_family_name) noexcept
 		}
 	}
 	return {{}, AppContainerName::None};
+}
+
+namespace
+{
+struct NetworkIsolationApi
+{
+	HMODULE module{};
+	decltype(NetworkIsolationEnumAppContainers)* enumAppContainers{};
+	decltype(NetworkIsolationFreeAppContainers)* freeAppContainers{};
+	HRESULT loadError{S_OK};
+	bool loaded{false};
+};
+
+NetworkIsolationApi&
+GetNetworkIsolationApi() noexcept
+{
+	static NetworkIsolationApi api;
+	if (!api.loaded)
+	{
+		api.loaded = true;
+		api.module = LoadLibraryExW(L"FirewallAPI.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		if (!api.module)
+		{
+			const auto gle = GetLastError();
+			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			return api;
+		}
+		api.enumAppContainers = reinterpret_cast<decltype(NetworkIsolationEnumAppContainers)*>(GetProcAddress(
+		    api.module,
+		    "NetworkIsolationEnumAppContainers")); // NOLINT(clang-diagnostic-cast-function-type-strict)
+		if (!api.enumAppContainers)
+		{
+			const auto gle = GetLastError();
+			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			return api;
+		}
+		api.freeAppContainers = reinterpret_cast<decltype(NetworkIsolationFreeAppContainers)*>(GetProcAddress(
+		    api.module,
+		    "NetworkIsolationFreeAppContainers")); // NOLINT(clang-diagnostic-cast-function-type-strict)
+		if (!api.freeAppContainers)
+		{
+			const auto gle = GetLastError();
+			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			return api;
+		}
+		api.loadError = S_OK;
+	}
+	return api;
+}
+
+bool
+EnumerateLiveAppContainers(std::vector<AppContainerEntry>& out, HRESULT& error) noexcept
+{
+	out.clear();
+	error = S_OK;
+
+	const auto& api = GetNetworkIsolationApi();
+	if (FAILED(api.loadError) || !api.enumAppContainers || !api.freeAppContainers)
+	{
+		error = FAILED(api.loadError) ? api.loadError : E_FAIL;
+		return false;
+	}
+
+	DWORD count = 0;
+	PINET_FIREWALL_APP_CONTAINER containers = nullptr;
+	const DWORD result = api.enumAppContainers(NETISO_FLAG_FORCE_COMPUTE_BINARIES, &count, &containers);
+	auto freeContainers = wil::scope_exit(
+	    [&api, &containers]() noexcept
+	    {
+		    if (containers)
+		    {
+			    api.freeAppContainers(containers);
+		    }
+	    });
+
+	if (result != ERROR_SUCCESS)
+	{
+		error = HRESULT_FROM_WIN32(result);
+		return false;
+	}
+	if (count > 0 && !containers)
+	{
+		error = E_UNEXPECTED;
+		return false;
+	}
+
+	try
+	{
+		out.reserve(count);
+		for (DWORD i = 0; i < count; ++i)
+		{
+			const auto& item = containers[i];
+			if (!item.appContainerName || !item.appContainerSid)
+			{
+				out.clear();
+				error = E_UNEXPECTED;
+				return false;
+			}
+
+			wil::unique_hlocal_string sidString;
+			if (!ConvertSidToStringSidW(item.appContainerSid, &sidString))
+			{
+				const auto gle = GetLastError();
+				out.clear();
+				error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+				return false;
+			}
+
+			std::wstring userSid;
+			if (item.userSid)
+			{
+				wil::unique_hlocal_string userSidString;
+				if (!ConvertSidToStringSidW(item.userSid, &userSidString))
+				{
+					const auto gle = GetLastError();
+					out.clear();
+					error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+					return false;
+				}
+				userSid = userSidString.get();
+			}
+
+			out.push_back({.name = item.appContainerName, .sid = sidString.get(), .userSid = std::move(userSid)});
+		}
+		return true;
+	}
+	catch (...)
+	{
+		out.clear();
+		error = wil::ResultFromCaughtException();
+		return false;
+	}
+}
+} // namespace
+
+AppContainerCoverage
+GetAppContainerCoverage(HRESULT& error) noexcept
+{
+	static bool probed = false;
+	static AppContainerCoverage cachedCoverage = AppContainerCoverage::Unresolved;
+	static HRESULT cachedError = S_OK;
+	if (!probed)
+	{
+		probed = true;
+		// Per decision 03-3Q7, coverage remains Unresolved (report-only, no API error) until VM fixture F-AC
+		// proves NetworkIsolationEnumAppContainers enumerates AppContainers of logged-off users on each platform.
+		cachedCoverage = AppContainerCoverage::Unresolved;
+		cachedError = S_OK;
+	}
+	error = cachedError;
+	return cachedCoverage;
+}
+
+PackageInstallCheck
+CheckPackageFamilyInstalled(const NormalizedString& packageFamilyName) noexcept
+{
+	if (packageFamilyName.value.empty())
+	{
+		return PackageInstallCheck::CheckFailed;
+	}
+
+	// Only Installed and CheckFailed may be cached for the run; NotInstalled is never cached.
+	static std::map<std::wstring, PackageInstallCheck> cache;
+	if (const auto found = cache.find(packageFamilyName.value); found != cache.end())
+	{
+		return found->second;
+	}
+
+	const auto cacheAndReturn = [&packageFamilyName](PackageInstallCheck result) noexcept -> PackageInstallCheck
+	{
+		if (result != PackageInstallCheck::NotInstalled)
+		{
+			try
+			{
+				cache.insert_or_assign(packageFamilyName.value, result);
+			}
+			catch (...)
+			{
+			}
+		}
+		return result;
+	};
+
+	try
+	{
+		using winrt::Windows::Management::Deployment::PackageManager;
+		using winrt::Windows::Management::Deployment::PackageTypes;
+
+		const PackageManager packageManager;
+		const winrt::hstring familyName{packageFamilyName.value};
+
+		// 1. Installed packages across all users (default types and explicit Main|Framework|Resource|Bundle|Optional)
+		if (packageManager.FindPackages(familyName).First().HasCurrent())
+		{
+			return cacheAndReturn(PackageInstallCheck::Installed);
+		}
+		constexpr auto allPackageTypes = PackageTypes::Main | PackageTypes::Framework | PackageTypes::Resource |
+		                                 PackageTypes::Bundle | PackageTypes::Optional;
+		if (packageManager.FindPackagesWithPackageTypes(familyName, allPackageTypes).First().HasCurrent())
+		{
+			return cacheAndReturn(PackageInstallCheck::Installed);
+		}
+
+		// 2. Provisioned packages staged for new users
+		for (const auto& package : packageManager.FindProvisionedPackages())
+		{
+			if (NormalizedString::Create(package.Id().FamilyName().c_str()) == packageFamilyName)
+			{
+				return cacheAndReturn(PackageInstallCheck::Installed);
+			}
+		}
+
+		// 3. Fresh live AppContainer enumeration (matches by case-insensitive name or derived AppContainer SID)
+		std::vector<AppContainerEntry> containers;
+		HRESULT enumError = S_OK;
+		if (!EnumerateLiveAppContainers(containers, enumError))
+		{
+			return cacheAndReturn(PackageInstallCheck::CheckFailed);
+		}
+
+		wil::unique_sid derivedSid;
+		if (FAILED(DeriveAppContainerSidFromAppContainerName(packageFamilyName.value.c_str(), &derivedSid)))
+		{
+			return cacheAndReturn(PackageInstallCheck::CheckFailed);
+		}
+		wil::unique_hlocal_string derivedSidString;
+		if (!ConvertSidToStringSidW(derivedSid.get(), &derivedSidString))
+		{
+			return cacheAndReturn(PackageInstallCheck::CheckFailed);
+		}
+		if (IsLiveAppContainer(packageFamilyName.value, derivedSidString.get(), containers))
+		{
+			return cacheAndReturn(PackageInstallCheck::Installed);
+		}
+
+		return PackageInstallCheck::NotInstalled;
+	}
+	catch (...)
+	{
+		return cacheAndReturn(PackageInstallCheck::CheckFailed);
+	}
 }

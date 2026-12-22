@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -33,6 +34,7 @@ enum class CleanupReason : uint8_t
 	MissingApplication,
 	UnresolvedUserOwner,
 	MissingLocalProfile,
+	MissingPackageFamilyName,
 	Duplicate
 };
 
@@ -114,10 +116,40 @@ struct CleanupAction
 RuleDeletionRecord
 GetRuleDeletionRecord(const NormalizedFirewallRule& rule);
 
+// whether the run has verified, complete, system-wide AppContainer coverage before offering package deletions
+enum class AppContainerCoverage : uint8_t
+{
+	NotNeeded,
+	Complete,
+	Unresolved
+};
+
+// rules flagged by package analysis that were not offered for deletion, or were withheld at the pre-deletion re-check
+struct PackageNotConfirmed
+{
+	size_t ruleCount{};
+	AppContainerCoverage coverage{AppContainerCoverage::NotNeeded};
+	// non-S_OK when coverage is Unresolved because an API or load call failed; S_OK otherwise
+	HRESULT coverageError{S_OK};
+	// parallel to the counted rules (nullopt where wszRuleId is null); written to JSON under -verbose only
+	std::vector<std::optional<std::wstring>> ruleIds;
+};
+
+// duplicate sets and rules remaining in a store after DeleteDuplicateRules completes
+struct RemainingDuplicateCounts
+{
+	size_t setCount{};
+	size_t ruleCount{};
+};
+
 // what -clean-rules did in one store, in the order it was done
 struct StoreCleanup
 {
 	std::vector<CleanupAction> actions;
+	// set when DeleteMissingPackageRules completes and at least one flagged rule was not confirmed
+	std::optional<PackageNotConfirmed> packageNotConfirmed;
+	// set after DeleteDuplicateRules completes when at least one duplicate set existed before cleanup
+	std::optional<RemainingDuplicateCounts> remainingDuplicates;
 };
 
 // counted in rules proposed for deletion: for a set of duplicates, every rule but the one kept

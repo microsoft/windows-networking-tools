@@ -402,11 +402,12 @@ GetStringResourceId(std::wstring_view id_text) noexcept
 		return std::nullopt;
 	}
 
-	constexpr UINT maximum_id = 0xFFFF;
-	constexpr UINT decimal_base = 10;
 	UINT value = 0;
 	for (const auto character : id_text)
 	{
+		constexpr UINT maximum_id = 0xFFFF;
+		constexpr UINT decimal_base = 10;
+
 		if (character < L'0' || character > L'9')
 		{
 			return std::nullopt;
@@ -2300,7 +2301,7 @@ GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 	std::vector<RuleContentField> fields;
 	const auto append_line = [&](PCWSTR json_key, PCWSTR label, std::wstring value)
 	{
-		fields.push_back({json_key, label, std::move(value)});
+		fields.push_back({.jsonKey = json_key, .label = label, .value = std::move(value)});
 	};
 
 	append_line(
@@ -2615,8 +2616,7 @@ RuleHasDerivationFailure(const NormalizedFirewallRule& rule) noexcept
 // GetPropertyFailures
 //
 // Collects a store's rule properties whose derivation failed. The rules are visited by name and then by rule
-// ID, so the order does not depend on the order the store enumerated them in (the -analyze-inbound-rules
-// store is not sorted).
+// ID, so the order does not depend on the order the store enumerated them in.
 //
 // Parameters:
 //   rules [in] - the store's rules
@@ -2647,7 +2647,7 @@ GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFa
 	};
 
 	std::vector<PropertyFailure> failures;
-	if (scope == PropertyFailureScope::PackageId || scope == PropertyFailureScope::PackageIdAndLocalUserOwner)
+	if (scope == PropertyFailureScope::PackageId)
 	{
 		for (const auto* rule : ordered)
 		{
@@ -2664,12 +2664,11 @@ GetPropertyFailures(const std::vector<NormalizedFirewallRule>& rules, PropertyFa
 		}
 	}
 
-	if (scope == PropertyFailureScope::PackageIdAndLocalUserOwner ||
-	    scope == PropertyFailureScope::DeletedRuleLocalUserOwner)
+	if (scope == PropertyFailureScope::DeletedRuleLocalUserOwner)
 	{
 		for (const auto* rule : ordered)
 		{
-			if (scope == PropertyFailureScope::DeletedRuleLocalUserOwner && !rule->is_rule_deleted)
+			if (!rule->is_rule_deleted)
 			{
 				continue;
 			}

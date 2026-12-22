@@ -242,11 +242,14 @@
     <ClCompile Include="AppPackageReferenceAnalysis.cpp" />
     <ClCompile Include="AppContainers.cpp" />
     <ClCompile Include="ApplicationAnalysis.cpp" />
+    <ClCompile Include="CommandLine.cpp" />
     <ClCompile Include="PackageAnalysis.cpp" />
     <ClCompile Include="UserOwnerAnalysis.cpp" />
     <ClCompile Include="FilterRanking.cpp" />
     <ClCompile Include="DuplicateAnalysis.cpp" />
+    <ClCompile Include="EventSink.cpp" />
     <ClCompile Include="InboundProfileAnalysis.cpp" />
+    <ClCompile Include="RuleTargetAnalysis.cpp" />
     <ClCompile Include="RuleStatusAnalysis.cpp" />
     <ClCompile Include="FirewallRules.cpp" />
     <ClCompile Include="FwDiagnose.cpp" />
@@ -254,6 +257,7 @@
     <ClCompile Include="NormalizedFirewallRule.cpp" />
     <ClCompile Include="ProfileJsonReportAppPackages.cpp" />
     <ClCompile Include="ProfileJsonReportCore.cpp" />
+    <ClCompile Include="ProfileJsonReportEvents.cpp" />
     <ClCompile Include="ProfileJsonReportRules.cpp" />
     <ClCompile Include="ProfileJsonReportShieldsUp.cpp" />
     <ClCompile Include="ProfileJsonReportWfp.cpp" />
@@ -274,6 +278,9 @@
   <ItemGroup>
     <ClInclude Include="AppPackageReferenceAnalysis.h" />
     <ClInclude Include="AppContainers.h" />
+    <ClInclude Include="CommandLine.h" />
+    <ClInclude Include="EventRecords.h" />
+    <ClInclude Include="EventSink.h" />
     <ClInclude Include="firewall.h" />
     <ClInclude Include="FirewallRules.h" />
     <ClInclude Include="FwDiagnose.h" />
@@ -290,6 +297,7 @@
     <ClInclude Include="FilterRanking.h" />
     <ClInclude Include="DuplicateAnalysis.h" />
     <ClInclude Include="InboundProfileAnalysis.h" />
+    <ClInclude Include="RuleTargetAnalysis.h" />
     <ClInclude Include="RuleDeletion.h" />
     <ClInclude Include="RulePackageIdentity.h" />
     <ClInclude Include="RuleStatusAnalysis.h" />

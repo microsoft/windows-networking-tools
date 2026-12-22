@@ -14,7 +14,7 @@
 #include "AnalysisOutput.h"
 #include "NormalizedFirewallRule.h"
 
-// the groups of -analyze-inbound-rules, in console order
+// the inbound profile groups, in console order
 enum class InboundProfileClassification : uint8_t
 {
 	PrivateOnly,
@@ -107,8 +107,14 @@ GetInboundRuleTarget(const NormalizedFirewallRule& rule);
 InboundProfileAnalysis
 AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules);
 
+// the explanation of the Equivalent to Public group, printed once inside the first store's inbound section
+// that has inbound rules
 std::wstring
-PrintInboundProfileAnalysis(const InboundProfileAnalysis& analysis, AnalysisOutput output);
+PrintInboundEquivalenceNote();
+
+std::wstring
+PrintInboundProfileAnalysis(
+    const InboundProfileAnalysis& analysis, AnalysisOutput output, bool includeEquivalenceNote = false);
 
 // the JSON names: private_only, includes_domain, includes_public, equivalent_to_public
 PCWSTR

@@ -351,18 +351,18 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 		if (category == InboundProfileClassification::IncludesPublic)
 		{
 			publicRulesByTarget[static_cast<size_t>(target)].push_back(&rule);
-			addEntry(category, {.rule = &rule, .target = target});
+			addEntry(category, {.rule = &rule, .target = target, .matchedPublicRules = {}});
 		}
 		else
 		{
-			candidates.push_back({&rule, category, target});
+			candidates.push_back({.rule = &rule, .category = category, .target = target});
 		}
 	}
 
 	for (const auto& candidate : candidates)
 	{
 		const auto policy = GetComparisonPolicy(candidate.category);
-		InboundRuleEntry entry{.rule = candidate.rule, .target = candidate.target};
+		InboundRuleEntry entry{.rule = candidate.rule, .target = candidate.target, .matchedPublicRules = {}};
 		for (const auto* publicRule : publicRulesByTarget[static_cast<size_t>(candidate.target)])
 		{
 			if (RuleDetailsComparison(*candidate.rule, *publicRule, policy) == 0)
@@ -404,6 +404,29 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 }
 
 //
+// PrintInboundEquivalenceNote
+//
+// Returns:
+//   The explanation of the Equivalent to Public group. The caller prints it once, before the stores.
+//
+std::wstring
+PrintInboundEquivalenceNote()
+{
+	std::wstring text = L"\n";
+	// clang-format off
+	text += L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public\n";
+	text += L"- Equivalent means the rules match on every setting except rule ID, name, description, schema version,\n";
+	text += L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with the\n";
+	text += L"  same target (application, System, NT Service, or neither) are compared\n";
+	text += L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n";
+	text += L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword\n";
+	text += L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's deployments)\n";
+	text += L"\n";
+	// clang-format on
+	return text;
+}
+
+//
 // PrintInboundProfileAnalysis
 //
 // Parameters:
@@ -414,23 +437,13 @@ AnalyzeInboundProfiles(const std::vector<NormalizedFirewallRule>& rules)
 //   The console text of the analysis.
 //
 std::wstring
-PrintInboundProfileAnalysis(const InboundProfileAnalysis& analysis, AnalysisOutput output)
+PrintInboundProfileAnalysis(const InboundProfileAnalysis& analysis, AnalysisOutput output, bool includeEquivalenceNote)
 {
-	std::wstring text = L"\nAnalysis of Firewall rules allowing inbound connectivity\n";
-	if (analysis.totalRuleCount > 0)
+	std::wstring text = L"\n  * Summary of inbound analysis of firewall rules:\n";
+	if (includeEquivalenceNote && analysis.totalRuleCount > 0)
 	{
-		// clang-format off
-		text += L"Note that if a Private or Domain rule is equivalent to a Public rule, it's counted as Equivalent to Public\n";
-		text += L"- Equivalent means the rules match on every setting except rule ID, name, description, schema version,\n";
-		text += L"  profiles, and enabled state; text settings are compared without regard to case, and only rules with the\n";
-		text += L"  same target (application, System, NT Service, or neither) are compared\n";
-		text += L"- Either rule may be disabled, so an equivalent rule is not necessarily allowed on the Public profile\n";
-		text += L"- When considering equivalency, Private profile comparisons also ignore the Local Subnet address keyword\n";
-		text += L"  (the security profile is not significantly different on-network or routed with > 1 hops in today's deployments)\n";
-		text += L"\n";
-		// clang-format on
+		text += PrintInboundEquivalenceNote();
 	}
-
 	text += std::format(L"Total Firewall rules allowing inbound connectivity: {}\n", analysis.totalRuleCount);
 	if (analysis.excludedDeletedRuleCount > 0)
 	{

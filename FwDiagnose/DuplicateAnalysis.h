@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <istream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,10 @@ AnalyzeDuplicateRules(std::vector<NormalizedFirewallRule>& rules);
 
 std::wstring
 PrintDuplicateAnalysis(const DuplicateAnalysis& analysis, AnalysisOutput output);
+
+// the post-cleanup summary line for remaining duplicates; empty when unset (no duplicates before cleanup or interrupted)
+std::wstring
+PrintRemainingDuplicates(const std::optional<RemainingDuplicateCounts>& remaining);
 
 // one name the user can choose to keep when the rules of a set have different names
 struct DuplicateKeepChoice

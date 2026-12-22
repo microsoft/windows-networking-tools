@@ -2,16 +2,16 @@
   "fullyValidated": [
     "analyze_rules",
     "clean_rules",
-    "analyze_inbound_rules",
     "analyze_wfp",
     "list_app_packages",
-    "analyze_app_package_rules",
-    "shields_up_change"
+    "shields_up_change",
+    "wfp_events",
+    "tcpip_events"
   ],
   "envelopeOnly": [],
   "captureFloors": {
-    "conformance": 143,
-    "helper": 35
+    "conformance": 146,
+    "helper": 27
   },
   "requiredConformance": [
     {
@@ -31,14 +31,6 @@
       "verbose": true
     },
     {
-      "command": "analyze_inbound_rules",
-      "verbose": false
-    },
-    {
-      "command": "analyze_inbound_rules",
-      "verbose": true
-    },
-    {
       "command": "analyze_wfp",
       "verbose": false
     },
@@ -52,19 +44,27 @@
     },
     {
       "command": "list_app_packages",
-      "verbose": true
-    },
-    {
-      "command": "analyze_app_package_rules",
-      "verbose": false
-    },
-    {
-      "command": "analyze_app_package_rules",
       "verbose": true
     },
     {
       "command": "shields_up_change",
       "verbose": false
+    },
+    {
+      "command": "wfp_events",
+      "verbose": false
+    },
+    {
+      "command": "wfp_events",
+      "verbose": true
+    },
+    {
+      "command": "tcpip_events",
+      "verbose": false
+    },
+    {
+      "command": "tcpip_events",
+      "verbose": true
     }
   ],
   "verboseOnly": [
@@ -112,15 +112,13 @@
     },
     {
       "commands": [
-        "analyze_rules",
-        "clean_rules"
+        "analyze_rules"
       ],
       "path": "/data/stores/*/filterRankings/byFilterCount/*/ruleIds"
     },
     {
       "commands": [
-        "analyze_rules",
-        "clean_rules"
+        "analyze_rules"
       ],
       "path": "/data/stores/*/filterRankings/byFilterConditionCount/*/ruleIds"
     },
@@ -133,7 +131,14 @@
     },
     {
       "commands": [
-        "analyze_inbound_rules"
+        "clean_rules"
+      ],
+      "path": "/data/stores/*/cleanup/diagnostics/*/subject/ruleIds"
+    },
+    {
+      "commands": [
+        "analyze_rules",
+        "clean_rules"
       ],
       "path": "/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists"
     },
@@ -163,7 +168,8 @@
     },
     {
       "commands": [
-        "analyze_app_package_rules"
+        "analyze_rules",
+        "clean_rules"
       ],
       "path": "/data/stores/*/packageReferenceAnalysis/categories/*/ruleIds"
     }
@@ -184,25 +190,11 @@
       "equals": "clean_rules"
     },
     {
-      "id": "fwdiagnose-report:commandName=analyze_inbound_rules",
-      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
-      "command": "*",
-      "instancePath": "/run/requestedCommands/*",
-      "equals": "analyze_inbound_rules"
-    },
-    {
       "id": "fwdiagnose-report:commandName=list_app_packages",
       "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
       "command": "*",
       "instancePath": "/run/requestedCommands/*",
       "equals": "list_app_packages"
-    },
-    {
-      "id": "fwdiagnose-report:commandName=analyze_app_package_rules",
-      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
-      "command": "*",
-      "instancePath": "/run/requestedCommands/*",
-      "equals": "analyze_app_package_rules"
     },
     {
       "id": "fwdiagnose-report:commandName=analyze_wfp",
@@ -256,8 +248,8 @@
     {
       "id": "common:severity=info",
       "schemaLocation": "common.schema.json#/$defs/severity",
-      "command": "analyze_rules",
-      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/severity",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory/diagnostics/*/severity",
       "equals": "info"
     },
     {
@@ -434,6 +426,13 @@
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/code",
       "equals": "local_user_owner_not_resolved"
+    },
+    {
+      "id": "common:diagnosticCode=missing_package_not_confirmed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/code",
+      "equals": "missing_package_not_confirmed"
     },
     {
       "id": "common:diagnostic.allOf.0.then",
@@ -761,37 +760,24 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.4.then.operation=delete_missing_package_rules",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "delete_missing_package_rules",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
       "id": "common:diagnostic.allOf.4.then.operation=delete_duplicates",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
       "equals": "delete_duplicates",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "store_analysis_interrupted"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.4.then.operation=analyze_inbound_profiles",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
-      "equals": "analyze_inbound_profiles",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "store_analysis_interrupted"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.4.then.operation=report_rule_text_failures",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
-      "equals": "report_rule_text_failures",
       "where": [
         {
           "path": "../code",
@@ -871,8 +857,8 @@
     {
       "id": "common:diagnostic.allOf.7.then.allOf.1.then",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/allOf/1/then",
-      "command": "analyze_rules",
-      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory/diagnostics/*",
       "present": true,
       "where": [
         {
@@ -1367,19 +1353,6 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.24.then.operation=ConvertStringSidToSidW",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/propertyFailures/*/diagnostic/operation",
-      "equals": "ConvertStringSidToSidW",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "local_user_owner_not_resolved"
-        }
-      ]
-    },
-    {
       "id": "common:diagnostic.allOf.24.then.operation=LookupAccountSidW",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
       "command": "clean_rules",
@@ -1441,6 +1414,58 @@
         {
           "path": "../code",
           "equals": "run_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.26.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/26/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "missing_package_not_confirmed"
+        }
+      ]
+    },
+    {
+      "id": "common:packageNotConfirmedSubject.coverage=not_needed",
+      "schemaLocation": "common.schema.json#/$defs/packageNotConfirmedSubject/properties/coverage",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/subject/coverage",
+      "equals": "not_needed",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "missing_package_not_confirmed"
+        }
+      ]
+    },
+    {
+      "id": "common:packageNotConfirmedSubject.coverage=complete",
+      "schemaLocation": "common.schema.json#/$defs/packageNotConfirmedSubject/properties/coverage",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/subject/coverage",
+      "equals": "complete",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "missing_package_not_confirmed"
+        }
+      ]
+    },
+    {
+      "id": "common:packageNotConfirmedSubject.coverage=unresolved",
+      "schemaLocation": "common.schema.json#/$defs/packageNotConfirmedSubject/properties/coverage",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/subject/coverage",
+      "equals": "unresolved",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "missing_package_not_confirmed"
         }
       ]
     },
@@ -2371,6 +2396,19 @@
       ]
     },
     {
+      "id": "clean-rules:deleteRuleActionBase.reason=missing_package_family_name",
+      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/properties/reason",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/actions/*/reason",
+      "equals": "missing_package_family_name",
+      "where": [
+        {
+          "path": "../action",
+          "equals": "delete_rule"
+        }
+      ]
+    },
+    {
       "id": "clean-rules:cleanupDecision=yes",
       "schemaLocation": "clean-rules.schema.json#/$defs/cleanupDecision",
       "command": "clean_rules",
@@ -2557,8 +2595,8 @@
       ]
     },
     {
-      "id": "clean-rules:deleteRuleActionBase.allOf.0.else",
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/0/else",
+      "id": "clean-rules:deleteRuleActionBase.allOf.1.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/1/then",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/cleanup/actions/*",
       "present": true,
@@ -2569,13 +2607,33 @@
         },
         {
           "path": "reason",
-          "notEquals": "missing_application"
+          "in": [
+            "unresolved_user_owner",
+            "missing_local_profile"
+          ]
         }
       ]
     },
     {
-      "id": "clean-rules:deleteRuleActionBase.allOf.1.then",
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/1/then",
+      "id": "clean-rules:deleteRuleActionBase.allOf.2.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/2/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/actions/*",
+      "present": true,
+      "where": [
+        {
+          "path": "action",
+          "equals": "delete_rule"
+        },
+        {
+          "path": "reason",
+          "equals": "missing_package_family_name"
+        }
+      ]
+    },
+    {
+      "id": "clean-rules:deleteRuleActionBase.allOf.3.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/3/then",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/cleanup/actions/*",
       "present": true,
@@ -2591,8 +2649,8 @@
       ]
     },
     {
-      "id": "clean-rules:deleteRuleActionBase.allOf.1.else",
-      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/1/else",
+      "id": "clean-rules:deleteRuleActionBase.allOf.3.else",
+      "schemaLocation": "clean-rules.schema.json#/$defs/deleteRuleActionBase/allOf/3/else",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/cleanup/actions/*",
       "present": true,
@@ -2793,218 +2851,50 @@
       ]
     },
     {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.2.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/2/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*",
-      "present": true
+      "id": "clean-rules:cleanup.diagnostics.items.code=cleanup_interrupted",
+      "schemaLocation": "clean-rules.schema.json#/$defs/cleanup/properties/diagnostics/items/properties/code",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/code",
+      "equals": "cleanup_interrupted"
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.status=completed",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "completed"
+      "id": "clean-rules:cleanup.diagnostics.items.code=missing_package_not_confirmed",
+      "schemaLocation": "clean-rules.schema.json#/$defs/cleanup/properties/diagnostics/items/properties/code",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*/code",
+      "equals": "missing_package_not_confirmed"
     },
     {
-      "id": "analyze-inbound-rules:inboundStore.status=not_present",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "not_present"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.status=not_collected",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "not_collected"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.status=failed",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "failed"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.status=partial",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "partial"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundGroup.classification=private_only",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/properties/classification",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
-      "equals": "private_only"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundGroup.classification=includes_domain",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/properties/classification",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
-      "equals": "includes_domain"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundGroup.classification=includes_public",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/properties/classification",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
-      "equals": "includes_public"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundGroup.classification=equivalent_to_public",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/properties/classification",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
-      "equals": "equivalent_to_public"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleList.target=application",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleList/properties/target",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
-      "equals": "application"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleList.target=system",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleList/properties/target",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
-      "equals": "system"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleList.target=service",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleList/properties/target",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
-      "equals": "service"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleList.target=no_application_or_service",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleList/properties/target",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
-      "equals": "no_application_or_service"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRule.action=allow",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRule/properties/action",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/rules/*/action",
-      "equals": "allow"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRule.action=allow_bypass",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRule/properties/action",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/rules/*/action",
-      "equals": "allow_bypass"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundGroup.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*",
+      "id": "clean-rules:verbose.data.stores.items.cleanup.diagnostics.items.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/verbose/properties/data/properties/stores/items/properties/cleanup/properties/diagnostics/items/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*",
       "present": true,
       "where": [
         {
-          "path": "classification",
-          "equals": "equivalent_to_public"
+          "path": "/run/verbose",
+          "equals": true
+        },
+        {
+          "path": "code",
+          "equals": "missing_package_not_confirmed"
         }
       ]
     },
     {
-      "id": "analyze-inbound-rules:inboundGroup.else",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundGroup/else",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*",
+      "id": "clean-rules:summary.data.stores.items.cleanup.diagnostics.items.then",
+      "schemaLocation": "clean-rules.schema.json#/$defs/summary/properties/data/properties/stores/items/properties/cleanup/properties/diagnostics/items/then",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/cleanup/diagnostics/*",
       "present": true,
       "where": [
         {
-          "path": "classification",
-          "notEquals": "equivalent_to_public"
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.0.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
+          "path": "/run/verbose",
+          "notEquals": true
+        },
         {
-          "path": "inboundRuleAnalysis",
-          "present": true
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=completed",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "completed",
-      "where": [
-        {
-          "path": "../inboundRuleAnalysis",
-          "present": true
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=not_present",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "not_present",
-      "where": [
-        {
-          "path": "../inboundRuleAnalysis",
-          "present": true
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.0.then.status=partial",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/0/then/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "partial",
-      "where": [
-        {
-          "path": "../inboundRuleAnalysis",
-          "present": true
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.1.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/1/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "not_present"
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundStore.allOf.2.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundStore/allOf/2/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "completed"
+          "path": "code",
+          "equals": "missing_package_not_confirmed"
         }
       ]
     },
@@ -3068,19 +2958,6 @@
       ]
     },
     {
-      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.2.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/2/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "equals": true
-        }
-      ]
-    },
-    {
       "id": "fwdiagnose-report:.allOf.1.else",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else",
       "command": "*",
@@ -3110,19 +2987,6 @@
       "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.1.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/1/then",
       "command": "clean_rules",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "notEquals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.2.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/2/then",
-      "command": "analyze_inbound_rules",
       "instancePath": "/results/*",
       "present": true,
       "where": [
@@ -3221,50 +3085,10 @@
       ]
     },
     {
-      "id": "common:propertyFailure.else",
-      "schemaLocation": "common.schema.json#/$defs/propertyFailure/else",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/propertyFailures/*",
-      "present": true,
-      "where": [
-        {
-          "path": "property",
-          "notEquals": "packageId"
-        }
-      ]
-    },
-    {
       "id": "clean-rules:cleanRuleStore.allOf.1.then",
       "schemaLocation": "clean-rules.schema.json#/$defs/cleanRuleStore/allOf/1/then",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "completed"
-        }
-      ]
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleAnalysis.status=completed",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
-      "equals": "completed"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleAnalysis.status=partial",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
-      "equals": "partial"
-    },
-    {
-      "id": "analyze-inbound-rules:inboundRuleAnalysis.then",
-      "schemaLocation": "analyze-inbound-rules.schema.json#/$defs/inboundRuleAnalysis/then",
-      "command": "analyze_inbound_rules",
-      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis",
       "present": true,
       "where": [
         {
@@ -3279,194 +3103,6 @@
       "command": "*",
       "instancePath": "/diagnostics/*/code",
       "equals": "run_interrupted"
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.3.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/3/then",
-      "command": "list_app_packages",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.status=completed",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/properties/status",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory/status",
-      "equals": "completed"
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.status=partial",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/properties/status",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory/status",
-      "equals": "partial"
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.status=failed",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/properties/status",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory/status",
-      "equals": "failed"
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.allOf.0.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/allOf/0/then",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "completed"
-        }
-      ]
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.allOf.1.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/allOf/1/then",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "in": [
-            "partial",
-            "failed"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "analyze-app-package-rules:inventory.allOf.2.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/inventory/allOf/2/then",
-      "command": "list_app_packages",
-      "instancePath": "/results/*/data/inventory",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "failed"
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.4.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/4/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "analyze-app-package-rules:store.status=completed",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/properties/status",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "completed"
-    },
-    {
-      "id": "analyze-app-package-rules:store.status=not_present",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/properties/status",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "not_present"
-    },
-    {
-      "id": "analyze-app-package-rules:store.status=not_collected",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/properties/status",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "not_collected"
-    },
-    {
-      "id": "analyze-app-package-rules:store.status=failed",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/properties/status",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/status",
-      "equals": "failed"
-    },
-    {
-      "id": "analyze-app-package-rules:category.category=package_family_name",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/category/properties/category",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
-      "equals": "package_family_name"
-    },
-    {
-      "id": "analyze-app-package-rules:category.category=package_id_without_family_name",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/category/properties/category",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
-      "equals": "package_id_without_family_name"
-    },
-    {
-      "id": "analyze-app-package-rules:category.category=package_like_name",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/category/properties/category",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
-      "equals": "package_like_name"
-    },
-    {
-      "id": "analyze-app-package-rules:store.allOf.0.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/allOf/0/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "completed"
-        }
-      ]
-    },
-    {
-      "id": "analyze-app-package-rules:store.allOf.0.else",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/allOf/0/else",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "notEquals": "completed"
-        }
-      ]
-    },
-    {
-      "id": "analyze-app-package-rules:store.allOf.1.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/allOf/1/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "in": [
-            "failed",
-            "not_collected"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "analyze-app-package-rules:store.allOf.2.then",
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/store/allOf/2/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*/data/stores/*",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "not_present"
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.5.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/5/then",
-      "command": "analyze_wfp",
-      "instancePath": "/results/*",
-      "present": true
     },
     {
       "id": "analyze-wfp:collection.status=completed",
@@ -3528,13 +3164,6 @@
       "command": "analyze_wfp",
       "instancePath": "/results/*/data/callouts/*/toolClassification",
       "equals": "built_in"
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.6.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/6/then",
-      "command": "shields_up_change",
-      "instancePath": "/results/*",
-      "present": true
     },
     {
       "id": "shields-up-change:change.status=completed",
@@ -3741,19 +3370,6 @@
       ]
     },
     {
-      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.3.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/3/then",
-      "command": "analyze_wfp",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "equals": true
-        }
-      ]
-    },
-    {
       "id": "analyze-wfp:verbose.data.then",
       "schemaLocation": "analyze-wfp.schema.json#/$defs/verbose/properties/data/then",
       "command": "analyze_wfp",
@@ -3767,45 +3383,6 @@
         {
           "path": "collection",
           "present": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.4.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/4/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "equals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.3.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/3/then",
-      "command": "analyze_wfp",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "notEquals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.4.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/4/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "notEquals": true
         }
       ]
     },
@@ -4057,27 +3634,6 @@
       ]
     },
     {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.7.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/7/then",
-      "command": "list_app_packages",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.8.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/8/then",
-      "command": "analyze_app_package_rules",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.9.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/9/then",
-      "command": "analyze_wfp",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
       "id": "analyze-wfp:resultStatus.else",
       "schemaLocation": "analyze-wfp.schema.json#/$defs/resultStatus/else",
       "command": "analyze_wfp",
@@ -4089,13 +3645,6 @@
           "present": false
         }
       ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.10.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/10/then",
-      "command": "shields_up_change",
-      "instancePath": "/results/*",
-      "present": true
     },
     {
       "id": "shields-up-change:resultStatus.else",
@@ -4124,9 +3673,1566 @@
       ]
     },
     {
+      "id": "common:diagnostic.allOf.4.then.operation=check_rule_targets",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "check_rule_targets",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.4.then.operation=check_inbound_profiles",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
+      "equals": "check_inbound_profiles",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "store_analysis_interrupted"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.24.then.operation=ConvertStringSidToSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/24/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/rules/*/userResolution/diagnostic/operation",
+      "equals": "ConvertStringSidToSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "local_user_owner_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:packageReferenceCategory.category=package_family_name",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageReferenceCategory/properties/category",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
+      "equals": "package_family_name"
+    },
+    {
+      "id": "analyze-rules:packageReferenceCategory.category=package_id_without_family_name",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageReferenceCategory/properties/category",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
+      "equals": "package_id_without_family_name"
+    },
+    {
+      "id": "analyze-rules:packageReferenceCategory.category=package_like_name",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/packageReferenceCategory/properties/category",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageReferenceAnalysis/categories/*/category",
+      "equals": "package_like_name"
+    },
+    {
+      "id": "analyze-rules:inboundRuleAnalysis.status=completed",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
+      "equals": "completed"
+    },
+    {
+      "id": "analyze-rules:inboundRuleAnalysis.status=partial",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleAnalysis/properties/status",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/status",
+      "equals": "partial"
+    },
+    {
+      "id": "analyze-rules:inboundGroup.classification=private_only",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/properties/classification",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
+      "equals": "private_only"
+    },
+    {
+      "id": "analyze-rules:inboundGroup.classification=includes_domain",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/properties/classification",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
+      "equals": "includes_domain"
+    },
+    {
+      "id": "analyze-rules:inboundGroup.classification=includes_public",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/properties/classification",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
+      "equals": "includes_public"
+    },
+    {
+      "id": "analyze-rules:inboundGroup.classification=equivalent_to_public",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/properties/classification",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/classification",
+      "equals": "equivalent_to_public"
+    },
+    {
+      "id": "analyze-rules:inboundRuleList.target=application",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleList/properties/target",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
+      "equals": "application"
+    },
+    {
+      "id": "analyze-rules:inboundRuleList.target=system",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleList/properties/target",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
+      "equals": "system"
+    },
+    {
+      "id": "analyze-rules:inboundRuleList.target=service",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleList/properties/target",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
+      "equals": "service"
+    },
+    {
+      "id": "analyze-rules:inboundRuleList.target=no_application_or_service",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleList/properties/target",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/target",
+      "equals": "no_application_or_service"
+    },
+    {
+      "id": "analyze-rules:inboundRule.action=allow",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRule/properties/action",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/rules/*/action",
+      "equals": "allow"
+    },
+    {
+      "id": "analyze-rules:inboundRule.action=allow_bypass",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRule/properties/action",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*/ruleLists/*/rules/*/action",
+      "equals": "allow_bypass"
+    },
+    {
+      "id": "analyze-rules:inboundGroup.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*",
+      "present": true,
+      "where": [
+        {
+          "path": "classification",
+          "equals": "equivalent_to_public"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:inboundGroup.else",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundGroup/else",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis/groups/*",
+      "present": true,
+      "where": [
+        {
+          "path": "classification",
+          "notEquals": "equivalent_to_public"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:inboundRuleAnalysis.then",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/inboundRuleAnalysis/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/inboundRuleAnalysis",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "common:propertyFailure.else",
+      "schemaLocation": "common.schema.json#/$defs/propertyFailure/else",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/propertyFailures/*",
+      "present": true,
+      "where": [
+        {
+          "path": "property",
+          "notEquals": "packageId"
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.2.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/2/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "list-app-packages:inventory.status=completed",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/properties/status",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory/status",
+      "equals": "completed"
+    },
+    {
+      "id": "list-app-packages:inventory.status=partial",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/properties/status",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory/status",
+      "equals": "partial"
+    },
+    {
+      "id": "list-app-packages:inventory.status=failed",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/properties/status",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory/status",
+      "equals": "failed"
+    },
+    {
+      "id": "list-app-packages:inventory.allOf.0.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/allOf/0/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:inventory.allOf.1.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/allOf/1/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "in": [
+            "partial",
+            "failed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:inventory.allOf.2.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/inventory/allOf/2/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/inventory",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "failed"
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.3.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/3/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.4.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/4/then",
+      "command": "shields_up_change",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.7.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/7/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.8.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/8/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.9.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/9/then",
+      "command": "shields_up_change",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.2.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/2/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.3.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/3/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.4.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/4/then",
+      "command": "shields_up_change",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "equals": true
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.2.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/2/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "notEquals": true
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.3.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/3/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "notEquals": true
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.4.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/4/then",
+      "command": "shields_up_change",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "/run/verbose",
+          "notEquals": true
+        }
+      ]
+    },
+    {
+      "id": "common:diagnosticCode=wfp_callout_driver_display_name_unavailable",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic/code",
+      "equals": "wfp_callout_driver_display_name_unavailable"
+    },
+    {
+      "id": "common:diagnosticCode=wfp_callout_driver_image_path_unavailable",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution/diagnostic/code",
+      "equals": "wfp_callout_driver_image_path_unavailable"
+    },
+    {
+      "id": "common:diagnostic.allOf.27.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/27/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "wfp_callout_driver_display_name_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.27.then.operation=OpenSCManagerW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/27/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic/operation",
+      "equals": "OpenSCManagerW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_display_name_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.27.then.operation=OpenServiceW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/27/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic/operation",
+      "equals": "OpenServiceW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_display_name_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.27.then.operation=QueryServiceConfigW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/27/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic/operation",
+      "equals": "QueryServiceConfigW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_display_name_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.27.then.operation=resolve_display_name",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/27/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution/diagnostic/operation",
+      "equals": "resolve_display_name",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_display_name_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.28.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/28/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution/diagnostic",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "wfp_callout_driver_image_path_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.28.then.operation=QueryServiceConfigW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/28/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution/diagnostic/operation",
+      "equals": "QueryServiceConfigW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_image_path_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.28.then.operation=EnumDeviceDrivers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/28/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution/diagnostic/operation",
+      "equals": "EnumDeviceDrivers",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_image_path_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.28.then.operation=normalize_image_path",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/28/then/properties/operation",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution/diagnostic/operation",
+      "equals": "normalize_image_path",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_callout_driver_image_path_unavailable"
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:driverDisplayNameResolution.allOf.0.then",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/driverDisplayNameResolution/allOf/0/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/displayNameResolution",
+      "present": true,
+      "where": [
+        {
+          "path": "diagnostic",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.driverImagePathSource=service_config",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/properties/driverImagePathSource",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathSource",
+      "equals": "service_config"
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.driverImagePathSource=loaded_driver_list",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/properties/driverImagePathSource",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathSource",
+      "equals": "loaded_driver_list"
+    },
+    {
+      "id": "analyze-wfp:driverImagePathResolution.allOf.0.then",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/driverImagePathResolution/allOf/0/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*/driverImagePathResolution",
+      "present": true,
+      "where": [
+        {
+          "path": "diagnostic",
+          "present": true
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.then",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "equals": null
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.else",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/else",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "notEquals": null
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.else.allOf.0.then",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/else/allOf/0/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "notEquals": null
+        },
+        {
+          "path": "displayName",
+          "equals": null
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.else.allOf.0.else",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/else/allOf/0/else",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "notEquals": null
+        },
+        {
+          "path": "displayName",
+          "notEquals": null
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.else.allOf.1.then",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/else/allOf/1/then",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "notEquals": null
+        },
+        {
+          "path": "driverImagePath",
+          "equals": null
+        }
+      ]
+    },
+    {
+      "id": "analyze-wfp:calloutDriverGroup.allOf.0.else.allOf.1.else",
+      "schemaLocation": "analyze-wfp.schema.json#/$defs/calloutDriverGroup/allOf/0/else/allOf/1/else",
+      "command": "analyze_wfp",
+      "instancePath": "/results/*/data/summary/thirdPartyCalloutDrivers/*",
+      "present": true,
+      "where": [
+        {
+          "path": "driverName",
+          "notEquals": null
+        },
+        {
+          "path": "driverImagePath",
+          "notEquals": null
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:commandName=wfp_events",
+      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
+      "command": "*",
+      "instancePath": "/run/requestedCommands/*",
+      "equals": "wfp_events"
+    },
+    {
+      "id": "fwdiagnose-report:commandName=tcpip_events",
+      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
+      "command": "*",
+      "instancePath": "/run/requestedCommands/*",
+      "equals": "tcpip_events"
+    },
+    {
+      "id": "common:diagnosticCode=events_dropped",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/code",
+      "equals": "events_dropped"
+    },
+    {
+      "id": "common:diagnosticCode=etw_events_lost",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/code",
+      "equals": "etw_events_lost"
+    },
+    {
+      "id": "common:diagnosticCode=event_capture_callback_failed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/code",
+      "equals": "event_capture_callback_failed"
+    },
+    {
+      "id": "common:diagnosticCode=event_writer_failed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "*",
+      "instancePath": "/diagnostics/*/code",
+      "equals": "event_writer_failed"
+    },
+    {
+      "id": "common:diagnosticCode=event_timestamp_invalid",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "event_timestamp_invalid"
+    },
+    {
+      "id": "common:diagnosticCode=wfp_event_user_not_resolved",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "wfp_event_user_not_resolved"
+    },
+    {
+      "id": "common:diagnosticCode=wfp_event_filter_not_found",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "wfp_event_filter_not_found"
+    },
+    {
+      "id": "common:diagnosticCode=wfp_event_sublayer_not_found",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "wfp_event_sublayer_not_found"
+    },
+    {
+      "id": "common:diagnosticCode=etw_property_read_failed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "etw_property_read_failed"
+    },
+    {
+      "id": "common:diagnosticCode=etw_property_parse_failed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "etw_property_parse_failed"
+    },
+    {
+      "id": "common:diagnosticCode=etw_property_not_set",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
+      "equals": "etw_property_not_set"
+    },
+    {
+      "id": "common:diagnostic.allOf.29.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "events_dropped"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.30.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/30/then",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "etw_events_lost"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.31.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.31.then.operation=subscribe_wfp_events",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/operation",
+      "equals": "subscribe_wfp_events",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.31.then.operation=subscribe_tcpip_events",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/operation",
+      "equals": "subscribe_tcpip_events",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.31.then.operation=capture_wfp_event",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
+      "equals": "capture_wfp_event",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.31.then.operation=capture_tcpip_event",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/operation",
+      "equals": "capture_tcpip_event",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:eventCaptureSubject.source=wfp_events",
+      "schemaLocation": "common.schema.json#/$defs/eventCaptureSubject/properties/source",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/subject/source",
+      "equals": "wfp_events",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:eventCaptureSubject.source=tcpip_events",
+      "schemaLocation": "common.schema.json#/$defs/eventCaptureSubject/properties/source",
+      "command": "*",
+      "instancePath": "/results/*/diagnostics/*/subject/source",
+      "equals": "tcpip_events",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "event_capture_callback_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.32.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then",
+      "command": "*",
+      "instancePath": "/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "event_writer_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.32.then.operation=write_event_spool",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
+      "command": "*",
+      "instancePath": "/diagnostics/*/operation",
+      "equals": "write_event_spool",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "event_writer_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.33.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/33/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "event_timestamp_invalid"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.34.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "wfp_event_user_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.34.then.operation=ConvertSidToStringSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then/properties/operation",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
+      "equals": "ConvertSidToStringSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_event_user_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.34.then.operation=LookupAccountSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then/properties/operation",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
+      "equals": "LookupAccountSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "wfp_event_user_not_resolved"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.35.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/35/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "wfp_event_filter_not_found"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.36.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/36/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "wfp_event_sublayer_not_found"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.37.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/37/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "etw_property_read_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.38.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "etw_property_parse_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.38.then.operation=parse_etw_property",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then/properties/operation",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
+      "equals": "parse_etw_property",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "etw_property_parse_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.38.then.operation=parse_socket_address",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then/properties/operation",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
+      "equals": "parse_socket_address",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "etw_property_parse_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.39.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/39/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "etw_property_not_set"
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.5.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/5/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "common:eventStopReason=ctrl_c",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "ctrl_c"
+    },
+    {
+      "id": "common:eventStopReason=ctrl_break",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "ctrl_break"
+    },
+    {
+      "id": "common:eventStopReason=logoff",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "logoff"
+    },
+    {
+      "id": "common:eventStopReason=shutdown",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "shutdown"
+    },
+    {
+      "id": "common:eventStopReason=error",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "error"
+    },
+    {
+      "id": "common:eventStopReason=api_stop",
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/capture/stopReason",
+      "equals": "api_stop"
+    },
+    {
+      "id": "wfp-events:eventType=ike_mm_failure",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "ike_mm_failure"
+    },
+    {
+      "id": "wfp-events:eventType=ike_qm_failure",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "ike_qm_failure"
+    },
+    {
+      "id": "wfp-events:eventType=ike_em_failure",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "ike_em_failure"
+    },
+    {
+      "id": "wfp-events:eventType=classify_drop",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "classify_drop"
+    },
+    {
+      "id": "wfp-events:eventType=ipsec_kernel_drop",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "ipsec_kernel_drop"
+    },
+    {
+      "id": "wfp-events:eventType=ipsec_dosp_drop",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "ipsec_dosp_drop"
+    },
+    {
+      "id": "wfp-events:eventType=classify_allow",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "classify_allow"
+    },
+    {
+      "id": "wfp-events:eventType=capability_drop",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "capability_drop"
+    },
+    {
+      "id": "wfp-events:eventType=capability_allow",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "capability_allow"
+    },
+    {
+      "id": "wfp-events:eventType=classify_drop_mac",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "classify_drop_mac"
+    },
+    {
+      "id": "wfp-events:eventType=lpm_packet_arrival",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "lpm_packet_arrival"
+    },
+    {
+      "id": "wfp-events:eventType=unknown",
+      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/eventType",
+      "equals": "unknown"
+    },
+    {
+      "id": "wfp-events:ipVersion=none",
+      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/ipVersion",
+      "equals": "none"
+    },
+    {
+      "id": "wfp-events:ipVersion=v4",
+      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/ipVersion",
+      "equals": "v4"
+    },
+    {
+      "id": "wfp-events:ipVersion=v6",
+      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/ipVersion",
+      "equals": "v6"
+    },
+    {
+      "id": "wfp-events:ipVersion=unknown",
+      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/ipVersion",
+      "equals": "unknown"
+    },
+    {
+      "id": "wfp-events:addressFamily=inet",
+      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/addressFamily",
+      "equals": "inet"
+    },
+    {
+      "id": "wfp-events:addressFamily=inet6",
+      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/addressFamily",
+      "equals": "inet6"
+    },
+    {
+      "id": "wfp-events:addressFamily=ether",
+      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/addressFamily",
+      "equals": "ether"
+    },
+    {
+      "id": "wfp-events:addressFamily=unknown",
+      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/addressFamily",
+      "equals": "unknown"
+    },
+    {
+      "id": "wfp-events:interfaceAnnotation.kind=l2",
+      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
+      "equals": "l2"
+    },
+    {
+      "id": "wfp-events:interfaceAnnotation.kind=l3",
+      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
+      "equals": "l3"
+    },
+    {
+      "id": "wfp-events:interfaceAnnotation.kind=not_local",
+      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
+      "equals": "not_local"
+    },
+    {
+      "id": "wfp-events:event.allOf.0.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/0/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "ike_mm_failure"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.1.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/1/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "ike_qm_failure"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.2.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/2/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "ike_em_failure"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.3.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/3/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "classify_drop"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.4.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/4/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "ipsec_kernel_drop"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.5.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/5/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "ipsec_dosp_drop"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.6.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/6/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "classify_allow"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.7.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/7/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "in": [
+            "capability_drop",
+            "capability_allow"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.8.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/8/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "classify_drop_mac"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.9.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/9/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "lpm_packet_arrival"
+        }
+      ]
+    },
+    {
+      "id": "wfp-events:event.allOf.10.then",
+      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/10/then",
+      "command": "wfp_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventType",
+          "equals": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.6.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/6/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*",
+      "present": true
+    },
+    {
+      "id": "tcpip-events:eventKind=transport_drop",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/eventKind",
+      "equals": "transport_drop"
+    },
+    {
+      "id": "tcpip-events:eventKind=network_drop",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/eventKind",
+      "equals": "network_drop"
+    },
+    {
+      "id": "tcpip-events:eventKind=framing_drop",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/eventKind",
+      "equals": "framing_drop"
+    },
+    {
+      "id": "tcpip-events:eventKind=security_event",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/eventKind",
+      "equals": "security_event"
+    },
+    {
+      "id": "tcpip-events:eventKind=unknown",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/eventKind",
+      "equals": "unknown"
+    },
+    {
+      "id": "tcpip-events:clockType=qpc",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/clockType",
+      "equals": "qpc"
+    },
+    {
+      "id": "tcpip-events:clockType=system_time",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/clockType",
+      "equals": "system_time"
+    },
+    {
+      "id": "tcpip-events:clockType=unknown",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/clockType",
+      "equals": "unknown"
+    },
+    {
+      "id": "tcpip-events:event.allOf.0.then",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/0/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventKind",
+          "equals": "transport_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:fieldState=present",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/fields/protocol/state",
+      "equals": "present",
+      "where": [
+        {
+          "path": "../../../eventKind",
+          "equals": "transport_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:fieldState=not_set",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/fields/remoteAddress/state",
+      "equals": "not_set",
+      "where": [
+        {
+          "path": "../../../eventKind",
+          "equals": "transport_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:fieldState=read_failed",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/fields/protocol/state",
+      "equals": "read_failed",
+      "where": [
+        {
+          "path": "../../../eventKind",
+          "equals": "transport_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:fieldState=parse_failed",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*/fields/localAddress/state",
+      "equals": "parse_failed",
+      "where": [
+        {
+          "path": "../../../eventKind",
+          "equals": "transport_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:event.allOf.1.then",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/1/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventKind",
+          "equals": "network_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:event.allOf.2.then",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/2/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventKind",
+          "equals": "framing_drop"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:event.allOf.3.then",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/3/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventKind",
+          "equals": "security_event"
+        }
+      ]
+    },
+    {
+      "id": "tcpip-events:event.allOf.4.then",
+      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/4/then",
+      "command": "tcpip_events",
+      "instancePath": "/results/*/data/events/*",
+      "present": true,
+      "where": [
+        {
+          "path": "eventKind",
+          "equals": "unknown"
+        }
+      ]
+    },
+    {
       "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.5.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/5/then",
-      "command": "list_app_packages",
+      "command": "wfp_events",
       "instancePath": "/results/*",
       "present": true,
       "where": [
@@ -4139,7 +5245,7 @@
     {
       "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.6.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/6/then",
-      "command": "shields_up_change",
+      "command": "tcpip_events",
       "instancePath": "/results/*",
       "present": true,
       "where": [
@@ -4152,7 +5258,7 @@
     {
       "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.5.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/5/then",
-      "command": "list_app_packages",
+      "command": "wfp_events",
       "instancePath": "/results/*",
       "present": true,
       "where": [
@@ -4165,7 +5271,7 @@
     {
       "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.6.then",
       "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/6/then",
-      "command": "shields_up_change",
+      "command": "tcpip_events",
       "instancePath": "/results/*",
       "present": true,
       "where": [
@@ -4215,47 +5321,37 @@
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "check_missing_applications",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "check_missing_packages",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "delete_missing_application_rules",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "check_user_owners",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "delete_user_owner_rules",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "rank_filters",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
       "value": "write_cleanup",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
-      "value": "print_inbound_analysis",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/4/then/properties/operation",
-      "value": "write_inbound_analysis",
-      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, analyze_inbound_profiles, report_rule_text_failures) with a different step literal."
+      "reason": "The same WriteStoreInterruptedJson call as the captured steps (check_rule_status, check_duplicates, delete_duplicates, check_rule_targets, check_inbound_profiles) with a different step literal."
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/6/then/properties/operation",
@@ -4334,17 +5430,7 @@
     },
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "parse_arguments",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
       "value": "list_app_packages",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "analyze_app_package_rules",
       "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
     },
     {
@@ -4360,11 +5446,6 @@
     {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
       "value": "clean_rules",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "analyze_inbound_rules",
       "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
     },
     {
@@ -4457,13 +5538,29 @@
       "reason": "Not reachable: the result is created on the first write, so a result without its first data section does not exist; a command that wrote nothing has no result, and the run is failed."
     },
     {
-      "schemaLocation": "analyze-app-package-rules.schema.json#/$defs/resultStatus/else",
-      "reason": "Not reachable: the result is created on the first write, so a result without its first data section does not exist; a command that wrote nothing has no result, and the run is failed."
-    },
-    {
       "value": "failed",
       "reason": "Not reachable: the result is created on the first write, so a result without its first data section does not exist; a command that wrote nothing has no result, and the run is failed. The partial value is reached by the writer-exception scenario.",
       "schemaLocation": "shields-up-change.schema.json#/$defs/resultStatus/else/properties/status"
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
+      "value": "listen_events",
+      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
+      "value": "write_event_jsonl",
+      "reason": "Emitted only in -jsonl streaming mode (EventJsonLinesWriter), never in -json assembled reports."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
+      "value": "assemble_event_json",
+      "reason": "Emitted only when final -json report assembly fails (05-Q13), in which case no final report is written and the raw JSONL spool is preserved."
+    },
+    {
+      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
+      "value": "console_close",
+      "reason": "Triggers urgent close (urgentClose=true) in -json mode (05-Q13), preserving the raw JSONL spool instead of assembling a final report; covered in -jsonl conformance captures and unit tests."
     }
   ]
 }

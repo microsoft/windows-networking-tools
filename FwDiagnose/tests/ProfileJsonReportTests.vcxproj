@@ -102,6 +102,7 @@
     <ClCompile Include="ProfileJsonReportTests.cpp" />
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
+    <ClCompile Include="..\RuleTargetAnalysis.cpp" />
     <ClCompile Include="..\AppPackageReferenceAnalysis.cpp" />
     <ClCompile Include="..\ApplicationAnalysis.cpp" />
     <ClCompile Include="..\PackageAnalysis.cpp" />
@@ -109,10 +110,12 @@
     <ClCompile Include="..\FilterRanking.cpp" />
     <ClCompile Include="..\DuplicateAnalysis.cpp" />
     <ClCompile Include="..\RuleStatusAnalysis.cpp" />
+    <ClCompile Include="..\CommandLine.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\ProfileJsonReport.h" />
     <ClInclude Include="..\ProfileJsonReportInternal.h" />
+    <ClInclude Include="..\EventRecords.h" />
     <ClInclude Include="..\ShieldsUpChange.h" />
     <ClInclude Include="..\ApplicationAnalysis.h" />
     <ClInclude Include="..\AnalysisOutput.h" />
@@ -121,6 +124,7 @@
     <ClInclude Include="..\FilterRanking.h" />
     <ClInclude Include="..\DuplicateAnalysis.h" />
     <ClInclude Include="..\InboundProfileAnalysis.h" />
+    <ClInclude Include="..\RuleTargetAnalysis.h" />
     <ClInclude Include="..\AppPackageReferenceAnalysis.h" />
     <ClInclude Include="..\RuleStatusAnalysis.h" />
   </ItemGroup>

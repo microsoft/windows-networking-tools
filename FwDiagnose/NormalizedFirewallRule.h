@@ -479,8 +479,6 @@ enum class PropertyFailureScope : uint8_t
 {
 	// analyze_rules, clean_rules: the package ID of every rule
 	PackageId,
-	// analyze_inbound_rules: the package ID and the operational owner-lookup failure of every rule
-	PackageIdAndLocalUserOwner,
 	// clean_rules, after the owner analysis: the operational owner-lookup failures of rules with is_rule_deleted
 	DeletedRuleLocalUserOwner
 };

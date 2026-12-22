@@ -62,13 +62,14 @@ WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCom
 			        subject.SetNamedValue(entry.subjectProperty, String(entry.packageName));
 		        }
 		        return JsonDiagnostic{
-		            entry.severity == AppPackageInventoryDiagnosticSeverity::Info ? DiagnosticSeverity::Info
-		                                                                          : DiagnosticSeverity::Error,
-		            entry.code,
-		            entry.message,
-		            entry.operation,
-		            subject,
-		            DiagnosticError::Of(entry.error)}
+		            .severity = entry.severity == AppPackageInventoryDiagnosticSeverity::Info
+		                            ? DiagnosticSeverity::Info
+		                            : DiagnosticSeverity::Error,
+		            .code = entry.code,
+		            .message = entry.message,
+		            .operation = entry.operation,
+		            .subject = subject,
+		            .error = DiagnosticError::Of(entry.error)}
 		            .ToJson();
 	        }));
 
@@ -82,66 +83,49 @@ WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCom
 }
 
 //
-// WriteAppPackageReferenceStoreJson
+// WritePackageReferenceAnalysisJson
 //
-// Adds one package-reference result or collection status for a firewall policy store. A store record has
-// diagnostics only when its rules were not loaded (SetJsonStoreLoadFailure creates the array).
+// Adds packageReferenceAnalysis to the store's record in the JSON report: the three mutually exclusive
+// package-reference categories with their counts, and ruleIds when -verbose is set. Does nothing when JSON
+// output is not enabled.
 //
 // Parameters:
-//   policy   [in] - the policy store and its load status
-//   analysis [in] - the classification result, or nullptr when rule collection failed
-//   command  [in] - the JSON command result to update
+//   policy   [in] - the policy store whose record WriteFirewallRuleStatusJson already wrote
+//   analysis [in] - the classification result for the store's rules
+//   command  [in] - the JSON command the store record belongs to, e.g. JsonCommand::AnalyzeRules
 //
 void
-WriteAppPackageReferenceStoreJson(
-    const FirewallPolicyObjects& policy, const AppPackageReferenceAnalysisResult* analysis, JsonCommand command)
+WritePackageReferenceAnalysisJson(
+    const FirewallPolicyObjects& policy, const AppPackageReferenceAnalysisResult& analysis, JsonCommand command)
 {
 	if (!ProfileJsonReportEnabled())
 	{
 		return;
 	}
 
-	const auto store = NewJsonStoreRecord(policy);
-
-	if (policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
+	SectionWriter section;
+	const bool verbose = section.Verbose();
+	JsonArray categories;
+	for (const auto* category :
+	     {&analysis.packageFamilyName, &analysis.packageIdWithoutFamilyName, &analysis.packageLikeName})
 	{
-		SetJsonStatus(store, JsonStatus::NotPresent);
-	}
-	else if (FAILED(policy.load_result))
-	{
-		SetJsonStoreLoadFailure(store, policy, L"app-package reference analysis");
-	}
-	else
-	{
-		THROW_HR_IF_MSG(E_UNEXPECTED, analysis == nullptr, "A loaded store needs a package-reference result.");
-		SetJsonStatus(store, JsonStatus::Completed);
-
-		const auto verbose = JsonReport::Active().Verbose();
-		JsonArray categories;
-		for (const auto* category :
-		     {&analysis->packageFamilyName, &analysis->packageIdWithoutFamilyName, &analysis->packageLikeName})
+		JsonObject outputCategory;
+		outputCategory.SetNamedValue(L"category", String(GetAppPackageReferenceCategoryName(category->category)));
+		outputCategory.SetNamedValue(L"count", JsonCount(category->rules.size()));
+		if (verbose)
 		{
-			JsonObject outputCategory;
-			outputCategory.SetNamedValue(L"category", String(GetAppPackageReferenceCategoryName(category->category)));
-			outputCategory.SetNamedValue(L"count", JsonCount(category->rules.size()));
-			if (verbose)
-			{
-				outputCategory.SetNamedValue(
-				    L"ruleIds",
-				    ToJsonArray(
-				        category->rules,
-				        [](const auto& rule)
-				        {
-					        return JsonNullable(rule.ruleId);
-				        }));
-			}
-			categories.Append(outputCategory);
+			outputCategory.SetNamedValue(
+			    L"ruleIds",
+			    ToJsonArray(
+			        category->rules,
+			        [](const auto& rule)
+			        {
+				        return JsonNullable(rule.ruleId);
+			        }));
 		}
-
-		JsonObject referenceAnalysis;
-		referenceAnalysis.SetNamedValue(L"categories", categories);
-		store.SetNamedValue(L"packageReferenceAnalysis", referenceAnalysis);
+		categories.Append(outputCategory);
 	}
 
-	JsonReport::Active().AppendStore(command, store);
+	section.Set(L"categories", categories);
+	section.WriteTo(command, policy.store_type, L"packageReferenceAnalysis");
 }

@@ -53,6 +53,14 @@
               }
             }
           }
+        },
+        {
+          "description": "-clean-rules does not rank rules by WFP filter count.",
+          "not": {
+            "required": [
+              "filterRankings"
+            ]
+          }
         }
       ],
       "properties": {
@@ -106,6 +114,12 @@
         "counts": {
           "$ref": "#/$defs/cleanupCounts"
         },
+        "remainingDuplicateSetCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "remainingDuplicateRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
         "actions": {
           "type": "array",
           "items": {
@@ -115,7 +129,16 @@
         "diagnostics": {
           "type": "array",
           "items": {
-            "$ref": "common.schema.json#/$defs/diagnostic"
+            "$ref": "common.schema.json#/$defs/diagnostic",
+            "properties": {
+              "code": {
+                "enum": [
+                  "cleanup_interrupted",
+                  "missing_package_not_confirmed"
+                ]
+              }
+            },
+            "unevaluatedProperties": false
           }
         }
       },
@@ -124,6 +147,14 @@
         "counts",
         "actions"
       ],
+      "dependentRequired": {
+        "remainingDuplicateSetCount": [
+          "remainingDuplicateRuleCount"
+        ],
+        "remainingDuplicateRuleCount": [
+          "remainingDuplicateSetCount"
+        ]
+      },
       "additionalProperties": false,
       "if": {
         "properties": {
@@ -136,21 +167,28 @@
         "description": "Partial for an interruption (a cleanup_interrupted diagnostic), a failed deletion, or an entry with a failed derivation.",
         "properties": {
           "diagnostics": {
-            "minItems": 1,
-            "items": {
-              "properties": {
-                "code": {
-                  "const": "cleanup_interrupted"
-                }
-              }
-            }
+            "minItems": 1
           }
         },
         "anyOf": [
           {
             "required": [
               "diagnostics"
-            ]
+            ],
+            "properties": {
+              "diagnostics": {
+                "contains": {
+                  "properties": {
+                    "code": {
+                      "const": "cleanup_interrupted"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ]
+                }
+              }
+            }
           },
           {
             "properties": {
@@ -175,12 +213,17 @@
         ]
       },
       "else": {
-        "not": {
-          "required": [
-            "diagnostics"
-          ]
-        },
         "properties": {
+          "diagnostics": {
+            "minItems": 1,
+            "items": {
+              "properties": {
+                "code": {
+                  "const": "missing_package_not_confirmed"
+                }
+              }
+            }
+          },
           "counts": {
             "properties": {
               "failedCount": {
@@ -288,7 +331,8 @@
           "enum": [
             "missing_application",
             "unresolved_user_owner",
-            "missing_local_profile"
+            "missing_local_profile",
+            "missing_package_family_name"
           ]
         },
         "decision": {
@@ -355,14 +399,54 @@
                 "localUserOwnerSid"
               ]
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "unresolved_user_owner",
+                  "missing_local_profile"
+                ]
+              }
+            }
           },
-          "else": {
+          "then": {
             "required": [
               "localUserOwnerSid"
             ],
             "not": {
               "required": [
                 "application"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "missing_package_family_name"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "packageFamilyName"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "application"
+                  ]
+                },
+                {
+                  "required": [
+                    "localUserOwnerSid"
+                  ]
+                }
               ]
             }
           }
@@ -630,10 +714,203 @@
       "additionalProperties": false
     },
     "verbose": {
-      "$ref": "analyze-rules.schema.json#/$defs/verbose"
+      "description": "Verbose-only keys, required in a -verbose clean_rules report. Each is guarded by the presence of its section, and the package lists by a status other than failed.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "ruleDetails": {
+                    "properties": {
+                      "categories": {
+                        "items": {
+                          "required": [
+                            "rules"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "applicationAnalysis": {
+                    "required": [
+                      "missingApplicationRules"
+                    ]
+                  },
+                  "packageAnalysis": {
+                    "$ref": "analyze-rules.schema.json#/$defs/verbose/properties/data/properties/stores/items/properties/packageAnalysis"
+                  },
+                  "packageReferenceAnalysis": {
+                    "$ref": "analyze-rules.schema.json#/$defs/verbose/properties/data/properties/stores/items/properties/packageReferenceAnalysis"
+                  },
+                  "userOwnerAnalysis": {
+                    "required": [
+                      "unresolvedSidRules",
+                      "missingLocalProfileRules"
+                    ]
+                  },
+                  "duplicateAnalysis": {
+                    "required": [
+                      "duplicateSets"
+                    ]
+                  },
+                  "inboundRuleAnalysis": {
+                    "$ref": "analyze-rules.schema.json#/$defs/verbose/properties/data/properties/stores/items/properties/inboundRuleAnalysis"
+                  },
+                  "cleanup": {
+                    "properties": {
+                      "diagnostics": {
+                        "items": {
+                          "if": {
+                            "properties": {
+                              "code": {
+                                "const": "missing_package_not_confirmed"
+                              }
+                            }
+                          },
+                          "then": {
+                            "properties": {
+                              "subject": {
+                                "$ref": "common.schema.json#/$defs/packageNotConfirmedRuleIdsBase",
+                                "required": [
+                                  "ruleIds"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "summary": {
-      "$ref": "analyze-rules.schema.json#/$defs/summary"
+      "description": "Verbose-only keys, forbidden in a clean_rules report without -verbose.",
+      "properties": {
+        "data": {
+          "properties": {
+            "stores": {
+              "items": {
+                "properties": {
+                  "ruleDetails": {
+                    "properties": {
+                      "categories": {
+                        "items": {
+                          "not": {
+                            "anyOf": [
+                              {
+                                "required": [
+                                  "rules"
+                                ]
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "applicationAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "missingApplicationRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "packageAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "missingPackageIdRules"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "missingPackageFamilyNameRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "packageReferenceAnalysis": {
+                    "$ref": "analyze-rules.schema.json#/$defs/summary/properties/data/properties/stores/items/properties/packageReferenceAnalysis"
+                  },
+                  "userOwnerAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "unresolvedSidRules"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "missingLocalProfileRules"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "duplicateAnalysis": {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "duplicateSets"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "inboundRuleAnalysis": {
+                    "$ref": "analyze-rules.schema.json#/$defs/summary/properties/data/properties/stores/items/properties/inboundRuleAnalysis"
+                  },
+                  "cleanup": {
+                    "properties": {
+                      "diagnostics": {
+                        "items": {
+                          "if": {
+                            "properties": {
+                              "code": {
+                                "const": "missing_package_not_confirmed"
+                              }
+                            }
+                          },
+                          "then": {
+                            "properties": {
+                              "subject": {
+                                "$ref": "common.schema.json#/$defs/packageNotConfirmedRuleIdsBase",
+                                "not": {
+                                  "anyOf": [
+                                    {
+                                      "required": [
+                                        "ruleIds"
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

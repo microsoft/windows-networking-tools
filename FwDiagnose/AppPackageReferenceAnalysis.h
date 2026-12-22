@@ -11,6 +11,7 @@
 
 #include <Windows.h>
 
+#include "AnalysisOutput.h"
 #include "RulePackageIdentity.h"
 
 enum class AppPackageEnumerationStatus : uint8_t
@@ -95,12 +96,15 @@ struct AppPackageRuleInput
 	std::wstring classificationName;
 	std::optional<std::wstring> packageFamilyName;
 	std::optional<std::wstring> packageId;
+	// console display name (empty falls back to classificationName)
+	std::wstring displayName{};
 };
 
 struct AppPackageRuleReference
 {
 	std::optional<std::wstring> ruleId;
 	std::wstring classificationName;
+	std::wstring displayName;
 };
 
 struct AppPackageReferenceCategoryResult
@@ -111,11 +115,12 @@ struct AppPackageReferenceCategoryResult
 
 struct AppPackageReferenceAnalysisResult
 {
-	AppPackageReferenceCategoryResult packageFamilyName{AppPackageReferenceCategory::PackageFamilyName, {}};
+	AppPackageReferenceCategoryResult packageFamilyName{
+	    .category = AppPackageReferenceCategory::PackageFamilyName, .rules = {}};
 	AppPackageReferenceCategoryResult packageIdWithoutFamilyName{
-	    AppPackageReferenceCategory::PackageIdWithoutFamilyName,
-	    {}};
-	AppPackageReferenceCategoryResult packageLikeName{AppPackageReferenceCategory::PackageLikeName, {}};
+	    .category = AppPackageReferenceCategory::PackageIdWithoutFamilyName, .rules = {}};
+	AppPackageReferenceCategoryResult packageLikeName{
+	    .category = AppPackageReferenceCategory::PackageLikeName, .rules = {}};
 };
 
 //
@@ -168,6 +173,38 @@ GetAppPackageRecordsInDisplayOrder(std::span<const AppPackageRecord> records);
 //
 AppPackageReferenceAnalysisResult
 GetAppPackageReferenceAnalysis(std::span<const AppPackageRuleInput> inputs);
+
+//
+// PrintAppPackageReferenceRuleLines
+//
+// Formats the verbose per-rule lines for one package-reference category:
+//   "     <escaped name or (no Rule Name)> (RuleId: <escaped id or (none)>)\n"
+//
+// Parameters:
+//   category [in] - the package-reference category whose rules to format
+//
+// Returns:
+//   One indented line per rule, in category order.
+//
+std::wstring
+PrintAppPackageReferenceRuleLines(const AppPackageReferenceCategoryResult& category);
+
+//
+// PrintAppPackageReferenceLines
+//
+// Formats the two folded package-reference count lines appended to the app-package summary (the
+// package_id_without_family_name and package_like_name categories), with per-rule lines under each when
+// output is AnalysisOutput::Verbose.
+//
+// Parameters:
+//   analysis [in] - the package-reference classification result
+//   output   [in] - Summary prints counts only; Verbose adds each matching rule under its count line
+//
+// Returns:
+//   The formatted console lines.
+//
+std::wstring
+PrintAppPackageReferenceLines(const AppPackageReferenceAnalysisResult& analysis, AnalysisOutput output);
 
 //
 // GetAppPackageInventoryStatusName

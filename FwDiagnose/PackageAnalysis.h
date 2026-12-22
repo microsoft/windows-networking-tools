@@ -6,12 +6,17 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <istream>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <Windows.h>
 
 #include "AnalysisOutput.h"
+#include "AppPackageReferenceAnalysis.h"
 #include "NormalizedFirewallRule.h"
+#include "RuleDeletion.h"
 #include "RulePackageIdentity.h"
 
 enum class PackageReference : uint8_t
@@ -64,11 +69,14 @@ struct PackageAnalysis
 	PCWSTR packagesLoadOperation{};
 	size_t packageIdRuleCount{};
 	size_t packageFamilyNameRuleCount{};
+	// missing package-family-name rules whose name has the MSIX package family name shape (<Name>_<PublisherId>)
+	size_t missingPackageFamilyNameShapeRuleCount{};
 	// true when a counted rule with a package family name has no package ID because its derivation failed
 	bool packageIdFailed{false};
 	// in rule order; a rule missing both its package ID and its package family name appears twice
 	std::vector<PackageRuleFinding> missingPackageRules;
-	// installed packages whose app-container SID could not be derived; empty when the packages were not loaded
+	// installed packages whose app-container SID could not be derived from the family name; empty when the packages
+	// were not loaded
 	std::vector<AppContainerSidFailure> sidFailures;
 
 	size_t
@@ -90,9 +98,41 @@ struct PackageLookups
 	std::function<bool(const NormalizedString& packageFamilyName)> packageFamilyNameExists;
 };
 
+// returns true when name has the MSIX package family name shape <Name>_<PublisherId>
+bool
+IsPackageFamilyNameShape(std::wstring_view name) noexcept;
+
+enum class PackageInstallCheck : uint8_t
+{
+	NotInstalled,
+	Installed,
+	CheckFailed
+};
+
+struct AppContainerEntry
+{
+	std::wstring name;
+	std::wstring sid;
+	std::wstring userSid;
+};
+
+// returns true when any entry matches packageFamilyName (case-insensitive ordinal) or derivedAppContainerSid
+bool
+IsLiveAppContainer(
+    std::wstring_view packageFamilyName,
+    std::wstring_view derivedAppContainerSid,
+    const std::vector<AppContainerEntry>& containers) noexcept;
+
+// the console line for flagged package-family-name rules withheld from deletion; empty when none were withheld
+std::wstring
+PrintPackageNotConfirmed(const std::optional<PackageNotConfirmed>& notConfirmed);
+
+using AppContainerCoverageProbe = std::function<AppContainerCoverage(HRESULT&)>;
+using PackageInstalledCheck = std::function<PackageInstallCheck(const NormalizedString& packageFamilyName)>;
+
 // sets missing_package_id and missing_package_family_name on the rules whose package is not installed;
-// sidFailures are the installed packages whose app-container SID could not be derived, kept only when the
-// packages were loaded
+// sidFailures are the installed packages whose app-container SID could not be derived from the family name
+// (full-name failures are dropped), kept only when the packages were loaded
 PackageAnalysis
 AnalyzePackageRules(
     std::vector<NormalizedFirewallRule>& rules,
@@ -101,4 +141,17 @@ AnalyzePackageRules(
     std::vector<AppContainerSidFailure>&& sidFailures);
 
 std::wstring
-PrintPackageAnalysis(const PackageAnalysis& analysis, AnalysisOutput output);
+PrintPackageAnalysis(
+    const PackageAnalysis& analysis,
+    AnalysisOutput output,
+    const AppPackageReferenceAnalysisResult* referenceAnalysis = nullptr);
+
+void
+DeleteMissingPackageRules(
+    std::vector<NormalizedFirewallRule>& rules,
+    HRESULT packagesLoadResult,
+    const AppContainerCoverageProbe& getAppContainerCoverage,
+    const PackageInstalledCheck& checkInstalled,
+    std::wistream& input,
+    const DeleteFirewallRuleFunction& deleteRule,
+    StoreCleanup& cleanup);

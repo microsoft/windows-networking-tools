@@ -25,6 +25,27 @@ StoreAllowsOnlyReadAccess(FW_STORE_TYPE store_type) noexcept
 }
 
 //
+// GetReadOnlyStoreNote
+//
+// Builds the note printed under a read-only store's banner in -analyze-rules, explaining that
+// -clean-rules does not delete rules from the store.
+//
+// Parameters:
+//   storeTypeString [in] - the display name of the policy store (nullptr is treated as empty)
+//
+// Returns:
+//   The two-line note, ending with a line feed.
+//
+std::wstring
+GetReadOnlyStoreNote(PCSTR storeTypeString)
+{
+	return wil::str_printf<std::wstring>(
+	    L"  NOTE: The %hs Firewall Policy Store cannot be modified locally.\n"
+	    L"        -clean-rules does not delete rules from this store, so the findings below remain after it runs.\n",
+	    storeTypeString != nullptr ? storeTypeString : "");
+}
+
+//
 // StoreFailedToLoad
 //
 // Parameters:

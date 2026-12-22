@@ -14,23 +14,23 @@ ApplicationRuleFinding
 MakeFinding(const NormalizedFirewallRule& rule, ApplicationFindingReason reason)
 {
 	return {
-	    rule.fw_rule->wszRuleId,
-	    rule.fw_rule->wszName,
-	    rule.fw_rule->wszLocalApplication,
-	    reason,
-	    reason == ApplicationFindingReason::EnvironmentExpansionFailed ? rule.local_application_expand_error
-	                                                                   : rule.local_application_lookup_error,
-	    rule.GetRuleNameForConsole(),
-	    rule.local_application_failure_string.c_str(),
-	    rule.package_identity,
-	    rule.rule_text};
+	    .ruleId = rule.fw_rule->wszRuleId,
+	    .name = rule.fw_rule->wszName,
+	    .application = rule.fw_rule->wszLocalApplication,
+	    .reason = reason,
+	    .error = reason == ApplicationFindingReason::EnvironmentExpansionFailed ? rule.local_application_expand_error
+	                                                                            : rule.local_application_lookup_error,
+	    .displayName = rule.GetRuleNameForConsole(),
+	    .failureText = rule.local_application_failure_string.c_str(),
+	    .packageIdentity = rule.package_identity,
+	    .ruleText = rule.rule_text};
 }
 
 std::wstring
 Widen(PCSTR text)
 {
 	// failure text is ASCII
-	return std::wstring(text, text + strlen(text));
+	return {text, text + strlen(text)};
 }
 } // namespace
 
@@ -235,8 +235,7 @@ DeleteMissingAppRules(
 		}
 		else
 		{
-			const auto response = PromptForDeletion(RuleDeletionPrompt, input);
-			switch (response)
+			switch (const auto response = PromptForDeletion(RuleDeletionPrompt, input))
 			{
 			case PromptResponse::Yes:
 				// continue to delete this rule

@@ -188,11 +188,19 @@ enum class ResultStatusRule : uint8_t
 	Recorded
 };
 
+// the two command families supported under -json; they cannot be mixed in one run
+enum class JsonCommandFamily : uint8_t
+{
+	Report,
+	EventCapture
+};
+
 struct JsonCommandTraits
 {
 	PCWSTR name;
 	// the command-line argument; nullptr for Shields Up, whose arguments IsShieldsCommand matches
 	PCWSTR argument;
+	JsonCommandFamily family;
 	ResultData data;
 	ResultStatusRule statusRule;
 	// the data member that holds the command's app-package inventory, or nullptr
@@ -205,54 +213,73 @@ struct JsonCommandTraits
 };
 
 inline constexpr PCSTR c_packageCommandExclusive =
-    "App-package JSON commands cannot be combined with another report command.";
+    "-list-app-packages JSON cannot be combined with another report command.";
 
 // indexed by JsonCommand; InitializeProfileJsonReport checks the exclusive commands in this order
 inline constexpr JsonCommandTraits c_jsonCommands[]{
-    {L"analyze_rules",
-     L"-analyze-rules",
-     ResultData::ProfilesAndStores,
-     ResultStatusRule::CollectedData,
-     nullptr,
-     nullptr,
-     nullptr},
-    {L"clean_rules",
-     L"-clean-rules",
-     ResultData::ProfilesAndStores,
-     ResultStatusRule::CollectedData,
-     nullptr,
-     nullptr,
-     nullptr},
-    {L"analyze_inbound_rules",
-     L"-analyze-inbound-rules",
-     ResultData::Stores,
-     ResultStatusRule::CollectedData,
-     nullptr,
-     nullptr,
-     nullptr},
-    {L"list_app_packages",
-     L"-list-app-packages",
-     ResultData::None,
-     ResultStatusRule::Recorded,
-     L"inventory",
-     nullptr,
-     c_packageCommandExclusive},
-    {L"analyze_app_package_rules",
-     L"-analyze-app-package-rules",
-     ResultData::Stores,
-     ResultStatusRule::Recorded,
-     L"appPackageInventory",
-     nullptr,
-     c_packageCommandExclusive},
-    {L"analyze_wfp",
-     L"-analyze-wfp",
-     ResultData::None,
-     ResultStatusRule::Recorded,
-     nullptr,
-     L"collection",
-     "-analyze-wfp JSON cannot be combined with another report command."},
-    {L"shields_up_change", nullptr, ResultData::Profiles, ResultStatusRule::Recorded, nullptr, L"change", nullptr}};
-static_assert(std::size(c_jsonCommands) == static_cast<size_t>(JsonCommand::ShieldsUpChange) + 1);
+    {.name = L"analyze_rules",
+     .argument = L"-analyze-rules",
+     .family = JsonCommandFamily::Report,
+     .data = ResultData::ProfilesAndStores,
+     .statusRule = ResultStatusRule::CollectedData,
+     .inventoryKey = nullptr,
+     .completingMember = nullptr,
+     .exclusiveMessage = nullptr},
+    {.name = L"clean_rules",
+     .argument = L"-clean-rules",
+     .family = JsonCommandFamily::Report,
+     .data = ResultData::ProfilesAndStores,
+     .statusRule = ResultStatusRule::CollectedData,
+     .inventoryKey = nullptr,
+     .completingMember = nullptr,
+     .exclusiveMessage = nullptr},
+    {.name = L"list_app_packages",
+     .argument = L"-list-app-packages",
+     .family = JsonCommandFamily::Report,
+     .data = ResultData::None,
+     .statusRule = ResultStatusRule::Recorded,
+     .inventoryKey = L"inventory",
+     .completingMember = nullptr,
+     .exclusiveMessage = c_packageCommandExclusive},
+    {.name = L"analyze_wfp",
+     .argument = L"-analyze-wfp",
+     .family = JsonCommandFamily::Report,
+     .data = ResultData::None,
+     .statusRule = ResultStatusRule::Recorded,
+     .inventoryKey = nullptr,
+     .completingMember = L"collection",
+     .exclusiveMessage = "-analyze-wfp JSON cannot be combined with another report command."},
+    {.name = L"shields_up_change",
+     .argument = nullptr,
+     .family = JsonCommandFamily::Report,
+     .data = ResultData::Profiles,
+     .statusRule = ResultStatusRule::Recorded,
+     .inventoryKey = nullptr,
+     .completingMember = L"change",
+     .exclusiveMessage = nullptr},
+    {.name = L"wfp_events",
+     .argument = L"-wfp-events",
+     .family = JsonCommandFamily::EventCapture,
+     .data = ResultData::None,
+     .statusRule = ResultStatusRule::Recorded,
+     .inventoryKey = nullptr,
+     .completingMember = L"capture",
+     .exclusiveMessage = nullptr},
+    {.name = L"tcpip_events",
+     .argument = L"-tcpip-events",
+     .family = JsonCommandFamily::EventCapture,
+     .data = ResultData::None,
+     .statusRule = ResultStatusRule::Recorded,
+     .inventoryKey = nullptr,
+     .completingMember = L"capture",
+     .exclusiveMessage = nullptr}};
+static_assert(std::size(c_jsonCommands) == static_cast<size_t>(JsonCommand::TcpipEvents) + 1);
+
+std::wstring
+PrettifyJson(const IJsonValue& value, size_t depth = 0);
+
+std::wstring
+SerializeCompactJson(const IJsonValue& value);
 
 inline const JsonCommandTraits&
 Traits(JsonCommand command) noexcept
@@ -504,24 +531,24 @@ ProfilePropertyDiagnostic(const FirewallProfileDiagnostic& recorded, const JsonV
 		subject.SetNamedValue(L"sourceProperty", String(recorded.sourceProperty));
 	}
 	return {
-	    unknownValue ? DiagnosticSeverity::Warning : DiagnosticSeverity::Error,
-	    unknownValue ? L"unknown_policy_value" : L"policy_property_read_failed",
-	    recorded.message,
-	    recorded.operation,
-	    subject,
-	    unknownValue ? DiagnosticError::Omitted() : DiagnosticError::Of(recorded.error)};
+	    .severity = unknownValue ? DiagnosticSeverity::Warning : DiagnosticSeverity::Error,
+	    .code = unknownValue ? L"unknown_policy_value" : L"policy_property_read_failed",
+	    .message = recorded.message,
+	    .operation = recorded.operation,
+	    .subject = subject,
+	    .error = unknownValue ? DiagnosticError::Omitted() : DiagnosticError::Of(recorded.error)};
 }
 
 inline JsonDiagnostic
 FirewallProfileCollectionFailed(HRESULT error, PCWSTR operation, std::wstring message)
 {
 	return {
-	    DiagnosticSeverity::Error,
-	    L"firewall_profile_collection_failed",
-	    std::move(message),
-	    operation,
-	    JsonSubject({{L"property", String(L"firewallProfiles")}}),
-	    DiagnosticError::Of(error)};
+	    .severity = DiagnosticSeverity::Error,
+	    .code = L"firewall_profile_collection_failed",
+	    .message = std::move(message),
+	    .operation = operation,
+	    .subject = JsonSubject({{L"property", String(L"firewallProfiles")}}),
+	    .error = DiagnosticError::Of(error)};
 }
 
 //
@@ -538,12 +565,12 @@ inline JsonDiagnostic
 RunInterrupted(HRESULT error, PCWSTR step, std::wstring message)
 {
 	return {
-	    DiagnosticSeverity::Error,
-	    L"run_interrupted",
-	    std::move(message),
-	    step,
-	    JsonSubject({{L"property", String(L"run")}}),
-	    DiagnosticError::Of(error)};
+	    .severity = DiagnosticSeverity::Error,
+	    .code = L"run_interrupted",
+	    .message = std::move(message),
+	    .operation = step,
+	    .subject = JsonSubject({{L"property", String(L"run")}}),
+	    .error = DiagnosticError::Of(error)};
 }
 
 //
@@ -560,12 +587,13 @@ inline JsonDiagnostic
 PackageIdNotDerived(std::wstring_view packageFamilyName, PCWSTR operation, HRESULT error)
 {
 	return {
-	    DiagnosticSeverity::Warning,
-	    L"package_id_not_derived",
-	    L"The package ID (app-container SID) could not be derived from the rule's package family name.",
-	    operation,
-	    JsonSubject({{L"property", String(L"packageId")}, {L"packageFamilyName", String(packageFamilyName)}}),
-	    DiagnosticError::Of(error)};
+	    .severity = DiagnosticSeverity::Warning,
+	    .code = L"package_id_not_derived",
+	    .message = L"The package ID (app-container SID) could not be derived from the rule's package family name.",
+	    .operation = operation,
+	    .subject =
+	        JsonSubject({{L"property", String(L"packageId")}, {L"packageFamilyName", String(packageFamilyName)}}),
+	    .error = DiagnosticError::Of(error)};
 }
 
 //
@@ -583,12 +611,14 @@ inline JsonDiagnostic
 LocalUserOwnerNotResolved(std::wstring_view localUserOwnerSid, PCWSTR operation, HRESULT error)
 {
 	return {
-	    DiagnosticSeverity::Warning,
-	    L"local_user_owner_not_resolved",
-	    L"The rule owner's account name could not be looked up because of an error; the rule owner was not checked.",
-	    operation,
-	    JsonSubject({{L"property", String(L"localUserOwner")}, {L"localUserOwnerSid", String(localUserOwnerSid)}}),
-	    DiagnosticError::Of(error)};
+	    .severity = DiagnosticSeverity::Warning,
+	    .code = L"local_user_owner_not_resolved",
+	    .message = L"The rule owner's account name could not be looked up because of an error; the rule owner was not "
+	               L"checked.",
+	    .operation = operation,
+	    .subject =
+	        JsonSubject({{L"property", String(L"localUserOwner")}, {L"localUserOwnerSid", String(localUserOwnerSid)}}),
+	    .error = DiagnosticError::Of(error)};
 }
 
 //
@@ -636,12 +666,12 @@ RuleTextNotResolved(RuleTextField field, const RuleTextResolution& resolution)
 	}
 
 	return {
-	    DiagnosticSeverity::Warning,
-	    GetRuleTextFailureCode(resolution.failure),
-	    message,
-	    operation,
-	    JsonSubject({{L"property", String(field == RuleTextField::Name ? L"name" : L"description")}}),
-	    DiagnosticError::IfFailed(resolution.error)};
+	    .severity = DiagnosticSeverity::Warning,
+	    .code = GetRuleTextFailureCode(resolution.failure),
+	    .message = message,
+	    .operation = operation,
+	    .subject = JsonSubject({{L"property", String(field == RuleTextField::Name ? L"name" : L"description")}}),
+	    .error = DiagnosticError::IfFailed(resolution.error)};
 }
 
 // { "status": status, "diagnostic": {...} }
@@ -1020,8 +1050,8 @@ RollUpJsonStoreStatus(const JsonObject& store)
 //
 // SetJsonStoreSection
 //
-// Attaches a section, or a failure list, to the store record that WriteFirewallRuleStatusJson (or
-// WriteInboundProfileAnalysisJson) already wrote, then rolls up the store's status.
+// Attaches a section, or a failure list, to the store record that WriteFirewallRuleStatusJson already wrote,
+// then rolls up the store's status.
 //
 // Parameters:
 //   command   [in] - the JSON command the store record belongs to
@@ -1198,12 +1228,13 @@ inline JsonDiagnostic
 FirewallStoreCollectionUnavailable(const FirewallPolicyObjects& policy, std::wstring_view analysisName)
 {
 	return {
-	    DiagnosticSeverity::Error,
-	    L"firewall_store_collection_unavailable",
-	    std::format(L"Rules were not successfully collected for this store; no {} is available.", analysisName),
-	    GetStoreLoadOperation(policy),
-	    JsonSubject({{L"property", String(L"rules")}, {L"store", String(StoreJsonName(policy.store_type))}}),
-	    DiagnosticError::Of(policy.load_result)};
+	    .severity = DiagnosticSeverity::Error,
+	    .code = L"firewall_store_collection_unavailable",
+	    .message =
+	        std::format(L"Rules were not successfully collected for this store; no {} is available.", analysisName),
+	    .operation = GetStoreLoadOperation(policy),
+	    .subject = JsonSubject({{L"property", String(L"rules")}, {L"store", String(StoreJsonName(policy.store_type))}}),
+	    .error = DiagnosticError::Of(policy.load_result)};
 }
 
 //
@@ -1363,9 +1394,8 @@ JsonRuleResultCollectedData(const JsonObject& result)
 //   result  [in] - one entry of the report's results
 //
 // Returns:
-//   list_app_packages: the inventory is written and not failed. analyze_app_package_rules: the inventory is not
-//   failed, or any store is completed or partial. analyze_wfp: the collection is written and not failed.
-//   shields_up_change: the change is written and not failed, or a firewall profile readback was written.
+//   list_app_packages: the inventory is written and not failed. analyze_wfp: the collection is written and not
+//   failed. shields_up_change: the change is written and not failed, or a firewall profile readback was written.
 //
 inline bool
 JsonResultCollectedData(JsonCommand command, const JsonObject& result)
@@ -1385,12 +1415,6 @@ JsonResultCollectedData(JsonCommand command, const JsonObject& result)
 	{
 	case JsonCommand::ListAppPackages:
 		return collected(L"inventory");
-	case JsonCommand::AnalyzeAppPackageRules:
-		if (collected(L"appPackageInventory"))
-		{
-			return true;
-		}
-		return JsonRuleResultCollectedData(result);
 	case JsonCommand::AnalyzeWfp:
 		return collected(L"collection");
 	case JsonCommand::ShieldsUpChange:

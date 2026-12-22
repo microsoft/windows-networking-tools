@@ -45,20 +45,87 @@ GetJsonWfpCalloutObject(const WfpCalloutEntry& callout, bool includeSymbolicName
 		    L"driverNameResolution",
 		    GetJsonResolutionObject(
 		        L"unavailable",
-		        {DiagnosticSeverity::Info,
-		         L"wfp_callout_driver_name_unavailable",
-		         L"The callout rundown did not report a driver name for this callout.",
-		         L"read_callout_driver_names",
-		         JsonSubject(
+		        {.severity = DiagnosticSeverity::Info,
+		         .code = L"wfp_callout_driver_name_unavailable",
+		         .message = L"The callout rundown did not report a driver name for this callout.",
+		         .operation = L"read_callout_driver_names",
+		         .subject = JsonSubject(
 		             {{L"calloutKey", String(GuidToString(callout.calloutKey))},
 		              {L"calloutId", JsonCount(callout.calloutId)}}),
-		         DiagnosticError::Null()}));
+		         .error = DiagnosticError::Null()}));
 	}
+	entry.SetNamedValue(L"driverImagePath", JsonNullable(callout.driverImagePath));
 	entry.SetNamedValue(L"layerKey", String(GuidToString(callout.layerKey)));
 	entry.SetNamedValue(L"layerName", String(winrt::to_hstring(callout.layerName)));
 	entry.SetNamedValue(L"toolClassification", String(GetWfpToolClassification(IsThirdParty(callout))));
 	entry.SetNamedValue(L"enabledFilterCount", JsonCount(callout.enabledFilterCount));
 	entry.SetNamedValue(L"disabledFilterCount", JsonCount(callout.disabledFilterCount));
+	return entry;
+}
+
+JsonObject
+GetJsonWfpCalloutDriverGroupObject(const WfpCalloutDriverGroup& group)
+{
+	const bool isHidden = group.driverName.empty();
+	JsonObject entry;
+	entry.SetNamedValue(L"driverName", JsonNullIfEmpty(group.driverName));
+	entry.SetNamedValue(L"displayName", isHidden ? JsonValue::CreateNullValue() : JsonNullable(group.info.displayName));
+	if (!isHidden && !group.info.displayName.has_value())
+	{
+		const PCWSTR operation = group.info.operation != nullptr ? group.info.operation : L"QueryServiceConfigW";
+		const HRESULT error = FAILED(group.info.error) ? group.info.error : E_FAIL;
+		entry.SetNamedValue(
+		    L"displayNameResolution",
+		    GetJsonResolutionObject(
+		        L"unavailable",
+		        {.severity = DiagnosticSeverity::Info,
+		         .code = L"wfp_callout_driver_display_name_unavailable",
+		         .message = L"The driver's service display name could not be resolved.",
+		         .operation = operation,
+		         .subject = JsonSubject({{L"driverName", String(group.driverName)}}),
+		         .error = DiagnosticError::Of(error)}));
+	}
+	entry.SetNamedValue(
+	    L"driverImagePath",
+	    isHidden ? JsonValue::CreateNullValue() : JsonNullable(group.info.imagePath));
+	if (!isHidden && group.info.imagePath.has_value())
+	{
+		const PCWSTR source = group.info.imagePathSource != nullptr ? group.info.imagePathSource : L"service_config";
+		entry.SetNamedValue(L"driverImagePathSource", String(source));
+	}
+	if (!isHidden && !group.info.imagePath.has_value())
+	{
+		const PCWSTR operation =
+		    group.info.imagePathOperation != nullptr ? group.info.imagePathOperation : L"EnumDeviceDrivers";
+		const HRESULT error =
+		    FAILED(group.info.imagePathError) ? group.info.imagePathError : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+		entry.SetNamedValue(
+		    L"driverImagePathResolution",
+		    GetJsonResolutionObject(
+		        L"unavailable",
+		        {.severity = DiagnosticSeverity::Info,
+		         .code = L"wfp_callout_driver_image_path_unavailable",
+		         .message = L"The driver's image path could not be resolved.",
+		         .operation = operation,
+		         .subject = JsonSubject({{L"driverName", String(group.driverName)}}),
+		         .error = DiagnosticError::Of(error)}));
+	}
+	entry.SetNamedValue(
+	    L"calloutIds",
+	    ToJsonArray(
+	        group.calloutIds,
+	        [](uint32_t calloutId)
+	        {
+		        return JsonCount(calloutId);
+	        }));
+	entry.SetNamedValue(
+	    L"calloutNames",
+	    ToJsonArray(
+	        group.calloutNames,
+	        [](const std::wstring& name)
+	        {
+		        return String(name);
+	        }));
 	return entry;
 }
 
@@ -211,13 +278,13 @@ WfpLoadFailed(PCWSTR objectType, const WfpObjectLoadResult& load)
 	}
 
 	return {
-	    DiagnosticSeverity::Error,
-	    code,
-	    std::move(message),
-	    GetWfpLoadOperation(load),
-	    JsonSubject(
+	    .severity = DiagnosticSeverity::Error,
+	    .code = code,
+	    .message = std::move(message),
+	    .operation = GetWfpLoadOperation(load),
+	    .subject = JsonSubject(
 	        {{L"objectType", String(objectType)}, {L"inventory", String(atStart ? L"unavailable" : L"incomplete")}}),
-	    DiagnosticError::Of(load.error)};
+	    .error = DiagnosticError::Of(load.error)};
 }
 
 // a filter whose callout is not in the collected inventory
@@ -225,20 +292,21 @@ JsonDiagnostic
 ReferencedCalloutUnresolved(const WfpUnresolvedCalloutReference& reference, bool calloutInventoryComplete)
 {
 	return {
-	    DiagnosticSeverity::Warning,
-	    calloutInventoryComplete ? L"referenced_callout_not_found" : L"referenced_callout_not_collected",
-	    calloutInventoryComplete
-	        ? L"A filter references a callout not found in the collected inventory."
-	        : L"A filter references a callout that was not collected; the callout inventory is incomplete, so the "
-	          L"callout may exist.",
-	    L"resolve_callout",
-	    JsonSubject(
+	    .severity = DiagnosticSeverity::Warning,
+	    .code = calloutInventoryComplete ? L"referenced_callout_not_found" : L"referenced_callout_not_collected",
+	    .message =
+	        calloutInventoryComplete
+	            ? L"A filter references a callout not found in the collected inventory."
+	            : L"A filter references a callout that was not collected; the callout inventory is incomplete, so the "
+	              L"callout may exist.",
+	    .operation = L"resolve_callout",
+	    .subject = JsonSubject(
 	        {{L"filterId", String(std::to_wstring(reference.filterId))},
 	         {L"filterKey", String(GuidToString(reference.filterKey))},
 	         {L"filterName", String(reference.filterName)},
 	         {L"calloutKey", String(GuidToString(reference.calloutKey))},
 	         {L"enabled", JsonValue::CreateBooleanValue(!reference.disabled)}}),
-	    DiagnosticError::Null()};
+	    .error = DiagnosticError::Null()};
 }
 
 //
@@ -311,6 +379,12 @@ GetJsonWfpSummaryObject(
 		}
 	}
 
+	JsonArray thirdPartyCalloutDrivers;
+	for (const auto& group : analysis.thirdPartyCalloutDrivers)
+	{
+		thirdPartyCalloutDrivers.Append(GetJsonWfpCalloutDriverGroupObject(group));
+	}
+
 	JsonArray thirdPartySublayers;
 	for (const auto* sublayer : sublayersInJsonOrder)
 	{
@@ -372,6 +446,7 @@ GetJsonWfpSummaryObject(
 	    L"thirdPartyDisabledCalloutFilterCount",
 	    JsonCount(analysis.thirdPartyDisabledCalloutFilterCount));
 	summary.SetNamedValue(L"thirdPartyCallouts", thirdPartyCallouts);
+	summary.SetNamedValue(L"thirdPartyCalloutDrivers", thirdPartyCalloutDrivers);
 	summary.SetNamedValue(L"thirdPartySublayers", thirdPartySublayers);
 	summary.SetNamedValue(L"thirdPartyProviders", thirdPartyProviders);
 	summary.SetNamedValue(L"filters", filters);
@@ -402,22 +477,23 @@ RecordWfpAnalysisFailure(HRESULT error, PCWSTR operation, std::wstring_view mess
 	report.FailResult(JsonCommand::AnalyzeWfp);
 	report.Result(JsonCommand::AnalyzeWfp)
 	    .GetNamedArray(L"diagnostics")
-	    .Append(JsonDiagnostic{
-	        DiagnosticSeverity::Error,
-	        L"firewall_admin_access_denied",
-	        std::wstring{message},
-	        operation,
-	        JsonSubject({{L"property", String(L"firewallPolicy")}}),
-	        DiagnosticError::Of(error)}
-	                .ToJson());
+	    .Append(
+	        JsonDiagnostic{
+	            .severity = DiagnosticSeverity::Error,
+	            .code = L"firewall_admin_access_denied",
+	            .message = std::wstring{message},
+	            .operation = operation,
+	            .subject = JsonSubject({{L"property", String(L"firewallPolicy")}}),
+	            .error = DiagnosticError::Of(error)}
+	            .ToJson());
 }
 
 //
 // WriteWfpAnalysisJson
 //
 // Writes the analyze_wfp result's data from the analysis the console also prints from. The data object is
-// built completely before it replaces the result's empty data, so an exception leaves the result partial
-// (IsJsonResultComplete) rather than completed with half the data.
+// built completely before it replaces the result's empty data, so an exception leaves the data empty, and
+// JsonReport::Finish makes the result failed (JsonResultCollectedData) rather than completed with half the data.
 //
 // Parameters:
 //   analysis [in] - the WFP analysis

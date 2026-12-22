@@ -19,7 +19,7 @@
 
 #include <wil/resource.h>
 
-enum class AppContainerName
+enum class AppContainerName : uint8_t
 {
 	None,
 	SID,
@@ -178,3 +178,12 @@ FindPackageFamilyName(const NormalizedString& package_family_name) noexcept;
 // the installed packages whose app-container SIDs could not be derived, from LoadAllAppPackages
 std::vector<AppContainerSidFailure>
 GetAppContainerSidFailures();
+
+// whether this run has verified, complete, system-wide AppContainer coverage; cached for the run
+AppContainerCoverage
+GetAppContainerCoverage(HRESULT& error) noexcept;
+
+// targeted confirmation across all-users packages, provisioned packages, and live AppContainers;
+// caches only Installed and CheckFailed for the run (never NotInstalled)
+PackageInstallCheck
+CheckPackageFamilyInstalled(const NormalizedString& packageFamilyName) noexcept;

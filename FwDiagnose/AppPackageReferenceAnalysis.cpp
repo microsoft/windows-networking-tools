@@ -4,11 +4,14 @@
 #include "AppPackageReferenceAnalysis.h"
 
 #include <algorithm>
+#include <cwchar>
+#include <format>
 #include <ranges>
 #include <string_view>
 #include <tuple>
 #include <utility>
 
+#include "NormalizedFirewallRule.h"
 #include "NormalizedString.h"
 
 namespace
@@ -25,7 +28,7 @@ namespace
 // Returns:
 //   A negative value, zero, or a positive value according to the ordering.
 //
-static int
+int
 CompareText(std::wstring_view lhs, std::wstring_view rhs)
 {
 	const auto normalizedLhs = NormalizedString::Create(std::wstring(lhs));
@@ -50,7 +53,7 @@ CompareText(std::wstring_view lhs, std::wstring_view rhs)
 // Returns:
 //   true when lhs sorts before rhs.
 //
-static bool
+bool
 AppPackageRecordLess(const AppPackageRecord& lhs, const AppPackageRecord& rhs)
 {
 	if (const auto order = CompareText(lhs.familyName, rhs.familyName); order != 0)
@@ -61,12 +64,11 @@ AppPackageRecordLess(const AppPackageRecord& lhs, const AppPackageRecord& rhs)
 	{
 		return order < 0;
 	}
-	if (const auto leftVersion = std::tie(lhs.version.major, lhs.version.minor, lhs.version.build, lhs.version.revision);
-	    leftVersion !=
-	    std::tie(rhs.version.major, rhs.version.minor, rhs.version.build, rhs.version.revision))
+	if (const auto leftVersion =
+	        std::tie(lhs.version.major, lhs.version.minor, lhs.version.build, lhs.version.revision);
+	    leftVersion != std::tie(rhs.version.major, rhs.version.minor, rhs.version.build, rhs.version.revision))
 	{
-		return leftVersion <
-		       std::tie(rhs.version.major, rhs.version.minor, rhs.version.build, rhs.version.revision);
+		return leftVersion < std::tie(rhs.version.major, rhs.version.minor, rhs.version.build, rhs.version.revision);
 	}
 	if (const auto order = CompareText(lhs.architecture, rhs.architecture); order != 0)
 	{
@@ -97,10 +99,8 @@ GetAppPackageInventoryResult(
 {
 	AppPackageInventoryResult result;
 	result.packages = std::move(records);
-	const bool enumerationFailed =
-	    enumerationStatus == AppPackageEnumerationStatus::Failed || FAILED(enumerationError);
-	result.enumerationError =
-	    enumerationFailed ? FAILED(enumerationError) ? enumerationError : E_UNEXPECTED : S_OK;
+	const bool enumerationFailed = enumerationStatus == AppPackageEnumerationStatus::Failed || FAILED(enumerationError);
+	result.enumerationError = enumerationFailed ? FAILED(enumerationError) ? enumerationError : E_UNEXPECTED : S_OK;
 	result.enumerationOperation = enumerationFailed ? enumerationOperation : nullptr;
 
 	const auto addDiagnostic = [&](std::wstring code,
@@ -112,13 +112,13 @@ GetAppPackageInventoryResult(
 	                               AppContainerSidStep step)
 	{
 		result.diagnostics.push_back(
-		    {std::move(code),
-		     GetAppContainerSidOperation(step),
-		     std::move(subjectProperty),
-		     std::move(packageName),
-		     std::move(message),
-		     error,
-		     severity});
+		    {.code = std::move(code),
+		     .operation = GetAppContainerSidOperation(step),
+		     .subjectProperty = std::move(subjectProperty),
+		     .packageName = std::move(packageName),
+		     .message = std::move(message),
+		     .error = error,
+		     .severity = severity});
 	};
 
 	std::vector<AppPackageRecord*> packagesInDisplayOrder;
@@ -182,13 +182,13 @@ GetAppPackageInventoryResult(
 	if (enumerationFailed)
 	{
 		result.diagnostics.push_back(
-		    {L"app_package_enumeration_failed",
-		     GetAppPackagesLoadOperation(result.enumerationOperation),
-		     L"installedPackages",
-		     {},
-		     L"Installed app packages could not be completely enumerated.",
-		     result.enumerationError,
-		     AppPackageInventoryDiagnosticSeverity::Error});
+		    {.code = L"app_package_enumeration_failed",
+		     .operation = GetAppPackagesLoadOperation(result.enumerationOperation),
+		     .subjectProperty = L"installedPackages",
+		     .packageName = {},
+		     .message = L"Installed app packages could not be completely enumerated.",
+		     .error = result.enumerationError,
+		     .severity = AppPackageInventoryDiagnosticSeverity::Error});
 	}
 
 	if (result.enumerationError == S_OK && !familyNameSidFailure)
@@ -232,7 +232,10 @@ GetAppPackageReferenceAnalysis(std::span<const AppPackageRuleInput> inputs)
 	AppPackageReferenceAnalysisResult result;
 	const auto addRule = [](AppPackageReferenceCategoryResult& category, const AppPackageRuleInput& input)
 	{
-		category.rules.push_back({input.ruleId, input.classificationName});
+		category.rules.push_back(
+		    {.ruleId = input.ruleId,
+		     .classificationName = input.classificationName,
+		     .displayName = input.displayName.empty() ? input.classificationName : input.displayName});
 	};
 
 	for (const auto& input : inputs)
@@ -251,13 +254,16 @@ GetAppPackageReferenceAnalysis(std::span<const AppPackageRuleInput> inputs)
 		}
 	}
 
+	// matches IsOrderedByNameThenId: normalized alphabetical name order, then missing rule ID first, then wcscmp
 	const auto sortRules = [](AppPackageReferenceCategoryResult& category)
 	{
 		std::ranges::sort(
 		    category.rules,
 		    [](const AppPackageRuleReference& lhs, const AppPackageRuleReference& rhs)
 		    {
-			    if (const auto order = CompareText(lhs.classificationName, rhs.classificationName); order != 0)
+			    const auto normalizedLhs = NormalizedString::Create(lhs.classificationName);
+			    const auto normalizedRhs = NormalizedString::Create(rhs.classificationName);
+			    if (const auto order = NormalizedString::AlphabeticalCompare(normalizedLhs, normalizedRhs); order != 0)
 			    {
 				    return order < 0;
 			    }
@@ -265,7 +271,7 @@ GetAppPackageReferenceAnalysis(std::span<const AppPackageRuleInput> inputs)
 			    {
 				    return !lhs.ruleId.has_value();
 			    }
-			    return lhs.ruleId.has_value() && CompareText(*lhs.ruleId, *rhs.ruleId) < 0;
+			    return lhs.ruleId.has_value() && std::wcscmp(lhs.ruleId->c_str(), rhs.ruleId->c_str()) < 0;
 		    });
 	};
 	sortRules(result.packageFamilyName);
@@ -273,6 +279,42 @@ GetAppPackageReferenceAnalysis(std::span<const AppPackageRuleInput> inputs)
 	sortRules(result.packageLikeName);
 
 	return result;
+}
+
+std::wstring
+PrintAppPackageReferenceRuleLines(const AppPackageReferenceCategoryResult& category)
+{
+	std::wstring text;
+	for (const auto& rule : category.rules)
+	{
+		const std::wstring name =
+		    rule.displayName.empty() ? L"(no Rule Name)" : GetEscapedConsoleText(rule.displayName);
+		const std::wstring id =
+		    (rule.ruleId.has_value() && !rule.ruleId->empty()) ? GetEscapedConsoleText(*rule.ruleId) : L"(none)";
+		text += std::format(L"     {} (RuleId: {})\n", name, id);
+	}
+	return text;
+}
+
+std::wstring
+PrintAppPackageReferenceLines(const AppPackageReferenceAnalysisResult& analysis, AnalysisOutput output)
+{
+	std::wstring text;
+	text += std::format(
+	    L"   - count of rules with a package ID and no package family name: {}\n",
+	    analysis.packageIdWithoutFamilyName.rules.size());
+	if (output == AnalysisOutput::Verbose)
+	{
+		text += PrintAppPackageReferenceRuleLines(analysis.packageIdWithoutFamilyName);
+	}
+	text += std::format(
+	    L"   - count of rules with no package ID or package family name but a package-like name: {}\n",
+	    analysis.packageLikeName.rules.size());
+	if (output == AnalysisOutput::Verbose)
+	{
+		text += PrintAppPackageReferenceRuleLines(analysis.packageLikeName);
+	}
+	return text;
 }
 
 PCWSTR

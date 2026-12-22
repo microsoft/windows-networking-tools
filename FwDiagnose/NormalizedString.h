@@ -243,3 +243,8 @@ operator==(const NormalizedString& lhs, const NormalizedString& rhs) noexcept
 {
 	return NormalizedString::StringCompare(lhs, rhs) == 0;
 }
+inline bool
+operator!=(const NormalizedString& lhs, const NormalizedString& rhs) noexcept
+{
+	return NormalizedString::StringCompare(lhs, rhs) != 0;
+}

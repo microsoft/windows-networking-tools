@@ -47,10 +47,27 @@ CleanupReasonName(CleanupReason reason)
 		return L"unresolved_user_owner";
 	case CleanupReason::MissingLocalProfile:
 		return L"missing_local_profile";
+	case CleanupReason::MissingPackageFamilyName:
+		return L"missing_package_family_name";
 	case CleanupReason::Duplicate:
 		return L"duplicate";
 	}
 	THROW_HR_MSG(E_UNEXPECTED, "Unknown cleanup reason.");
+}
+
+PCWSTR
+AppContainerCoverageName(AppContainerCoverage coverage)
+{
+	switch (coverage)
+	{
+	case AppContainerCoverage::NotNeeded:
+		return L"not_needed";
+	case AppContainerCoverage::Complete:
+		return L"complete";
+	case AppContainerCoverage::Unresolved:
+		return L"unresolved";
+	}
+	THROW_HR_MSG(E_UNEXPECTED, "Unknown AppContainer coverage.");
 }
 
 PCWSTR
@@ -372,30 +389,26 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 	if (FAILED(analysis.packagesLoadResult))
 	{
 		section.Fail(
-		    {DiagnosticSeverity::Error,
-		     L"app_packages_not_loaded",
-		     L"Installed app packages could not be loaded, so no rule's package references were checked.",
-		     GetAppPackagesLoadOperation(analysis.packagesLoadOperation),
-		     JsonSubject({{L"property", String(L"installedPackages")}}),
-		     DiagnosticError::Of(analysis.packagesLoadResult)});
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"app_packages_not_loaded",
+		     .message = L"Installed app packages could not be loaded, so no rule's package references were checked.",
+		     .operation = GetAppPackagesLoadOperation(analysis.packagesLoadOperation),
+		     .subject = JsonSubject({{L"property", String(L"installedPackages")}}),
+		     .error = DiagnosticError::Of(analysis.packagesLoadResult)});
 		section.WriteTo(command, policy.store_type, L"packageAnalysis");
 		return;
 	}
 
 	// a package whose SID could not be derived from its family name cannot be matched to the rules that name
-	// it by package ID; a full-name failure is informational, because rules use the family-name SID
-	if (analysis.packageIdFailed || std::ranges::any_of(
-	                                    analysis.sidFailures,
-	                                    [](const AppContainerSidFailure& failure)
-	                                    {
-		                                    return failure.kind == PackageNameKind::FamilyName;
-	                                    }))
+	// it by package ID
+	if (analysis.packageIdFailed || !analysis.sidFailures.empty())
 	{
 		section.MarkPartial();
 	}
 
 	section.SetCount(L"packageIdRuleCount", analysis.packageIdRuleCount);
 	section.SetCount(L"packageFamilyNameRuleCount", analysis.packageFamilyNameRuleCount);
+	section.SetCount(L"missingPackageFamilyNameShapeRuleCount", analysis.missingPackageFamilyNameShapeRuleCount);
 	const auto addMissingRules = [&](PackageReference reference, PCWSTR countKey, PCWSTR listKey, PCWSTR packageKey)
 	{
 		section.AddCountedList(
@@ -423,19 +436,15 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 
 	for (const auto& failure : analysis.sidFailures)
 	{
-		const bool familyName = failure.kind == PackageNameKind::FamilyName;
 		section.AddDiagnostic(
-		    {familyName ? DiagnosticSeverity::Error : DiagnosticSeverity::Info,
-		     L"app_container_sid_not_derived",
-		     familyName ? L"The app-container SID could not be derived from this installed package's family name, so "
-		                  L"rules naming it by package ID are reported as referencing a missing package."
-		                : L"The app-container SID could not be derived from this installed package's full name. Rules "
-		                  L"use the family-name SID, so this does not affect the analysis.",
-		     GetAppContainerSidOperation(failure.step),
-		     JsonSubject(
-		         {{L"property", String(L"installedPackages")},
-		          {familyName ? L"packageFamilyName" : L"packageFullName", String(failure.packageName)}}),
-		     DiagnosticError::Of(failure.error)});
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"app_container_sid_not_derived",
+		     .message = L"The app-container SID could not be derived from this installed package's family name, so "
+		                L"rules naming it by package ID are reported as referencing a missing package.",
+		     .operation = GetAppContainerSidOperation(failure.step),
+		     .subject = JsonSubject(
+		         {{L"property", String(L"installedPackages")}, {L"packageFamilyName", String(failure.packageName)}}),
+		     .error = DiagnosticError::Of(failure.error)});
 	}
 
 	section.WriteTo(command, policy.store_type, L"packageAnalysis");
@@ -480,13 +489,15 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 			auto subject = localProfilesSubject();
 			subject.SetNamedValue(L"localProfileSid", String(failure.sid));
 			section.AddDiagnostic(
-			    {DiagnosticSeverity::Info,
-			     L"local_profile_name_not_resolved",
-			     L"The local profile's ProfileList key did not resolve to an account name; a rule owner whose account "
-			     L"name resolved and that matches localProfileSid is not reported as missing a local profile.",
-			     GetUserOwnerLookupApiName(failure.step),
-			     subject,
-			     DiagnosticError::Of(failure.error)});
+			    {.severity = DiagnosticSeverity::Info,
+			     .code = L"local_profile_name_not_resolved",
+			     .message =
+			         L"The local profile's ProfileList key did not resolve to an account name; a rule owner whose "
+			         L"account name resolved and that matches localProfileSid is not reported as missing a local "
+			         L"profile.",
+			     .operation = GetUserOwnerLookupApiName(failure.step),
+			     .subject = subject,
+			     .error = DiagnosticError::Of(failure.error)});
 		}
 		break;
 	}
@@ -495,13 +506,13 @@ WriteUserOwnerAnalysisJson(const FirewallPolicyObjects& policy, const UserOwnerA
 		section.Set(L"localProfileCheck", String(L"failed"));
 		section.Set(L"missingLocalProfileRulesRecreated", JsonValue::CreateBooleanValue(true));
 		section.AddDiagnostic(
-		    {DiagnosticSeverity::Error,
-		     L"local_profiles_not_read",
-		     L"The local profile list could not be read from the registry, so no rule owner was checked for a local "
-		     L"profile.",
-		     GetLocalProfilesReadOperation(analysis.localProfilesReadOperation),
-		     localProfilesSubject(),
-		     DiagnosticError::Of(analysis.localProfilesReadResult)});
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"local_profiles_not_read",
+		     .message = L"The local profile list could not be read from the registry, so no rule owner was checked for "
+		                L"a local profile.",
+		     .operation = GetLocalProfilesReadOperation(analysis.localProfilesReadOperation),
+		     .subject = localProfilesSubject(),
+		     .error = DiagnosticError::Of(analysis.localProfilesReadResult)});
 		break;
 	}
 	}
@@ -586,12 +597,12 @@ WriteFilterRankingsJson(const FirewallPolicyObjects& policy, const FilterRanking
 	if (FAILED(rankings.filtersLoadResult))
 	{
 		section.Fail(
-		    {DiagnosticSeverity::Error,
-		     L"wfp_filters_not_loaded",
-		     L"The WFP filters could not be read, so no rule was ranked by filter count.",
-		     GetFiltersLoadOperation(rankings),
-		     JsonSubject({{L"property", String(L"wfpFilters")}}),
-		     DiagnosticError::Of(rankings.filtersLoadResult)});
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"wfp_filters_not_loaded",
+		     .message = L"The WFP filters could not be read, so no rule was ranked by filter count.",
+		     .operation = GetFiltersLoadOperation(rankings),
+		     .subject = JsonSubject({{L"property", String(L"wfpFilters")}}),
+		     .error = DiagnosticError::Of(rankings.filtersLoadResult)});
 		section.WriteTo(command, policy.store_type, L"filterRankings");
 		return;
 	}
@@ -680,43 +691,50 @@ WriteDuplicateAnalysisJson(const FirewallPolicyObjects& policy, const DuplicateA
 }
 
 //
-// WriteInboundStoreUnavailableJson
+// WriteUserAnalysisJson
 //
-// Writes the record of a store whose rules could not be loaded (other than a store that is not present),
-// which -analyze-inbound-rules does not analyze: status not_collected or failed, a
-// firewall_store_collection_unavailable diagnostic, and no inboundRuleAnalysis. Does nothing when JSON
-// output is not enabled.
+// Adds userAnalysis to the store's record in the JSON report: the per-target counts and local-user
+// authorization count across all rules in the store. Does nothing when JSON output is not enabled.
 //
 // Parameters:
-//   policy  [in] - the store that failed to load
-//   command [in] - the JSON command the store record belongs to, JsonCommand::AnalyzeInboundRules
+//   policy   [in] - the store whose record WriteFirewallRuleStatusJson already wrote
+//   analysis [in] - the result of AnalyzeRuleTargets for the store's rules
+//   command  [in] - the JSON command the store record belongs to, e.g. JsonCommand::AnalyzeRules
 //
 void
-WriteInboundStoreUnavailableJson(const FirewallPolicyObjects& policy, JsonCommand command)
+WriteUserAnalysisJson(const FirewallPolicyObjects& policy, const RuleTargetAnalysis& analysis, JsonCommand command)
 {
 	if (!ProfileJsonReportEnabled())
 	{
 		return;
 	}
 
-	const auto store = NewJsonStoreRecord(policy);
-	store.SetNamedValue(L"diagnostics", JsonArray{});
-	SetJsonStoreLoadFailure(store, policy, L"inbound rule analysis");
-	JsonReport::Active().AppendStore(command, store);
+	const auto targetCount = [&analysis](InboundRuleTarget target) noexcept
+	{
+		return analysis.targetRuleCounts[static_cast<size_t>(target)];
+	};
+
+	SectionWriter section;
+	section.SetCount(L"ruleCount", analysis.ruleCount);
+	section.SetCount(L"applicationRuleCount", targetCount(InboundRuleTarget::Application));
+	section.SetCount(L"systemRuleCount", targetCount(InboundRuleTarget::System));
+	section.SetCount(L"serviceRuleCount", targetCount(InboundRuleTarget::Service));
+	section.SetCount(L"noApplicationOrServiceRuleCount", targetCount(InboundRuleTarget::NoApplicationOrService));
+	section.SetCount(L"localUserRuleCount", analysis.localUserRuleCount);
+	section.WriteTo(command, policy.store_type, L"userAnalysis");
 }
 
 //
 // WriteInboundProfileAnalysisJson
 //
-// Writes the store's record with its inboundRuleAnalysis section: the same groups and counts the console
-// prints, and for verbose reports the same rule lists with the same rule contents and matches. A store
-// that is not present has status not_present, no diagnostic, and a section with zero counts. Does nothing
+// Adds inboundRuleAnalysis to the store's record in the JSON report: the same groups and counts the console
+// prints, and for verbose reports the same rule lists with the same rule contents and matches. Does nothing
 // when JSON output is not enabled.
 //
 // Parameters:
-//   policy   [in] - the store the analysis is for
+//   policy   [in] - the store whose record WriteFirewallRuleStatusJson already wrote
 //   analysis [in] - the result of AnalyzeInboundProfiles for the store's rules
-//   command  [in] - the JSON command the store record belongs to, JsonCommand::AnalyzeInboundRules
+//   command  [in] - the JSON command the store record belongs to, e.g. JsonCommand::AnalyzeRules
 //
 void
 WriteInboundProfileAnalysisJson(
@@ -863,16 +881,7 @@ WriteInboundProfileAnalysisJson(
 		    return groupEntry;
 	    });
 
-	const auto store = NewJsonStoreRecord(policy);
-	store.SetNamedValue(L"inboundRuleAnalysis", section.Finish());
-	// a store that is not present has no rules: the analysis above reports zero counts
-	SetJsonStatus(
-	    store,
-	    policy.load_result == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ? JsonStatus::NotPresent
-	                                                                   : JsonStatus::Completed);
-	store.SetNamedValue(L"diagnostics", JsonArray{});
-	RollUpJsonStoreStatus(store);
-	JsonReport::Active().AppendStore(command, store);
+	section.WriteTo(command, policy.store_type, L"inboundRuleAnalysis");
 }
 
 //
@@ -966,7 +975,8 @@ WritePropertyFailuresJson(
 //   interruption [in] - S_OK when every deletion phase ran; otherwise the error that stopped the store,
 //                       which marks the section partial
 //
-// The section is the same with and without -verbose.
+// The section is the same with and without -verbose, except that a missing_package_not_confirmed diagnostic's
+// subject includes ruleIds only when -verbose is set.
 //
 void
 WriteCleanupJson(
@@ -1060,6 +1070,11 @@ WriteCleanupJson(
 		section.MarkPartial();
 	}
 	section.Set(L"counts", GetJsonCleanupCountsObject(counts));
+	if (cleanup.remainingDuplicates.has_value())
+	{
+		section.SetCount(L"remainingDuplicateSetCount", cleanup.remainingDuplicates->setCount);
+		section.SetCount(L"remainingDuplicateRuleCount", cleanup.remainingDuplicates->ruleCount);
+	}
 	section.AddList(
 	    L"actions",
 	    ListOutput::Always,
@@ -1080,7 +1095,7 @@ WriteCleanupJson(
 			    {
 				    entry.SetNamedValue(L"application", JsonNullable(record.application));
 			    }
-			    else
+			    else if (action.reason != CleanupReason::MissingPackageFamilyName)
 			    {
 				    entry.SetNamedValue(L"localUserOwnerSid", JsonNullable(record.localUserOwnerSid));
 			    }
@@ -1090,15 +1105,43 @@ WriteCleanupJson(
 		    entry.SetNamedValue(L"approvalSource", ApprovalSourceValue(action.approvalSource));
 		    return entry;
 	    });
+	if (cleanup.packageNotConfirmed.has_value() && cleanup.packageNotConfirmed->ruleCount > 0)
+	{
+		const auto& notConfirmed = *cleanup.packageNotConfirmed;
+		auto subject = JsonSubject(
+		    {{L"property", String(L"cleanup")},
+		     {L"ruleCount", JsonCount(notConfirmed.ruleCount)},
+		     {L"coverage", String(AppContainerCoverageName(notConfirmed.coverage))}});
+		if (section.Verbose())
+		{
+			subject.SetNamedValue(
+			    L"ruleIds",
+			    ToJsonArray(
+			        notConfirmed.ruleIds,
+			        [](const std::optional<std::wstring>& ruleId)
+			        {
+				        return JsonNullable(ruleId);
+			        }));
+		}
+		section.AddDiagnostic(
+		    {.severity = DiagnosticSeverity::Info,
+		     .code = L"missing_package_not_confirmed",
+		     .message =
+		         L"Some rules flagged by package analysis were not offered for deletion because their package family "
+		         L"name could not be confirmed as a package that is not installed.",
+		     .operation = L"delete_missing_package_rules",
+		     .subject = subject,
+		     .error = DiagnosticError::IfFailed(notConfirmed.coverageError)});
+	}
 	if (FAILED(interruption))
 	{
 		section.AddDiagnostic(
-		    {DiagnosticSeverity::Error,
-		     L"cleanup_interrupted",
-		     L"An error stopped the cleanup of this store; the actions taken before it are listed.",
-		     L"clean_rules",
-		     JsonSubject({{L"property", String(L"cleanup")}}),
-		     DiagnosticError::Of(interruption)});
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"cleanup_interrupted",
+		     .message = L"An error stopped the cleanup of this store; the actions taken before it are listed.",
+		     .operation = L"clean_rules",
+		     .subject = JsonSubject({{L"property", String(L"cleanup")}}),
+		     .error = DiagnosticError::Of(interruption)});
 	}
 	section.WriteTo(command, policy.store_type, L"cleanup");
 
@@ -1184,12 +1227,13 @@ WriteStoreInterruptedJson(
 	}
 	const auto diagnostic =
 	    JsonDiagnostic{
-	        DiagnosticSeverity::Error,
-	        L"store_analysis_interrupted",
-	        std::move(message),
-	        step,
-	        JsonSubject({{L"property", String(L"store")}, {L"store", String(StoreJsonName(policy.store_type))}}),
-	        DiagnosticError::Of(error)}
+	        .severity = DiagnosticSeverity::Error,
+	        .code = L"store_analysis_interrupted",
+	        .message = std::move(message),
+	        .operation = step,
+	        .subject =
+	            JsonSubject({{L"property", String(L"store")}, {L"store", String(StoreJsonName(policy.store_type))}}),
+	        .error = DiagnosticError::Of(error)}
 	        .ToJson();
 
 	auto store = JsonReport::Active().FindStore(command, policy.store_type);

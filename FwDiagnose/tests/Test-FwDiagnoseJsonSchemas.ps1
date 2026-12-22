@@ -1,22 +1,42 @@
 #Requires -Version 7.4
+
 <#
 .SYNOPSIS
-Checks the FwDiagnose JSON schemas and validates JSON reports against them.
+Checks the FwDiagnose JSON schemas and validates JSON reports and JSONL event streams against them.
 
 .DESCRIPTION
-Runs the steps of JSON-OUTPUT-PLAN batch 4 (schemas):
-  1. Lint each schema in -SchemaPath and the coverage manifest -ManifestPath.
-  2. Bundle the schemas in memory, because Test-Json does not resolve a $ref to another file offline.
-  3. Run -TestExe with FWDIAGNOSE_JSON_CAPTURE_DIR set (or read -CapturePath) and validate its captures:
-     conformance captures against the full schema, helper captures against the envelope only.
-  4. Validate every *.json under -ReportPath (real reports) against the full schema.
-  5. Check that mutated copies of the conformance captures are rejected.
-  6. Check what the schemas cannot express: every results[].command is in run.requestedCommands.
-  7. Check that every coverage predicate in the manifest is met by a conformance capture. Real reports never count.
+Purpose:
+    Standalone validation runner (not intended to be dot-sourced) for FwDiagnose JSON schemas, synthetic
+    conformance/helper report captures, real JSON reports (-ReportPath), live event JSON Lines streams
+    (-JsonLinesPath), and optional black-box self-testing (-SelfTest). Runs these steps (TESTING-PLAN.md,
+    "JSON schemas"):
+      1. Lint each schema in -SchemaPath and the coverage manifest -ManifestPath.
+      2. Bundle the schemas in memory, because Test-Json does not resolve a $ref to another file offline.
+      3. Run -TestExe with FWDIAGNOSE_JSON_CAPTURE_DIR set (or read -CapturePath) and validate its captures:
+         conformance captures against the full schema, helper captures against the envelope only.
+      4. Validate every *.json under -ReportPath (real reports) against the full schema.
+      5. Validate every *.jsonl under -JsonLinesPath against fwdiagnose-events-line.schema.json plus
+         stream sequence/lifecycle/eventCount/diagnosticCount cross-checks.
+      6. Check that mutated copies of the conformance captures are rejected.
+      7. Check what the schemas cannot express: every results[].command is in run.requestedCommands.
+      8. Check that every coverage predicate in the manifest is met by a conformance capture. Real reports never count.
 
-Prints one line per check result: "PASS <file>", or "FAIL <file> <JSON pointer> <message>". NOTE lines are
-information and SUGGEST lines are draft coverage predicates for schema branches the manifest does not name.
-Exits 1 when anything fails, otherwise 0. Uses only built-in cmdlets (Test-Json); needs PowerShell 7.4 or later.
+Preconditions:
+    - PowerShell 7.4 or later on Windows; uses only built-in cmdlets (Test-Json) and .NET System.Text.Json.
+    - No elevation or administrator privileges required; no network access required.
+    - Valid schema directory at -SchemaPath and coverage manifest at -ManifestPath.
+    - Either an existing capture directory passed via -CapturePath, or a built ProfileJsonReportTests.exe at -TestExe.
+    - When -SelfTest is specified, sibling script Test-FwDiagnoseJsonSchemas.SelfTest.ps1 must exist in $PSScriptRoot.
+    - When running -TestExe (without -CapturePath), -WorkPath must be absent, empty, or created by a prior run of
+      this script (containing only .fwdiagnose-schema-validation, test-exe.log, and synthetic/).
+
+Post-conditions:
+    - Prints one line per check result: "PASS <file>", or "FAIL <file> <JSON pointer> <message>", plus optional
+      "NOTE" informational lines and "SUGGEST" draft coverage predicates.
+    - Exits 0 when all checks pass; exits 1 on any failure (or propagates the SelfTest exit code when -SelfTest is set).
+    - When running -TestExe, recreates -WorkPath containing .fwdiagnose-schema-validation, test-exe.log, and
+      synthetic/ captures and leaves them on disk for inspection; restores FWDIAGNOSE_JSON_CAPTURE_DIR in a finally
+      block. When -CapturePath is provided, writes nothing to disk. Leaves no background processes or jobs running.
 
 .PARAMETER SchemaPath
 The folder of *.schema.json files. Default: FwDiagnose\schemas.
@@ -29,6 +49,9 @@ ProfileJsonReportTests.exe, run with FWDIAGNOSE_JSON_CAPTURE_DIR=<WorkPath>\synt
 
 .PARAMETER ReportPath
 Real reports: files, or folders searched recursively for *.json.
+
+.PARAMETER JsonLinesPath
+Live event JSON Lines files: files, or folders searched recursively for *.jsonl.
 
 .PARAMETER WorkPath
 The script's work folder, deleted and recreated each run. The script refuses a folder that holds anything it did not
@@ -47,6 +70,7 @@ param(
     [string]$ManifestPath = (Join-Path $PSScriptRoot 'schema-coverage.json'),
     [string]$TestExe = (Join-Path $PSScriptRoot '..\..\x64\Debug\ProfileJsonReportTests.exe'),
     [string[]]$ReportPath = @(),
+    [string[]]$JsonLinesPath = @(),
     [string]$WorkPath = (Join-Path $PSScriptRoot '..\..\x64\Debug\schema-validation'),
     [string]$CapturePath,
     [switch]$SelfTest
@@ -70,6 +94,7 @@ $SchemaBase = 'https://github.com/microsoft/windows-networking-tools/FwDiagnose/
 $DraftUri = 'https://json-schema.org/draft/2020-12/schema'
 $RootFile = 'fwdiagnose-report.schema.json'
 $CommonFile = 'common.schema.json'
+$EventsLineFile = 'fwdiagnose-events-line.schema.json'
 $PlaceholderComment = 'envelope-only: batch 4b'
 $CaptureVariable = 'FWDIAGNOSE_JSON_CAPTURE_DIR'
 $WorkMarker = '.fwdiagnose-schema-validation'
@@ -864,6 +889,7 @@ function Test-SchemaSet($Manifest)
 {
     if (-not $script:Docs.Contains($RootFile)) { Write-Fail $RootFile '/' 'the root schema is missing'; return $false }
     if (-not $script:Docs.Contains($CommonFile)) { Write-Fail $CommonFile '/' 'the common schema is missing'; return $false }
+    if (-not $script:Docs.Contains($EventsLineFile)) { Write-Fail $EventsLineFile '/' 'the events-line root schema is missing'; return $false }
     $root = $script:Docs[$RootFile]
     $commands = @($root['$defs']['commandName']['enum'])
     $fully = @($Manifest['fullyValidated'])
@@ -878,16 +904,16 @@ function Test-SchemaSet($Manifest)
         if (@($fully + $envelopeOnly | Where-Object { $_ -ceq $command }).Count -gt 1) { Write-Fail 'schema-coverage.json' '/' "'$command' is listed twice" }
     }
 
-    # a command file for each fully validated command, and no other file
-    $expectedFiles = @($RootFile, $CommonFile) + @($fully | ForEach-Object { Get-CommandFileName $_ })
+    # a command file for each fully validated command, plus both root schemas and common, and no other file
+    $expectedFiles = @($RootFile, $CommonFile, $EventsLineFile) + @($fully | ForEach-Object { Get-CommandFileName $_ })
     foreach ($command in $fully) { if (-not $script:Docs.Contains((Get-CommandFileName $command))) { Write-Fail (Get-CommandFileName $command) '/' "the fully validated command '$command' has no command file" } }
-    foreach ($name in $script:Docs.Keys) { if ($name -notin $expectedFiles) { Write-Fail $name '/' 'is not the root, common, or the file of a fully validated command' } }
+    foreach ($name in $script:Docs.Keys) { if ($name -notin $expectedFiles) { Write-Fail $name '/' 'is not a root schema, common, or the file of a fully validated command' } }
 
     # structural closure and constraint keys
     foreach ($name in $script:Docs.Keys)
     {
         $doc = $script:Docs[$name]
-        if ($name -eq $RootFile) { Test-Structural $name $doc '' $false }
+        if ($name -eq $RootFile -or $name -eq $EventsLineFile) { Test-Structural $name $doc '' $false }
         if (-not (Test-IsMap $doc['$defs'])) { continue }
         foreach ($def in $doc['$defs'].Keys)
         {
@@ -896,17 +922,21 @@ function Test-SchemaSet($Manifest)
         }
     }
 
-    # reachability: every definition in scope is reachable from the root
+    # reachability: every definition in scope is reachable from either root schema
     $reached = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     $rootBody = [ordered]@{}
     foreach ($key in $root.Keys) { if ($key -cne '$defs') { $rootBody[$key] = $root[$key] } }
     Add-ReachableRefs $RootFile $rootBody '' $reached
-    foreach ($name in @($RootFile, $CommonFile) + @($fully | ForEach-Object { Get-CommandFileName $_ }))
+    $eventsLineRoot = $script:Docs[$EventsLineFile]
+    $eventsLineBody = [ordered]@{}
+    foreach ($key in $eventsLineRoot.Keys) { if ($key -cne '$defs') { $eventsLineBody[$key] = $eventsLineRoot[$key] } }
+    Add-ReachableRefs $EventsLineFile $eventsLineBody '' $reached
+    foreach ($name in @($RootFile, $CommonFile, $EventsLineFile) + @($fully | ForEach-Object { Get-CommandFileName $_ }))
     {
         if (-not $script:Docs.Contains($name) -or -not (Test-IsMap $script:Docs[$name]['$defs'])) { continue }
         foreach ($def in $script:Docs[$name]['$defs'].Keys)
         {
-            if (-not $reached.Contains("$name#/`$defs/$def")) { Write-Fail $name "/`$defs/$def" 'is not reachable from the root schema' }
+            if (-not $reached.Contains("$name#/`$defs/$def")) { Write-Fail $name "/`$defs/$def" 'is not reachable from a root schema' }
         }
     }
     $script:ReachableDefs = @($reached | Where-Object { $_ -match '#/\$defs/[^/]+$' } | Sort-Object)
@@ -1180,7 +1210,7 @@ function Test-Manifest($Manifest)
 
 #region Step 2: bundle
 
-function New-Bundle([string]$RootRef)
+function New-Bundle([string]$RootRef, [string]$BaseFile = $RootFile)
 {
     $bundle = [ordered]@{ '$schema' = $DraftUri }
     if ($RootRef)
@@ -1192,10 +1222,13 @@ function New-Bundle([string]$RootRef)
     }
     else
     {
-        foreach ($key in $script:Docs[$RootFile].Keys) { $bundle[$key] = $script:Docs[$RootFile][$key] }
+        foreach ($key in $script:Docs[$BaseFile].Keys) { $bundle[$key] = $script:Docs[$BaseFile][$key] }
         $bundle['$defs'] = [ordered]@{}
-        foreach ($key in $script:Docs[$RootFile]['$defs'].Keys) { $bundle['$defs'][$key] = $script:Docs[$RootFile]['$defs'][$key] }
-        $others = @($script:Docs.Keys | Where-Object { $_ -ne $RootFile })
+        if (Test-IsMap $script:Docs[$BaseFile]['$defs'])
+        {
+            foreach ($key in $script:Docs[$BaseFile]['$defs'].Keys) { $bundle['$defs'][$key] = $script:Docs[$BaseFile]['$defs'][$key] }
+        }
+        $others = @($script:Docs.Keys | Where-Object { $_ -ne $BaseFile })
     }
     foreach ($name in $others)
     {
@@ -1257,6 +1290,154 @@ function Test-ReportFile([string]$Name, [string]$Path, [string]$Bundle)
     $crossOk = Test-CrossChecks $Name $doc
     if ($result.Valid -and $crossOk) { Write-Pass $Name }
     return @{ Name = $Name; Doc = $doc; Valid = ($result.Valid -and $crossOk); Text = $text }
+}
+
+function Test-JsonLinesFile([string]$Name, [string]$Path, [string]$Bundle)
+{
+    try
+    {
+        $raw = [System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false, $true))
+    }
+    catch
+    {
+        Write-Fail $Name '/' "could not read UTF-8 text: $($_.Exception.Message)"
+        return $false
+    }
+    if ([string]::IsNullOrEmpty($raw))
+    {
+        Write-Fail $Name '/' 'the JSONL file is empty'
+        return $false
+    }
+    $lines = $raw -split "`r?`n"
+    $count = $lines.Count
+    if ($count -gt 0 -and $lines[$count - 1] -eq '')
+    {
+        $count--
+    }
+    if ($count -eq 0)
+    {
+        Write-Fail $Name '/' 'the JSONL file has no records'
+        return $false
+    }
+
+    $ok = $true
+    $expectedSequence = 1L
+    $hasStarted = $false
+    $hasFinished = $false
+    $requestedCommands = @()
+    $eventCount = 0L
+    $diagnosticCount = 0L
+
+    for ($index = 0; $index -lt $count; $index++)
+    {
+        $lineNumber = $index + 1
+        $line = $lines[$index]
+        if ([string]::IsNullOrWhiteSpace($line))
+        {
+            Write-Fail $Name "/line/$lineNumber" 'blank line in JSONL stream'
+            $ok = $false
+            continue
+        }
+        try
+        {
+            $doc = (Read-JsonNode $line).Node
+        }
+        catch
+        {
+            Write-Fail $Name "/line/$lineNumber" "does not parse: $($_.Exception.Message)"
+            $ok = $false
+            continue
+        }
+        $result = Test-Document $line $Bundle
+        if (-not $result.Valid)
+        {
+            $ok = $false
+            foreach ($e in $result.Errors) { Write-Fail $Name "/line/$lineNumber$($e.Pointer)" $e.Message }
+            continue
+        }
+
+        $recordType = Get-NodeScalar $doc['recordType']
+        $sequence = [long](Get-NodeScalar $doc['sequence'])
+        if ($sequence -ne $expectedSequence)
+        {
+            Write-Fail $Name "/line/$lineNumber/sequence" "expected sequence $expectedSequence, got $sequence"
+            $ok = $false
+        }
+        $expectedSequence = $sequence + 1L
+
+        if ($hasFinished)
+        {
+            Write-Fail $Name "/line/$lineNumber/recordType" "record '$recordType' appears after capture_finished"
+            $ok = $false
+        }
+
+        if ($lineNumber -eq 1)
+        {
+            if ($recordType -cne 'capture_started')
+            {
+                Write-Fail $Name "/line/1/recordType" "first JSONL record must be 'capture_started', got '$recordType'"
+                $ok = $false
+            }
+            else
+            {
+                $hasStarted = $true
+                $requestedCommands = @((Find-JsonNodes $doc @('requestedCommands', '*')) | ForEach-Object { Get-NodeScalar $_.Node })
+            }
+        }
+        elseif ($recordType -ceq 'capture_started')
+        {
+            Write-Fail $Name "/line/$lineNumber/recordType" 'duplicate capture_started record in JSONL stream'
+            $ok = $false
+        }
+        elseif ($recordType -ceq 'event')
+        {
+            $eventCount++
+            $source = Get-NodeScalar $doc['source']
+            if ($hasStarted -and $source -cnotin $requestedCommands)
+            {
+                Write-Fail $Name "/line/$lineNumber/source" "event source '$source' is not in capture_started.requestedCommands"
+                $ok = $false
+            }
+        }
+        elseif ($recordType -ceq 'diagnostic')
+        {
+            $diagnosticCount++
+            $source = Get-NodeScalar $doc['source']
+            if ($hasStarted -and $source -cne 'capture' -and $source -cnotin $requestedCommands)
+            {
+                Write-Fail $Name "/line/$lineNumber/source" "diagnostic source '$source' is not 'capture' or in capture_started.requestedCommands"
+                $ok = $false
+            }
+        }
+        elseif ($recordType -ceq 'capture_finished')
+        {
+            $hasFinished = $true
+            $reportedEvents = [long](Get-NodeScalar $doc['eventCount'])
+            $reportedDiagnostics = [long](Get-NodeScalar $doc['diagnosticCount'])
+            if ($reportedEvents -ne $eventCount)
+            {
+                Write-Fail $Name "/line/$lineNumber/eventCount" "capture_finished.eventCount is $reportedEvents, but stream contained $eventCount event record(s)"
+                $ok = $false
+            }
+            if ($reportedDiagnostics -ne $diagnosticCount)
+            {
+                Write-Fail $Name "/line/$lineNumber/diagnosticCount" "capture_finished.diagnosticCount is $reportedDiagnostics, but stream contained $diagnosticCount diagnostic record(s)"
+                $ok = $false
+            }
+        }
+    }
+
+    if (-not $hasStarted -and $ok)
+    {
+        Write-Fail $Name '/' 'missing capture_started record'
+        $ok = $false
+    }
+    if ($ok -and -not $hasFinished)
+    {
+        Write-Note "$Name has no capture_finished line (incomplete capture)"
+    }
+    if ($ok) { Write-Pass $Name }
+    return $ok
 }
 
 function Initialize-WorkPath
@@ -1653,7 +1834,7 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
         Test-Mutation $lookupEntry.Capture 'file_lookup_failed entry with operation ExpandEnvironmentStringsW' @(, @('set', [string[]]($lookupEntry.Found.Segs + 'operation'), '"ExpandEnvironmentStringsW"'))
     }
 
-    # Batch A section rule (ITEM14-DESIGN.md section 3.8.2): a section that writes an entry with a failed derivation is partial
+    # section rule (JSON-OUTPUT.md, "Sections and stores"): a section that writes an entry with a failed derivation is partial
     $storesTemplate = @('results', '*', 'data', 'stores', '*')
     $sectionMutations = @(
         @{ Section = 'duplicateAnalysis'; Label = 'duplicateAnalysis status failed'; Status = 'failed'; Where = { param($n) $true } },
@@ -1723,15 +1904,6 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
     $countedStore = Find-FirstNode $conformance $storesTemplate { param($n) $n.ContainsKey('ruleCount') }
     if ($countedStore) { Test-Mutation $countedStore.Capture 'ruleCount store with diagnostics' @(, @('set', [string[]]($countedStore.Found.Segs + 'diagnostics'), '[]')) }
     else { Write-Note 'no conformance capture has a store with ruleCount; its item 17 mutation did not run' }
-    $absentInbound = Find-FirstNode $conformance $storesTemplate { param($n) (Get-NodeScalar $n['status']) -ceq 'not_present' -and $n.ContainsKey('inboundRuleAnalysis') }
-    if ($absentInbound)
-    {
-        foreach ($list in 'ruleTextResolutionFailures', 'propertyFailures')
-        {
-            Test-Mutation $absentInbound.Capture "not_present inbound store with $list []" @(, @('set', [string[]]($absentInbound.Found.Segs + $list), '[]'))
-        }
-    }
-    else { Write-Note 'no conformance capture has a not_present inbound store; its item 17 mutations did not run' }
 
     # Batch C result shapes: what a completed result must carry, and what no result may carry
     $findResult = { param([string]$Command, [scriptblock]$Filter) Find-FirstNode $conformance @('results', '*') { param($n) (Get-NodeScalar $n['command']) -ceq $Command -and (& $Filter $n) }.GetNewClosure() }
@@ -1771,15 +1943,85 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
     {
         Test-Mutation $summaryCallout.Capture 'symbolicName in a summary callout' @(, @('set', [string[]]($summaryCallout.Found.Segs + 'symbolicName'), '"x"'))
     }
-    foreach ($storeStatus in 'completed', 'not_present')
-    {
-        $packageStore = Find-FirstNode $conformance @('results', '*', 'data', 'stores', '*') { param($n) (Get-NodeScalar $n['status']) -ceq $storeStatus -and $n.ContainsKey('packageReferenceAnalysis') -eq ($storeStatus -ceq 'completed') -and -not $n.ContainsKey('analysis') }
-        if ($packageStore -and (Get-NodeScalar (Get-JsonAt $packageStore.Capture.Doc @('results', $packageStore.Found.Segs[1], 'command')).Node) -ceq 'analyze_app_package_rules')
-        {
-            Test-Mutation $packageStore.Capture "$storeStatus package-rules store with diagnostics" @(, @('set', [string[]]($packageStore.Found.Segs + 'diagnostics'), '[]'))
-        }
-        else { Write-Note "no conformance capture has a $storeStatus package-rules store; its diagnostics mutation did not run" }
+
+    # Batch 2 rules: clean_rules forbids filterRankings, cleanup remainingDuplicate* counts are mutually required,
+    # and analyze_rules packageAnalysis forbids full-name (info) app_container_sid_not_derived diagnostics.
+    $cleanCaptures = @($conformance | Where-Object { (Get-ResultIndex $_.Doc 'clean_rules') -ge 0 })
+    $cleanStore = Find-FirstNode $cleanCaptures @('results', '*', 'data', 'stores', '*') {
+        param($n)
+        $n.ContainsKey('cleanup') -and $n['cleanup'].ContainsKey('remainingDuplicateSetCount') -and $n['cleanup'].ContainsKey('remainingDuplicateRuleCount')
     }
+    if ($cleanStore)
+    {
+        Test-Mutation $cleanStore.Capture 'clean_rules store with filterRankings' @(, @('set', [string[]]($cleanStore.Found.Segs + 'filterRankings'), '{"status":"completed","correlationMethod":"rule_name","filterScope":"all_wfp_filters","limit":3,"byFilterCount":[],"byFilterConditionCount":[]}'))
+        Test-Mutation $cleanStore.Capture 'clean_rules cleanup without remainingDuplicateSetCount' @(, @('remove', [string[]]($cleanStore.Found.Segs + 'cleanup', 'remainingDuplicateSetCount'), $null))
+        Test-Mutation $cleanStore.Capture 'clean_rules cleanup without remainingDuplicateRuleCount' @(, @('remove', [string[]]($cleanStore.Found.Segs + 'cleanup', 'remainingDuplicateRuleCount'), $null))
+    }
+    else { Write-Note 'no conformance capture has a clean_rules store with remainingDuplicate counts; its Batch 2 mutations did not run' }
+
+    $analyzeCaptures = @($conformance | Where-Object { (Get-ResultIndex $_.Doc 'analyze_rules') -ge 0 })
+    $analyzePkgWithDiags = Find-FirstNode $analyzeCaptures @('results', '*', 'data', 'stores', '*', 'packageAnalysis') {
+        param($n)
+        $n.ContainsKey('diagnostics') -and (Get-NodeScalar $n['status']) -ceq 'partial'
+    }
+    if ($analyzePkgWithDiags)
+    {
+        $fullNameDiagJson = '{"severity":"info","code":"app_container_sid_not_derived","message":"App-container SID could not be derived from package full name.","operation":"DeriveAppContainerSidFromAppContainerName","subject":{"property":"installedPackages","packageFullName":"Bad.Full_1.0.0.0_x64__x"},"error":{"domain":"hresult","code":2147942487,"hex":"0x80070057"}}'
+        Test-Mutation $analyzePkgWithDiags.Capture 'analyze_rules packageAnalysis with full-name info diagnostic' @(, @('set', [string[]]($analyzePkgWithDiags.Found.Segs + 'diagnostics'), "[$fullNameDiagJson]"))
+    }
+    else { Write-Note 'no conformance capture has a partial analyze_rules packageAnalysis with diagnostics; its Batch 2 mutation did not run' }
+
+    # Batch 3 (Issue 3) rules:
+    # - partial cleanup with only missing_package_not_confirmed (failedCount 0, no cleanup_interrupted, no failed derivation) is rejected
+    # - completed cleanup with cleanup_interrupted diagnostic is rejected
+    # - delete_rule with reason missing_package_family_name requires packageFamilyName and forbids application / localUserOwnerSid
+    $partialNotConfirmedCleanup = Find-FirstNode $cleanCaptures @('results', '*', 'data', 'stores', '*', 'cleanup') {
+        param($n)
+        if ((Get-NodeScalar $n['status']) -cne 'partial') { return $false }
+        if ((Get-NodeScalar $n['counts']['failedCount']) -ne 0) { return $false }
+        if (Test-HasFailedEntry $n['actions']) { return $false }
+        if (-not $n.ContainsKey('diagnostics')) { return $false }
+        $codes = @($n['diagnostics'] | ForEach-Object { Get-NodeScalar $_['code'] })
+        ($codes -ccontains 'missing_package_not_confirmed') -and ($codes -ccontains 'cleanup_interrupted')
+    }
+    if ($partialNotConfirmedCleanup)
+    {
+        $notConfirmedOnly = @($partialNotConfirmedCleanup.Found.Node['diagnostics'] | Where-Object { (Get-NodeScalar $_['code']) -ceq 'missing_package_not_confirmed' })
+        $notConfirmedJson = '[' + (($notConfirmedOnly | ForEach-Object { $_.ToJsonString() }) -join ',') + ']'
+        Test-Mutation $partialNotConfirmedCleanup.Capture 'clean_rules partial cleanup with only missing_package_not_confirmed diagnostic' @(, @('set', [string[]]($partialNotConfirmedCleanup.Found.Segs + 'diagnostics'), $notConfirmedJson))
+    }
+    else { Write-Note 'no conformance capture has a partial cleanup with both missing_package_not_confirmed and cleanup_interrupted (and failedCount 0); its Issue 3 mutation did not run' }
+
+    $completedCleanup = Find-FirstNode $cleanCaptures @('results', '*', 'data', 'stores', '*', 'cleanup') {
+        param($n)
+        (Get-NodeScalar $n['status']) -ceq 'completed' -and (Get-NodeScalar $n['counts']['failedCount']) -eq 0 -and -not (Test-HasFailedEntry $n['actions'])
+    }
+    if ($completedCleanup)
+    {
+        $interruptedDiagJson = '{"severity":"error","code":"cleanup_interrupted","message":"An error stopped the cleanup of this store; the actions taken before it are listed.","operation":"clean_rules","subject":{"property":"cleanup"},"error":{"domain":"hresult","code":2147500037,"hex":"0x80004005"}}'
+        Test-Mutation $completedCleanup.Capture 'clean_rules completed cleanup with cleanup_interrupted diagnostic' @(, @('set', [string[]]($completedCleanup.Found.Segs + 'diagnostics'), "[$interruptedDiagJson]"))
+    }
+    else { Write-Note 'no conformance capture has a completed cleanup; its Issue 3 cleanup_interrupted mutation did not run' }
+
+    $missingPkgAction = Find-FirstNode $cleanCaptures @('results', '*', 'data', 'stores', '*', 'cleanup', 'actions', '*') {
+        param($n)
+        (Get-NodeScalar $n['action']) -ceq 'delete_rule' -and (Get-NodeScalar $n['reason']) -ceq 'missing_package_family_name' -and $n.ContainsKey('packageFamilyName')
+    }
+    if ($missingPkgAction)
+    {
+        Test-Mutation $missingPkgAction.Capture 'delete_rule missing_package_family_name with application' @(, @('set', [string[]]($missingPkgAction.Found.Segs + 'application'), '"C:\\Program Files\\Contoso\\app.exe"'))
+        Test-Mutation $missingPkgAction.Capture 'delete_rule missing_package_family_name with localUserOwnerSid' @(, @('set', [string[]]($missingPkgAction.Found.Segs + 'localUserOwnerSid'), '"S-1-5-21-1-2-3-1001"'))
+        $removePkgEdits = @()
+        foreach ($pkgKey in 'packageFamilyName', 'packageId', 'packageIdSource')
+        {
+            if ($missingPkgAction.Found.Node.ContainsKey($pkgKey))
+            {
+                $removePkgEdits += , @('remove', [string[]]($missingPkgAction.Found.Segs + $pkgKey), $null)
+            }
+        }
+        Test-Mutation $missingPkgAction.Capture 'delete_rule missing_package_family_name without packageFamilyName' $removePkgEdits
+    }
+    else { Write-Note 'no conformance capture has a missing_package_family_name delete_rule action; its Issue 3 mutations did not run' }
 
     # structural mutations, per fully validated command: each object, status, count and typed field at its first occurrence
     foreach ($command in @($Manifest['fullyValidated']))
@@ -2066,28 +2308,37 @@ if ($manifest -and $script:Docs.Count -gt 0)
 }
 Write-Note "reachable definitions: $($script:ReachableDefs.Count); coverage targets: $($script:Targets.Count)"
 
+$step1Ok = ($script:FailCount -eq 0)
+
 # Step 2
 $bundled = $false
 if ($setOk)
 {
-    $script:FullBundle = New-Bundle $null
-    $script:EnvelopeBundle = New-Bundle "$RootFile#/`$defs/envelopeReport"
-    $bundled = (Test-Bundle 'full bundle' $script:FullBundle) -and (Test-Bundle 'envelope bundle' $script:EnvelopeBundle)
+    $script:FullBundle = New-Bundle $null $RootFile
+    $script:EnvelopeBundle = New-Bundle "$RootFile#/`$defs/envelopeReport" $RootFile
+    $script:EventsLineBundle = New-Bundle $null $EventsLineFile
+    $bundled = (Test-Bundle 'full bundle' $script:FullBundle) -and
+        (Test-Bundle 'envelope bundle' $script:EnvelopeBundle) -and
+        (Test-Bundle 'events-line bundle' $script:EventsLineBundle)
 }
 
 $captures = [System.Collections.Generic.List[object]]::new()
 $reports = [System.Collections.Generic.List[object]]::new()
+$jsonLinesOnly = ($JsonLinesPath.Count -gt 0 -and -not $CapturePath -and $ReportPath.Count -eq 0)
 if ($bundled)
 {
     # Step 3
-    if ($CapturePath)
+    if (-not $jsonLinesOnly)
     {
-        $captures = Test-Captures ([System.IO.Path]::GetFullPath($CapturePath)) $manifest
-    }
-    elseif (Initialize-WorkPath)
-    {
-        $synthetic = Join-Path $WorkPath 'synthetic'
-        if (Invoke-TestExe $synthetic) { $captures = Test-Captures $synthetic $manifest }
+        if ($CapturePath)
+        {
+            $captures = Test-Captures ([System.IO.Path]::GetFullPath($CapturePath)) $manifest
+        }
+        elseif (Initialize-WorkPath)
+        {
+            $synthetic = Join-Path $WorkPath 'synthetic'
+            if (Invoke-TestExe $synthetic) { $captures = Test-Captures $synthetic $manifest }
+        }
     }
 
     # Step 4
@@ -2112,10 +2363,38 @@ if ($bundled)
         }
     }
 
+    # Step 4b: live event JSON Lines streams
+    foreach ($path in $JsonLinesPath)
+    {
+        if (Test-Path -LiteralPath $path -PathType Container)
+        {
+            $jsonlFiles = @(Get-ChildItem -LiteralPath $path -Filter '*.jsonl' -File -Recurse | Sort-Object FullName)
+            if ($jsonlFiles.Count -eq 0)
+            {
+                Write-Fail $path '/' 'the JSONL folder contains no *.jsonl files'
+            }
+            foreach ($file in $jsonlFiles)
+            {
+                $null = Test-JsonLinesFile $file.FullName $file.FullName $script:EventsLineBundle
+            }
+        }
+        elseif (Test-Path -LiteralPath $path -PathType Leaf)
+        {
+            $null = Test-JsonLinesFile $path $path $script:EventsLineBundle
+        }
+        else
+        {
+            Write-Fail $path '/' 'the JSONL path does not exist'
+        }
+    }
+
     # Steps 5 and 7 (step 6 runs with each report above)
-    Invoke-Mutations $captures $reports $manifest
-    # Coverage counts only conformance captures, so it does not depend on the machine; real reports are validated above.
-    Invoke-Coverage @($captures | Where-Object { $_.Class -eq 'conformance' -and $_.Valid })
+    if (-not $jsonLinesOnly)
+    {
+        if ($step1Ok) { Invoke-Mutations $captures $reports $manifest }
+        # Coverage counts only conformance captures, so it does not depend on the machine; real reports are validated above.
+        Invoke-Coverage @($captures | Where-Object { $_.Class -eq 'conformance' -and $_.Valid })
+    }
 }
 elseif ($script:FailCount -eq 0)
 {

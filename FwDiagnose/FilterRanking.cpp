@@ -165,7 +165,7 @@ AnalyzeFilterRankings(
 		    byName.end(),
 		    [&name](const NormalizedFirewallRule* rule)
 		    {
-			    return !(rule->rule_name == name);
+			    return rule->rule_name != name;
 		    });
 
 		const auto counts = countFilters(name);

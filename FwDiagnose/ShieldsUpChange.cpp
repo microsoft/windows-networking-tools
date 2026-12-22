@@ -34,6 +34,27 @@ GetFirewallProfileConsoleName(uint32_t profileBitmask)
 	return result;
 }
 
+std::wstring
+GetFirewallProfileEnabledConsoleText(const std::optional<int32_t>& enabled)
+{
+	if (!enabled.has_value())
+	{
+		return L"Unavailable";
+	}
+
+	switch (*enabled)
+	{
+	case 0:
+		return L"Off";
+	case 1:
+		return L"On";
+	case 2:
+		return L"Not Configured";
+	default:
+		return std::format(L"<Unknown Enabled value: {}>", *enabled);
+	}
+}
+
 //
 // ApplyShieldsUpChange
 //

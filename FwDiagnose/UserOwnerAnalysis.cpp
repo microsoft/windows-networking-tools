@@ -17,7 +17,7 @@ std::wstring
 Widen(PCSTR text)
 {
 	// failure text is ASCII
-	return std::wstring(text, text + strlen(text));
+	return {text, text + strlen(text)};
 }
 } // namespace
 
@@ -50,7 +50,7 @@ BuildLocalProfiles(const std::vector<std::wstring>& keyNames, const ResolveLocal
 		const auto failure = resolveForDisplay(sid.c_str());
 		if (failure.has_value())
 		{
-			profiles.nameFailures.push_back({sid, failure->step, failure->error});
+			profiles.nameFailures.push_back({.sid = sid, .step = failure->step, .error = failure->error});
 		}
 		profiles.sids.push_back(std::move(sid));
 	}
@@ -83,15 +83,15 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 			{
 				++analysis.localUserOwnerRuleCount;
 				analysis.uncheckedSidRules.push_back(
-				    {rule.fw_rule->wszRuleId,
-				     rule.fw_rule->wszName,
-				     rule.fw_rule->wszLocalUserOwner,
-				     rule.resolve_name_failure,
-				     rule.resolve_name_error,
-				     rule.GetRuleNameForConsole(),
-				     rule.resolve_name_failure_string.c_str(),
-				     rule.package_identity,
-				     rule.rule_text});
+				    {.ruleId = rule.fw_rule->wszRuleId,
+				     .name = rule.fw_rule->wszName,
+				     .localUserOwnerSid = rule.fw_rule->wszLocalUserOwner,
+				     .reason = rule.resolve_name_failure,
+				     .error = rule.resolve_name_error,
+				     .displayName = rule.GetRuleNameForConsole(),
+				     .failureText = rule.resolve_name_failure_string.c_str(),
+				     .packageIdentity = rule.package_identity,
+				     .ruleText = rule.rule_text});
 			}
 			continue;
 		}
@@ -102,15 +102,15 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 		{
 			rule.unresolve_user_sid = true;
 			analysis.unresolvedSidRules.push_back(
-			    {rule.fw_rule->wszRuleId,
-			     rule.fw_rule->wszName,
-			     rule.fw_rule->wszLocalUserOwner,
-			     rule.resolve_name_failure,
-			     rule.resolve_name_error,
-			     rule.GetRuleNameForConsole(),
-			     rule.resolve_name_failure_string.c_str(),
-			     rule.package_identity,
-			     rule.rule_text});
+			    {.ruleId = rule.fw_rule->wszRuleId,
+			     .name = rule.fw_rule->wszName,
+			     .localUserOwnerSid = rule.fw_rule->wszLocalUserOwner,
+			     .reason = rule.resolve_name_failure,
+			     .error = rule.resolve_name_error,
+			     .displayName = rule.GetRuleNameForConsole(),
+			     .failureText = rule.resolve_name_failure_string.c_str(),
+			     .packageIdentity = rule.package_identity,
+			     .ruleText = rule.rule_text});
 		}
 		else if (localProfiles.check == LocalProfileCheck::Completed)
 		{
@@ -125,14 +125,14 @@ AnalyzeUserOwnerRules(std::vector<NormalizedFirewallRule>& rules, const LocalPro
 			if (!hasLocalProfile)
 			{
 				analysis.missingLocalProfileRules.push_back(
-				    {rule.fw_rule->wszRuleId,
-				     rule.fw_rule->wszName,
-				     owner,
-				     rule.local_user_domain_name.c_str(),
-				     rule.local_user_owner_name.c_str(),
-				     rule.GetRuleNameForConsole(),
-				     rule.package_identity,
-				     rule.rule_text});
+				    {.ruleId = rule.fw_rule->wszRuleId,
+				     .name = rule.fw_rule->wszName,
+				     .localUserOwnerSid = owner,
+				     .domain = rule.local_user_domain_name.c_str(),
+				     .user = rule.local_user_owner_name.c_str(),
+				     .displayName = rule.GetRuleNameForConsole(),
+				     .packageIdentity = rule.package_identity,
+				     .ruleText = rule.rule_text});
 			}
 		}
 	}
@@ -329,8 +329,7 @@ DeleteUnresolvedUserAccountRules(
 		}
 		else
 		{
-			const auto response = PromptForDeletion(RuleDeletionPrompt, input);
-			switch (response)
+			switch (const auto response = PromptForDeletion(RuleDeletionPrompt, input))
 			{
 			case PromptResponse::Yes:
 				// continue to delete this rule
