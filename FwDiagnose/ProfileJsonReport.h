@@ -120,9 +120,6 @@ WriteApplicationAnalysisJson(
 // adds packageAnalysis to the store record that WriteFirewallRuleStatusJson already wrote for this command
 void
 WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnalysis& analysis, JsonCommand command);
-// adds the inventory to the list_app_packages result's data
-void
-WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCommand command);
 // adds both the PackageManager inventory and NetworkIsolationEnumAppContainers inventory to list_app_packages
 void
 WriteListAppPackagesJson(

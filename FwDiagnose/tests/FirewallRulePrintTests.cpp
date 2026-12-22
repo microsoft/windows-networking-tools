@@ -10684,6 +10684,19 @@ TestAppContainerInventoryAndDisplayOrder()
 	        failedNoOp.diagnostics.size() == 1 && failedNoOp.diagnostics[0].operation == L"load_app_containers",
 	    "failed AppContainer inventory without HRESULT/API normalizes to E_UNEXPECTED and load_app_containers");
 
+	const auto failedOomNoOp =
+	    GetAppContainerInventoryResult({}, AppContainerEnumerationStatus::Failed, E_OUTOFMEMORY, nullptr);
+	Check(
+	    failedOomNoOp.status == AppContainerEnumerationStatus::Failed &&
+	        failedOomNoOp.enumerationError == E_OUTOFMEMORY && !failedOomNoOp.diagnostics.empty() &&
+	        failedOomNoOp.diagnostics.size() == 1 &&
+	        failedOomNoOp.diagnostics[0].code == L"app_container_enumeration_failed" &&
+	        failedOomNoOp.diagnostics[0].operation == L"load_app_containers" &&
+	        failedOomNoOp.diagnostics[0].subjectProperty == L"installedAppContainers" &&
+	        failedOomNoOp.diagnostics[0].error == E_OUTOFMEMORY,
+	    "failed AppContainer inventory with E_OUTOFMEMORY and null operation records non-empty "
+	    "app_container_enumeration_failed diagnostic");
+
 	Check(
 	    !IsPackagedAppContainer(AppContainerRecord{.packageFullName = std::nullopt}) &&
 	        !IsPackagedAppContainer(AppContainerRecord{.packageFullName = L""}) &&
@@ -10900,6 +10913,157 @@ TestFormatAllAppPackagesOutputAndEscaping()
 	        L"  Failed to enumerate AppContainers: load_app_containers failed (0x80004005)\n",
 	    "FormatAllAppPackages prints both PackageManager and AppContainer failures cleanly");
 }
+
+void
+TestMixedReferenceMatchedAppContainerSkipsDeletion()
+{
+	wchar_t mixedId[] = L"{mixed-ac-rule}";
+	wchar_t mixedName[] = L"Mixed AC Rule";
+	wchar_t mixedPkgId[] = L"S-1-15-2-7004";
+	wchar_t mixedUnmatchedPfn[] = L"Contoso.MixedUnmatched_8wekyb3d8bbwe";
+	wchar_t missingId[] = L"{mixed-truly-missing}";
+	wchar_t missingName[] = L"Truly Missing PFN";
+	wchar_t missingPfn[] = L"Contoso.TrulyMissing_8wekyb3d8bbwe";
+
+	FW_RULE mixedFwRule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	mixedFwRule.wszRuleId = mixedId;
+	mixedFwRule.wszName = mixedName;
+	mixedFwRule.wszPackageId = mixedPkgId;
+	mixedFwRule.wszPackageFamilyName = mixedUnmatchedPfn;
+
+	FW_RULE missingFwRule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	missingFwRule.wszRuleId = missingId;
+	missingFwRule.wszName = missingName;
+	missingFwRule.wszPackageFamilyName = missingPfn;
+
+	const PackageLookups lookups{
+	    .packageIdExists =
+	        [](PCWSTR)
+	    {
+		    return false;
+	    },
+	    .packageFamilyNameExists =
+	        [](const NormalizedString&)
+	    {
+		    return false;
+	    },
+	    .appContainersLoadResult = S_OK,
+	    .appContainersLoadOperation = nullptr,
+	    .findAppContainer = [&](PCWSTR packageSid, const NormalizedString&) -> std::optional<MatchedAppContainerInfo>
+	    {
+		    if (packageSid && std::wstring_view{packageSid} == mixedPkgId)
+		    {
+			    return MatchedAppContainerInfo{
+			        .appContainerName = L"nonpkg_mixed_7004",
+			        .appContainerSid = L"S-1-15-2-7004",
+			        .userSid = L"S-1-5-21-1-2-3-7004",
+			        .packageFullName = std::nullopt,
+			        .displayName = L"Mixed AC",
+			        .binaries = {L"C:\\Apps\\mixed.exe"}};
+		    }
+		    return std::nullopt;
+	    }};
+
+	// Mixed-reference rule alone: matched on package_id, unmatched packageFamilyName kept in missingPackageRules,
+	// matched_app_container set, and DeleteMissingPackageRules skips offering it for deletion.
+	{
+		std::vector<NormalizedFirewallRule> rules;
+		rules.emplace_back(&mixedFwRule, FW_BINARY_VERSION_33);
+		const auto analysis = AnalyzePackageRules(rules, S_OK, lookups, {});
+		Check(
+		    rules[0].matched_app_container && !rules[0].missing_package_id && rules[0].missing_package_family_name &&
+		        analysis.matchedAppContainerRuleCount == 1 && analysis.matchedAppContainerRules.size() == 1 &&
+		        analysis.matchedAppContainerRules[0].matchedReferences ==
+		            std::vector<PackageReference>{PackageReference::PackageId} &&
+		        analysis.MissingCount(PackageReference::PackageId) == 0 &&
+		        analysis.MissingCount(PackageReference::PackageFamilyName) == 1 &&
+		        analysis.missingPackageFamilyNameShapeRuleCount == 1 && analysis.missingPackageRules.size() == 1 &&
+		        analysis.missingPackageRules[0].reference == PackageReference::PackageFamilyName &&
+		        std::wstring_view{analysis.missingPackageRules[0].package} == mixedUnmatchedPfn,
+		    "mixed-reference rule sets matched_app_container, records matchedAppContainerRules, and keeps unmatched "
+		    "packageFamilyName in missingPackageRules");
+
+		size_t coverageCalls = 0;
+		size_t checkCalls = 0;
+		size_t deleteCalls = 0;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [&](HRESULT& err)
+			    {
+				    ++coverageCalls;
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [&](const NormalizedString&)
+			    {
+				    ++checkCalls;
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [&](PCWSTR) -> DWORD
+			    {
+				    ++deleteCalls;
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    coverageCalls == 0 && checkCalls == 0 && deleteCalls == 0 && !rules[0].is_rule_deleted &&
+		        cleanup.actions.empty() && !cleanup.packageNotConfirmed.has_value(),
+		    "DeleteMissingPackageRules skips mixed-reference rule matched to an AppContainer");
+	}
+
+	// Mixed-reference rule alongside a truly missing package-shaped rule: only the truly missing rule is offered.
+	{
+		std::vector<NormalizedFirewallRule> rules;
+		rules.emplace_back(&mixedFwRule, FW_BINARY_VERSION_33);
+		rules.emplace_back(&missingFwRule, FW_BINARY_VERSION_33);
+		const auto analysis = AnalyzePackageRules(rules, S_OK, lookups, {});
+		Check(
+		    rules[0].matched_app_container && !rules[1].matched_app_container &&
+		        analysis.matchedAppContainerRuleCount == 1 &&
+		        analysis.MissingCount(PackageReference::PackageFamilyName) == 2 &&
+		        analysis.missingPackageFamilyNameShapeRuleCount == 2,
+		    "mixed-reference + truly missing rules both count toward unmatched packageFamilyName before cleanup");
+
+		std::vector<std::wstring> deleted;
+		std::wistringstream input(L"a\n");
+		StoreCleanup cleanup;
+		{
+			SuppressStdout quiet;
+			DeleteMissingPackageRules(
+			    rules,
+			    S_OK,
+			    [](HRESULT& err)
+			    {
+				    err = S_OK;
+				    return AppContainerCoverage::Complete;
+			    },
+			    [](const NormalizedString&)
+			    {
+				    return PackageInstallCheck::NotInstalled;
+			    },
+			    input,
+			    [&](PCWSTR ruleId) -> DWORD
+			    {
+				    deleted.emplace_back(ruleId ? ruleId : L"");
+				    return ERROR_SUCCESS;
+			    },
+			    cleanup);
+		}
+		Check(
+		    deleted == std::vector<std::wstring>{L"{mixed-truly-missing}"} && !rules[0].is_rule_deleted &&
+		        rules[1].is_rule_deleted && cleanup.actions.size() == 1 && cleanup.actions[0].rules.size() == 1 &&
+		        cleanup.actions[0].rules[0].ruleId == std::optional<std::wstring>{L"{mixed-truly-missing}"} &&
+		        !cleanup.packageNotConfirmed.has_value(),
+		    "DeleteMissingPackageRules deletes only the truly missing rule and skips the mixed-reference rule");
+	}
+}
 } // namespace
 int
 wmain()
@@ -11031,6 +11195,7 @@ wmain()
 	TestMissingPackageDeletionConfirmationGates();
 	TestMissingPackageDeletionMidPhaseException();
 	TestPackageAnalysisAppContainerMatchingAndFallback();
+	TestMixedReferenceMatchedAppContainerSkipsDeletion();
 	TestAppContainerInventoryAndDisplayOrder();
 	TestFormatAllAppPackagesOutputAndEscaping();
 

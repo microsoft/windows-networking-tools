@@ -128,34 +128,6 @@ BuildAppContainerInventoryJson(const AppContainerInventoryResult& appContainers)
 } // namespace
 
 //
-// WriteAppPackageInventoryJson
-//
-// Adds a plain app-package inventory snapshot to the command's result, under the command's inventory key.
-//
-// Parameters:
-//   inventory [in] - the package inventory and its collection/SID diagnostics
-//   command   [in] - the JSON command result to update
-//
-void
-WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCommand command)
-{
-	if (!ProfileJsonReportEnabled())
-	{
-		return;
-	}
-
-	const auto* inventoryKey = Traits(command).inventoryKey;
-	THROW_HR_IF_MSG(E_UNEXPECTED, !inventoryKey, "The command has no app-package inventory.");
-	JsonReport::Active().Result(command).GetNamedObject(L"data").SetNamedValue(
-	    inventoryKey,
-	    BuildAppPackageInventoryJson(inventory));
-	if (command == JsonCommand::ListAppPackages && inventory.status == AppPackageInventoryStatus::Failed)
-	{
-		JsonReport::Active().FailResult(command);
-	}
-}
-
-//
 // WriteListAppPackagesJson
 //
 // Adds both the PackageManager inventory and NetworkIsolationEnumAppContainers inventory to list_app_packages,
@@ -172,9 +144,11 @@ WriteListAppPackagesJson(
 
 	const auto* inventoryKey = Traits(command).inventoryKey;
 	THROW_HR_IF_MSG(E_UNEXPECTED, !inventoryKey, "The command has no app-package inventory.");
+	auto inventoryJson = BuildAppPackageInventoryJson(inventory);
+	auto appContainersJson = BuildAppContainerInventoryJson(appContainers);
 	auto data = JsonReport::Active().Result(command).GetNamedObject(L"data");
-	data.SetNamedValue(inventoryKey, BuildAppPackageInventoryJson(inventory));
-	data.SetNamedValue(L"appContainers", BuildAppContainerInventoryJson(appContainers));
+	data.SetNamedValue(inventoryKey, inventoryJson);
+	data.SetNamedValue(L"appContainers", appContainersJson);
 	if (command == JsonCommand::ListAppPackages && inventory.status == AppPackageInventoryStatus::Failed &&
 	    appContainers.status == AppContainerEnumerationStatus::Failed)
 	{

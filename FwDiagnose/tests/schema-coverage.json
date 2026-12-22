@@ -5500,6 +5500,82 @@
           "present": true
         }
       ]
+    },
+    {
+      "id": "list-app-packages:resultStatus.then.allOf.0.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/resultStatus/then/allOf/0/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "data/inventory",
+          "present": true
+        },
+        {
+          "path": "data/inventory/status",
+          "equals": "completed"
+        },
+        {
+          "path": "data/appContainers/status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:resultStatus.then.allOf.1.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/resultStatus/then/allOf/1/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "data/inventory",
+          "present": true
+        },
+        {
+          "path": "data/inventory/status",
+          "equals": "failed"
+        },
+        {
+          "path": "data/appContainers/status",
+          "equals": "failed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:resultStatus.then.allOf.2.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/resultStatus/then/allOf/2/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "data/inventory",
+          "present": true
+        },
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:resultStatus.then.allOf.3.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/resultStatus/then/allOf/3/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "data/inventory",
+          "present": true
+        },
+        {
+          "path": "status",
+          "equals": "failed"
+        }
+      ]
     }
   ],
   "knownGaps": [

@@ -12138,6 +12138,118 @@ TestBatch8AppContainerJson(PCWSTR outputPath)
 		            L"load_app_containers",
 		    "clean_rules packageAnalysis matchedAppContainerRules or enumeration failure mismatch");
 	}
+
+	// 5. Mixed-reference rule (matched AppContainer by package_id + unmatched packageFamilyName) with
+	// AppContainerCoverage::Complete under clean_rules: reported in both matchedAppContainerRules and
+	// missingPackageFamilyNameRules, while DeleteMissingPackageRules skips offering it (no capture emitted so the
+	// 186-capture conformance set stays unchanged).
+	{
+		std::deque<ProductionOrderStore> stores;
+		AddProductionOrderStores(stores);
+		stores[RsopStoreIndex].policy.load_result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+
+		auto& local = stores[LocalStoreIndex];
+		local.Add(
+		    L"{b8-mixed-ref}",
+		    L"Mixed Reference AC",
+		    FW_RULE_STATUS_OK,
+		    nullptr,
+		    [&local](FW_RULE& rule)
+		    {
+			    rule.wIpProtocol = 1;
+			    rule.wszPackageId = local.Own(L"S-1-15-2-8001");
+			    rule.wszPackageFamilyName = local.Own(L"Contoso.MixedUnmatched_8wekyb3d8bbwe");
+		    });
+
+		auto& rules = local.policy.normalizedRules;
+		SortRulesByName(rules);
+
+		InitializeProfileJsonReport(outputPath, {L"-clean-rules", L"-verbose"});
+		for (const auto* name : {L"Domain", L"Private", L"Public"})
+		{
+			WriteFirewallProfileJson(MakeCollectedProfile(name), JsonCommand::CleanRules);
+		}
+		const auto status = AnalyzeRuleStatus(rules);
+		WriteFirewallRuleStatusJson(
+		    local.policy,
+		    status.noErrorCount,
+		    status.categories,
+		    JsonCommand::CleanRules,
+		    RuleStatusAnalysis::Performed);
+		WriteRuleTextResolutionFailuresJson(
+		    local.policy,
+		    GetRuleTextResolutionFailures(rules),
+		    JsonCommand::CleanRules);
+		WritePropertyFailuresJson(
+		    local.policy,
+		    GetPropertyFailures(rules, PropertyFailureScope::PackageId),
+		    JsonCommand::CleanRules);
+		WriteApplicationAnalysisJson(
+		    local.policy,
+		    AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
+		    JsonCommand::CleanRules);
+		WritePackageAnalysisJson(
+		    local.policy,
+		    AnalyzePackageRules(rules, S_OK, matchedLookups, {}),
+		    JsonCommand::CleanRules);
+		WritePackageReferenceAnalysisJson(
+		    local.policy,
+		    GetAppPackageReferenceAnalysis(BuildPackageReferenceInputs(rules)),
+		    JsonCommand::CleanRules);
+		WriteUserAnalysisJson(local.policy, AnalyzeRuleTargets(rules), JsonCommand::CleanRules);
+
+		StoreCleanup mixedCleanup;
+		std::wistringstream approveAll(L"a\n");
+		DeleteMissingPackageRules(
+		    rules,
+		    S_OK,
+		    [](HRESULT& err)
+		    {
+			    err = S_OK;
+			    return AppContainerCoverage::Complete;
+		    },
+		    [](const NormalizedString&)
+		    {
+			    return PackageInstallCheck::NotInstalled;
+		    },
+		    approveAll,
+		    [](PCWSTR) -> DWORD
+		    {
+			    return ERROR_SUCCESS;
+		    },
+		    mixedCleanup);
+
+		LocalProfiles localProfiles;
+		WriteUserOwnerAnalysisJson(local.policy, AnalyzeUserOwnerRules(rules, localProfiles), JsonCommand::CleanRules);
+		WriteDuplicateAnalysisJson(local.policy, AnalyzeDuplicateRules(rules), JsonCommand::CleanRules);
+		WriteCleanupJson(local.policy, mixedCleanup, JsonCommand::CleanRules, S_OK);
+		WriteInboundProfileAnalysisJson(local.policy, AnalyzeInboundProfiles(rules), JsonCommand::CleanRules);
+		FinishProfileJsonReport(0, ReportRunOutcome::RanToEnd);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto storesJson =
+		    report.GetNamedArray(L"results").GetAt(0).GetObject().GetNamedObject(L"data").GetNamedArray(L"stores");
+		const auto localStore = storesJson.GetAt(0).GetObject();
+		const auto localPkg = localStore.GetNamedObject(L"packageAnalysis");
+		const auto matched = localPkg.GetNamedArray(L"matchedAppContainerRules");
+		const auto cleanupJson = localStore.GetNamedObject(L"cleanup");
+		const auto counts = cleanupJson.GetNamedObject(L"counts");
+		Check(
+		    localPkg.GetNamedNumber(L"matchedAppContainerRuleCount") == 1 &&
+		        localPkg.GetNamedNumber(L"missingPackageFamilyNameRuleCount") == 1 &&
+		        localPkg.GetNamedNumber(L"missingPackageFamilyNameShapeRuleCount") == 1 && matched.Size() == 1 &&
+		        matched.GetAt(0).GetObject().GetNamedArray(L"matchedReferences").GetAt(0).GetString() ==
+		            L"package_id" &&
+		        matched.GetAt(0).GetObject().GetNamedString(L"packageFamilyName") ==
+		            L"Contoso.MixedUnmatched_8wekyb3d8bbwe" &&
+		        cleanupJson.GetNamedString(L"status") == L"completed" &&
+		        counts.GetNamedNumber(L"candidateRuleCount") == 0 && counts.GetNamedNumber(L"attemptedCount") == 0 &&
+		        counts.GetNamedNumber(L"succeededCount") == 0 && counts.GetNamedNumber(L"failedCount") == 0 &&
+		        counts.GetNamedNumber(L"declinedCount") == 0 && counts.GetNamedNumber(L"skippedCount") == 0 &&
+		        cleanupJson.GetNamedArray(L"actions").Size() == 0 && !cleanupJson.HasKey(L"diagnostics"),
+		    "mixed-reference clean_rules JSON must report matched AppContainer and missing PFN while skipping "
+		    "deletion");
+	}
 }
 
 int

@@ -1956,6 +1956,55 @@ function Invoke-Mutations($Captures, $Reports, $Manifest)
         Test-Mutation $summaryCallout.Capture 'symbolicName in a summary callout' @(, @('set', [string[]]($summaryCallout.Found.Segs + 'symbolicName'), '"x"'))
     }
 
+    # Batch 8 R2 (F2) rules: list_app_packages result.status must match inventory.status and appContainers.status
+    $listAppAcFailed = & $findResult 'list_app_packages' {
+        param($n)
+        $n['data'].ContainsKey('inventory') -and $n['data'].ContainsKey('appContainers') -and
+            (Get-NodeScalar $n['data']['appContainers']['status']) -ceq 'failed' -and
+            (Get-NodeScalar $n['data']['inventory']['status']) -cne 'failed'
+    }
+    if ($listAppAcFailed)
+    {
+        Test-Mutation $listAppAcFailed.Capture 'list_app_packages completed result when appContainers is failed' @(, @('set', [string[]]($listAppAcFailed.Found.Segs + 'status'), '"completed"'))
+    }
+    else { Write-Note 'no conformance capture has list_app_packages with appContainers failed and inventory non-failed; its F2 mutation did not run' }
+
+    $listAppAcCompleted = & $findResult 'list_app_packages' {
+        param($n)
+        $n['data'].ContainsKey('inventory') -and $n['data'].ContainsKey('appContainers') -and
+            (Get-NodeScalar $n['data']['appContainers']['status']) -ceq 'completed' -and
+            (Get-NodeScalar $n['data']['inventory']['status']) -cne 'completed'
+    }
+    if ($listAppAcCompleted)
+    {
+        Test-Mutation $listAppAcCompleted.Capture 'list_app_packages failed result when appContainers is completed' @(, @('set', [string[]]($listAppAcCompleted.Found.Segs + 'status'), '"failed"'))
+    }
+    else { Write-Note 'no conformance capture has list_app_packages with appContainers completed and inventory non-completed; its F2 mutation did not run' }
+
+    $listAppBothCompleted = & $findResult 'list_app_packages' {
+        param($n)
+        $n['data'].ContainsKey('inventory') -and $n['data'].ContainsKey('appContainers') -and
+            (Get-NodeScalar $n['data']['inventory']['status']) -ceq 'completed' -and
+            (Get-NodeScalar $n['data']['appContainers']['status']) -ceq 'completed'
+    }
+    if ($listAppBothCompleted)
+    {
+        Test-Mutation $listAppBothCompleted.Capture 'list_app_packages partial result when inventory and appContainers are completed' @(, @('set', [string[]]($listAppBothCompleted.Found.Segs + 'status'), '"partial"'))
+    }
+    else { Write-Note 'no conformance capture has list_app_packages with both inventory and appContainers completed; its F2 mutation did not run' }
+
+    $listAppInvPartial = & $findResult 'list_app_packages' {
+        param($n)
+        $n['data'].ContainsKey('inventory') -and $n['data'].ContainsKey('appContainers') -and
+            (Get-NodeScalar $n['data']['inventory']['status']) -ceq 'partial' -and
+            (Get-NodeScalar $n['data']['appContainers']['status']) -ceq 'completed'
+    }
+    if ($listAppInvPartial)
+    {
+        Test-Mutation $listAppInvPartial.Capture 'list_app_packages completed result when inventory is partial and appContainers is completed' @(, @('set', [string[]]($listAppInvPartial.Found.Segs + 'status'), '"completed"'))
+    }
+    else { Write-Note 'no conformance capture has list_app_packages with inventory partial and appContainers completed; its F2 mutation did not run' }
+
     # Batch 2 rules: clean_rules forbids filterRankings, cleanup remainingDuplicate* counts are mutually required,
     # and analyze_rules packageAnalysis forbids full-name (info) app_container_sid_not_derived diagnostics.
     $cleanCaptures = @($conformance | Where-Object { (Get-ResultIndex $_.Doc 'clean_rules') -ge 0 })

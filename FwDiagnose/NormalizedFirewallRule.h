@@ -260,6 +260,7 @@ struct NormalizedFirewallRule
 	bool is_rule_deleted = false;
 	bool missing_package_id = false;
 	bool missing_package_family_name = false;
+	bool matched_app_container{false};
 	bool unresolve_user_sid = false;
 	bool local_application_uses_per_user_variable = false;
 	bool local_application_uses_service_profile_variable = false;

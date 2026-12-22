@@ -693,11 +693,24 @@ LoadAllAppContainers() noexcept
 	}
 	catch (...)
 	{
+		const HRESULT caughtHr = wil::ResultFromCaughtException();
 		g_app_container_lookup_names.clear();
 		g_app_container_inventory = {};
 		g_app_container_inventory.status = AppContainerEnumerationStatus::Failed;
-		g_app_container_inventory.enumerationError = wil::ResultFromCaughtException();
+		g_app_container_inventory.enumerationError = caughtHr;
 		g_app_container_inventory.enumerationOperation = nullptr;
+		try
+		{
+			g_app_container_inventory.diagnostics.push_back(
+			    {.code = L"app_container_enumeration_failed",
+			     .operation = GetAppContainerEnumerationOperation(nullptr),
+			     .subjectProperty = L"installedAppContainers",
+			     .message = L"AppContainers could not be enumerated.",
+			     .error = caughtHr});
+		}
+		catch (...)
+		{
+		}
 	}
 }
 

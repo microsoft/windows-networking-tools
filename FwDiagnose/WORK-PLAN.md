@@ -14,15 +14,16 @@ The branch work order, including completed implementation and remaining checks. 
 
 | # | Item | Workstream file | Depends on | Size | Status |
 |---|------|-----------------|------------|------|--------|
-| 1 | Item 12: no JSON file for a rejected command line (new `CommandLine.cpp`), plus the comment fixes | [01](work-plan/01-item12-command-line.md) | none | M | Implemented; automated and safe CLI checks pass; gate 5 and independent review open |
-| 2 | B1: issues 1 (`On`/`Off`), 4 (blank line), 6 (Equivalent-to-Public note once per run) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 1 (soft: separate capture diff) | S | Implemented; synthetic checks pass; gate 5 and independent review open |
-| 3 | B2: issue 11 (no `app_container_sid_not_derived` flood), then issue 2 (no Top 3 rankings in `-clean-rules`) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 2 | M | not started |
-| 4 | Issue 5: duplicates in read-only stores, which `-clean-rules` never modifies, get a per-store note (then the 03-5Q2 line) | [03](work-plan/03-clean-rules.md#issue-5-duplicates-are-still-reported-after--clean-rules) | 3 | S | not started |
-| 5 | Issue 3: `-clean-rules` deletes rules whose package is confirmed not installed | [03](work-plan/03-clean-rules.md#issue-3--clean-rules-does-not-delete-rules-whose-package-is-not-installed) | 3 (issue 11), 4 | L | not started |
-| 6 | Issues 7, 8, 9: fold `-analyze-inbound-rules` and `-analyze-app-package-rules` into `-analyze-rules` | [04](work-plan/04-fold-analysis-commands.md) | 1, 2, 3; 4 and 5 (soft: same function) | L | not started |
-| 7 | B3: issue 10 (third-party callouts grouped by driver) | [02](work-plan/02-console-json-fixes.md#issue-10-group-third-party-callouts-by-driver-with-the-drivers-friendly-name) | 3 (may move earlier; independent of 4-6) | M | not started |
-| 8 | Event JSON: E1 console refactor, E2 sink, E3-E4 `-jsonl`, E5 `-json` spool, E6 termination, E7 docs | [05](work-plan/05-event-json.md#13-increments) | 1 (E0 is item 12) | L | not started |
-| 9 | VM end-to-end tests V1-V4; V5 (events) after 8 | [06](work-plan/06-vm-e2e.md#28-increments-for-scope-2) | 6; user approvals A1-A8 | L | not started |
+| 1 | Item 12: no JSON file for a rejected command line (new `CommandLine.cpp`), plus the comment fixes | [01](work-plan/01-item12-command-line.md) | none | M | Implemented; local Gates 1–4, 6 & safe CLI checks pass; Gate 5 open |
+| 2 | B1: issues 1 (`On`/`Off`), 4 (blank line), 6 (Equivalent-to-Public note once per run) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 1 (soft: separate capture diff) | S | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
+| 3 | B2: issue 11 (no `app_container_sid_not_derived` flood), then issue 2 (no Top 3 rankings in `-clean-rules`) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 2 | M | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
+| 4 | Issue 5: duplicates in read-only stores, which `-clean-rules` never modifies, get a per-store note (then the 03-5Q2 line) | [03](work-plan/03-clean-rules.md#issue-5-duplicates-are-still-reported-after--clean-rules) | 3 | S | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
+| 5 | Issue 3: `-clean-rules` deletes rules whose package is confirmed not installed | [03](work-plan/03-clean-rules.md#issue-3--clean-rules-does-not-delete-rules-whose-package-is-not-installed) | 3 (issue 11), 4 | L | Implemented (report-only `Unresolved` until VM F-AC); local Gates 1–4 & 6 pass; Gate 5 open |
+| 6 | Issues 7, 8, 9: fold `-analyze-inbound-rules` and `-analyze-app-package-rules` into `-analyze-rules` | [04](work-plan/04-fold-analysis-commands.md) | 1, 2, 3; 4 and 5 (soft: same function) | L | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
+| 7 | B3: issue 10 (third-party callouts grouped by driver) | [02](work-plan/02-console-json-fixes.md#issue-10-group-third-party-callouts-by-driver-with-the-drivers-friendly-name) | 3 (may move earlier; independent of 4-6) | M | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
+| 8 | Event JSON: E1 console refactor, E2 sink, E3-E4 `-jsonl`, E5 `-json` spool, E6 termination, E7 docs | [05](work-plan/05-event-json.md#13-increments) | 1 (E0 is item 12) | L | Implemented; local Gates 1–4 & 6 pass; Gate 5 / live events open |
+| 8b | AppContainer augmentation: `NetworkIsolationEnumAppContainers` (`NETISO_FLAG_FORCE_COMPUTE_BINARIES`, binaries & capabilities) in `-list-app-packages` and `-analyze-rules`/`-clean-rules` | [ARCHITECTURE](ARCHITECTURE.md), [JSON-OUTPUT](JSON-OUTPUT.md) | 5, 6 | M | Implemented; local Gates 1–4, 6 & live `-list-app-packages -json` pass; Gate 5 & F-AC open |
+| 9 | VM end-to-end tests V1-V4; V5 (events) after 8 | [06](work-plan/06-vm-e2e.md#28-increments-for-scope-2) | 6; user approvals A1-A8 | L | Host prep done (`06-Q1` `-ReportsOnly` + `06-Q2` flush); VM awaits approvals A1–A8 |
 | 10 | WOW64 native application-file checks: probe first, then design | [07](work-plan/07-wow64.md) | probe; user go-ahead | M | deferred |
 
 Dependency notes: 04 phase 1 lists item 12 and issues 1, 4, 6, 11, 2, 5, 3 as prerequisites; 5 and 3 are soft (independent logic, but they edit `ProcessFirewallRules` too). 02 says B3 can go anywhere after B2. 05's increments need only item 12; they can run in parallel with steps 2-7 if a second implementer is free, but each pass still has its own capture baseline.
@@ -47,61 +48,61 @@ Dependency notes: 04 phase 1 lists item 12 and issues 1, 4, 6, 11, 2, 5, 3 as pr
 
 Already decided: item 12 = option (c); `schemaVersion` stays `"1.0"` for the report changes; `-json` is not yet released (schema changes need no version bump); WOW64 is deferred. Detail and alternatives are in each file.
 
-The item 12 and B1 choices in rows 01-Q1 through 01-Q5, 02-1a, and 02-6a are reflected in the current implementation or documentation. They are retained for sign-off, not listed as unimplemented tasks. The first new decisions are 02-11a/11b (scope the diagnostic suppression) and 02-2a/2b (scope the ranking removal).
+The item 12, B1–B3, Issue 3/5, Fold, Event JSON, and `06-Q1`/`06-Q2` choices below are approved by the user and reflected in the current implementation. The open items remaining for user approval are `06-A1..A8` (VM provisioning and execution) and `07-Q9..Q11` (deferred WOW64 work).
 
-| ID | Question | Recommended | Blocks |
+| ID | Question | Decision / Recommended | Blocks |
 |----|----------|-------------|--------|
-| 01-Q1 | Keep `parse_arguments` run step? | Remove; start at `load_configuration` | 1 |
-| 01-Q2 | When to print "Temporarily removing filters for callout driver"? | At execution, only when removal runs | 1 |
-| 01-Q3 | Target of the ~8104 comment | Decided (fact): JSON-OUTPUT.md "Run" | - |
-| 01-Q4 | Package commands still ignore unknown arguments? | Keep | 1 |
-| 01-Q5 | `-json -?` | Usage, exit 0, no file | 1 |
-| 02-1a | Also `True`/`False` to `Yes`/`No`? | No | 2 |
-| 02-2a | Drop rankings from JSON too? | Yes, both; skip computing | 3, 6 |
-| 02-2b | Skip loading WFP filters for `-clean-rules`? | Not now | 3 |
-| 02-6a | Note unconditionally once? | Yes | 2 |
+| 01-Q1 | Keep `parse_arguments` run step? | **Decided (user):** Remove; start at `load_configuration` | 1 |
+| 01-Q2 | When to print "Temporarily removing filters for callout driver"? | **Decided (user):** At execution, only when removal runs | 1 |
+| 01-Q3 | Target of the ~8104 comment | **Decided (fact):** JSON-OUTPUT.md "Run" | - |
+| 01-Q4 | Package commands still ignore unknown arguments? | **Decided (user):** Keep | 1 |
+| 01-Q5 | `-json -?` | **Decided (user):** Usage, exit 0, no file | 1 |
+| 02-1a | Also `True`/`False` to `Yes`/`No`? | **Decided (user):** No | 2 |
+| 02-2a | Drop rankings from JSON too? | **Decided (user):** Yes, both; skip computing | 3, 6 |
+| 02-2b | Skip loading WFP filters for `-clean-rules`? | **Decided (user):** Not now | 3 |
+| 02-6a | Note unconditionally once? | **Decided (user):** Yes | 2 |
 | 02-10a | Driver friendly-name source | **Decided (user):** SCM `DisplayName`; also find the image path (SCM `ImagePath`, then loaded-driver list) and add `driverImagePath` to the JSON | 7 |
 | 02-10b | Callout IDs per line | **Decided (user):** 10; applies only to the `-verbose` ID list | 7 |
 | 02-10c | Keep callout names in the summary? | **Decided (user, changed):** Yes, names per driver; callout IDs dropped from the summary (verbose and JSON only) | 7 |
 | 02-10d | Group the JSON too? | **Decided (user):** add `thirdPartyCalloutDrivers` (name, display name, image path, callout names/IDs); keep `thirdPartyCallouts`; user will review with real-world data | 7 |
-| 02-10e | Print the image path in the console? | Only under `-verbose` (recommended, open) | 7 |
-| 02-11a | Drop full-name `info` diagnostics from the inventory too? | No | 3 |
-| 02-11b | Keep a full-name count line? | No | 3 |
-| 03-3Q1 | Delete package-ID-only rules with no matching package? | No | 5 |
-| 03-3Q2 | Delete an AppIso rule whose owner lacks the package but another user has it? | No | 5 |
-| 03-3Q3 | Split the "non-existing package" count (package-shaped vs other AppContainers)? | Yes, with a sub-line | 5 |
-| 03-3Q4 | Record not-confirmed rules in JSON? | Yes: `cleanup` info diagnostic `missing_package_not_confirmed` | 5 |
-| 03-3Q5 | `CheckFailed` for one name fails the store? | No | 5 |
-| 03-3Q6 | `NetworkIsolationEnumAppContainers` flags | `NETISO_FLAG_FORCE_COMPUTE_BINARIES` until the probe shows `0` is equal | 5 |
-| 03-3Q7 | Logged-off users' AppContainers not enumerated, or platform not probed | Coverage `Unresolved`: report only, never delete | 5 |
-| 03-3Q8 | Approved rule fails the pre-deletion re-check | `NotAttempted` + console line + diagnostic | 5 |
-| 03-5Q1 | Add the read-only fact to `analyze_rules` JSON? | No | 4 |
-| 03-5Q2 | Add an "After cleanup ... remaining" line in writable stores? | Yes, separate step after the note | 4 |
-| 03-5Q3 | Name Defender/OS policy as the source of WSH duplicates? | No | 4 |
-| 04-Q1 | User summary counts | All rules in the store | 6 |
-| 04-Q2 | Inbound section position | Last in the store, new heading | 6 |
-| 04-Q3 | User summary position | After app-package summary | 6 |
-| 04-Q4 | Old flags | Remove; specific message, usage, `ERROR_BAD_ARGUMENTS` | 6 |
-| 04-Q5 | Equivalence note position | First store with inbound total > 0 | 6 |
-| 04-Q6 | `-clean-rules` prints both new sections? | Yes, for stores it modifies | 6 |
-| 04-Q7 | Verbose inbound per-rule lists? | Yes | 6 |
-| 04-Q8 | JSON rule lists for user analysis? | No, counts only | 6 |
-| 04-Q9 | Keep `excludedDeletedRuleCount`? | Keep | 6 |
-| 04-Q10 | Keep `-list-app-packages`? | Yes, unchanged | 6 |
-| 04-Q11 | `-?` with a removed flag | Usage, exit 0; removed-flag check next, before all others | 6 |
-| 05-Q1 | Ctrl-C end status | `completed`; `stopReason` tells cases apart | 8 |
-| 05-Q2 | Event `schemaVersion` | **Decided by the user:** "1.0" stays for event output too, no version change | 8 |
-| 05-Q3 | `-jsonl` share-read while capturing? | Yes | 8 |
-| 05-Q4 | Event and report commands under `-json` | Exclusive | 8 |
-| 05-Q5 | `-assemble-event-spool` later? | Not now | 8 |
-| 05-Q6 | Where event tests live | Rename to `EventPrintTests`; JSON in `ProfileJsonReportTests` | 8 |
-| 05-Q7 | Fix WFP console quirks now? | No: byte-identical first, fix later | 8 |
-| 05-Q8 | Replace `FAIL_FAST` on time conversion? | Yes, in that later fix | 8 |
-| 05-Q12 | Queue capacity and timeout | Constants | 8 |
-| 05-Q13 | `-json` event target after a failed assembly | Complete or untouched (temp file + rename); spool kept | 8 |
+| 02-10e | Print the image path in the console? | **Decided (user):** Only under `-verbose` | 7 |
+| 02-11a | Drop full-name `info` diagnostics from the inventory too? | **Decided (user):** No | 3 |
+| 02-11b | Keep a full-name count line? | **Decided (user):** No | 3 |
+| 03-3Q1 | Delete package-ID-only rules with no matching package? | **Decided (user):** No | 5 |
+| 03-3Q2 | Delete an AppIso rule whose owner lacks the package but another user has it? | **Decided (user):** No | 5 |
+| 03-3Q3 | Split the "non-existing package" count (package-shaped vs other AppContainers)? | **Decided (user):** Yes, with a sub-line | 5 |
+| 03-3Q4 | Record not-confirmed rules in JSON? | **Decided (user):** Yes: `cleanup` info diagnostic `missing_package_not_confirmed` | 5 |
+| 03-3Q5 | `CheckFailed` for one name fails the store? | **Decided (user):** No | 5 |
+| 03-3Q6 | `NetworkIsolationEnumAppContainers` flags | **Decided (user):** `NETISO_FLAG_FORCE_COMPUTE_BINARIES` until the VM probe shows `0` is equal (required for `binaries` output in `-list-app-packages` and `-analyze-rules`) | 5, 8b |
+| 03-3Q7 | Logged-off users' AppContainers not enumerated, or platform not probed | **Decided (user):** Coverage `Unresolved`: report only, never delete (until VM fixture F-AC passes) | 5 |
+| 03-3Q8 | Approved rule fails the pre-deletion re-check | **Decided (user):** `NotAttempted` + console line + diagnostic | 5 |
+| 03-5Q1 | Add the read-only fact to `analyze_rules` JSON? | **Decided (user):** No | 4 |
+| 03-5Q2 | Add an "After cleanup ... remaining" line in writable stores? | **Decided (user):** Yes, separate step after the note | 4 |
+| 03-5Q3 | Name Defender/OS policy as the source of WSH duplicates? | **Decided (user):** No | 4 |
+| 04-Q1 | User summary counts | **Decided (user):** All rules in the store | 6 |
+| 04-Q2 | Inbound section position | **Decided (user):** Last in the store, new heading | 6 |
+| 04-Q3 | User summary position | **Decided (user):** After app-package summary | 6 |
+| 04-Q4 | Old flags | **Decided (user):** Remove; specific message, usage, `ERROR_BAD_ARGUMENTS` | 6 |
+| 04-Q5 | Equivalence note position | **Decided (user):** First store with inbound total > 0 | 6 |
+| 04-Q6 | `-clean-rules` prints both new sections? | **Decided (user):** Yes, for stores it modifies | 6 |
+| 04-Q7 | Verbose inbound per-rule lists? | **Decided (user):** Yes | 6 |
+| 04-Q8 | JSON rule lists for user analysis? | **Decided (user):** No, counts only | 6 |
+| 04-Q9 | Keep `excludedDeletedRuleCount`? | **Decided (user):** Keep | 6 |
+| 04-Q10 | Keep `-list-app-packages`? | **Decided (user):** Keep and augment with `NetworkIsolationEnumAppContainers` (`data.appContainers`) | 6, 8b |
+| 04-Q11 | `-?` with a removed flag | **Decided (user):** Usage, exit 0; removed-flag check next, before all others | 6 |
+| 05-Q1 | Ctrl-C end status | **Decided (user):** `completed`; `stopReason` tells cases apart | 8 |
+| 05-Q2 | Event `schemaVersion` | **Decided (user):** "1.0" stays for event output too, no version change | 8 |
+| 05-Q3 | `-jsonl` share-read while capturing? | **Decided (user):** Yes | 8 |
+| 05-Q4 | Event and report commands under `-json` | **Decided (user):** Exclusive | 8 |
+| 05-Q5 | `-assemble-event-spool` later? | **Decided (user):** Not now | 8 |
+| 05-Q6 | Where event tests live | **Decided (user):** Rename to `EventPrintTests`; JSON in `ProfileJsonReportTests` | 8 |
+| 05-Q7 | Fix WFP console quirks now? | **Decided (user):** No: byte-identical first, fix later | 8 |
+| 05-Q8 | Replace `FAIL_FAST` on time conversion? | **Decided (user):** Yes, in that later fix | 8 |
+| 05-Q12 | Queue capacity and timeout | **Decided (user):** Constants | 8 |
+| 05-Q13 | `-json` event target after a failed assembly | **Decided (user):** Complete or untouched (temp file + rename); spool kept | 8 |
 | 06-A1..A8 | VM approvals (create, copy, read-only, mutating, clean, Shields Up, traffic, revert) | Each a separate dated yes | 9 |
-| 06-Q1 | Validating VM reports | Tester adds a `-ReportsOnly` validator mode | 9 |
-| 06-Q2 | Prompts not flushed before reading stdin | Decided: flush implemented (`FlushPromptOutput` / `fflush(stdout)` before each stdin prompt read; not ConPTY) | 9 (V4) |
+| 06-Q1 | Validating VM reports | **Decided (user):** Tester adds a `-ReportsOnly` validator mode (implemented) | 9 |
+| 06-Q2 | Prompts not flushed before reading stdin | **Decided (user):** Flush implemented (`FlushPromptOutput` / `fflush(stdout)` before each stdin prompt read; not ConPTY) | 9 (V4) |
 | 07-Q9 | ARM64 probe; skip until then? | Keep the ARM64 skip until probed | 10 |
 | 07-Q10 | `wow64_redirection` in schema | Keep while the ARM64 skip emits it; remove only after the probe, when no producer remains | 10 |
 | 07-Q11 | Native redirection for string-resource DLLs? | No, follow-up | 10 |
@@ -122,5 +123,15 @@ Every pass runs all six [gates in RESUME.md](RESUME.md#gates-run-all-before-comm
 - 03: the issue 3 [acceptance checklist](work-plan/03-clean-rules.md#acceptance-checklist) and the issue 5 [acceptance checklist](work-plan/03-clean-rules.md#acceptance-checklist-1).
 - 04: the [04 acceptance checks](work-plan/04-fold-analysis-commands.md#12-acceptance-checks).
 - 05: the [05 acceptance checks](work-plan/05-event-json.md#15-acceptance-checks).
-- 06: the [06 acceptance checks](work-plan/06-vm-e2e.md#29-acceptance-checks).
+- 06: every item of the [06 acceptance checks](work-plan/06-vm-e2e.md#29-acceptance-checks).
 - 07: the [07 acceptance checks](work-plan/07-wow64.md#37-acceptance-checks).
+
+## Deferred product follow-ups
+
+Non-blocking engineering cleanups tracked for a subsequent pass:
+
+- **`FirewallRules.cpp` DLL search order:** Replace `LoadLibraryW(L"FirewallAPI.dll")` with `LoadLibraryExW(L"FirewallAPI.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)` (matching `AppContainers.cpp` and `NormalizedFirewallRule.cpp`).
+- **`FirewallRulePrintTests.cpp` cleanup & test precision:** Convert `InstalledPackageLookups` to designated initializers and replace the modulo-0 boundary test values (`65536` network, `256` framing) with strictly discriminating non-zero wrap values (`65537`, `257` are already covered).
+- **`TcpipEvents.cpp` legacy enum cleanup:** Remove the unused `IpDiscardReason`, `InetDiscardReason`, and `FlDiscardReason` enums now superseded by `EventRecords.h`.
+- **AppContainer double-OOM & mixed-reference polish:** In `ProfileJsonReportAppPackages.cpp`, build the local `data` object before inserting `inventory`/`appContainers` into `Result(command)` (or synthesize `app_container_enumeration_failed` in `BuildAppContainerInventoryJson` if double-OOM leaves `diagnostics` empty while `status == Failed`); align `ARCHITECTURE.md` and `TESTING-PLAN.md` mixed-reference wording on `missingPackageFamilyNameShapeRuleCount` with `JSON-OUTPUT.md`.
+- **Console / live-event follow-ups:** Address any remaining `05-Q7` / `05-Q8` console rendering cleanups after live Gate 5 event capture verification.

@@ -526,6 +526,7 @@ AnalyzePackageRules(
 
 		if (matchedAppContainer.has_value())
 		{
+			rule.matched_app_container = true;
 			std::ranges::sort(
 			    matchedAppContainer->binaries,
 			    [](const std::wstring& lhs, const std::wstring& rhs)
@@ -697,6 +698,11 @@ DeleteMissingPackageRules(
 	for (auto& rule : rules)
 	{
 		if (rule.is_rule_deleted)
+		{
+			continue;
+		}
+
+		if (rule.matched_app_container)
 		{
 			continue;
 		}
