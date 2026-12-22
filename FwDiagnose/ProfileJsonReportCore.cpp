@@ -92,13 +92,30 @@ constexpr auto c_packageAnalysisOrder = std::to_array<std::wstring_view>(
      L"packageFamilyNameRuleCount",
      L"missingPackageFamilyNameRuleCount",
      L"missingPackageFamilyNameShapeRuleCount",
+     L"matchedAppContainerRuleCount",
      L"missingPackageIdRules",
      L"missingPackageFamilyNameRules",
+     L"matchedAppContainerRules",
      L"diagnostics"});
 // an analysis that failed before it produced anything
 constexpr auto c_failedAnalysisOrder = std::to_array<std::wstring_view>({L"status", L"diagnostics"});
 constexpr auto c_appPackageInventoryOrder =
     std::to_array<std::wstring_view>({L"status", L"packageCount", L"packages", L"diagnostics"});
+constexpr auto c_appContainerInventoryOrder =
+    std::to_array<std::wstring_view>({L"status", L"appContainerCount", L"appContainers", L"diagnostics"});
+constexpr auto c_appContainerRecordOrder = std::to_array<std::wstring_view>(
+    {L"appContainerName",
+     L"appContainerSid",
+     L"userSid",
+     L"kind",
+     L"packageFullName",
+     L"registeredWithPackageManager",
+     L"displayName",
+     L"description",
+     L"workingDirectory",
+     L"binaries",
+     L"capabilities"});
+constexpr auto c_appContainerCapabilityOrder = std::to_array<std::wstring_view>({L"sid", L"attributes"});
 constexpr auto c_appPackageRecordOrder = std::to_array<std::wstring_view>(
     {L"name",
      L"version",
@@ -147,6 +164,11 @@ constexpr auto c_rankedRuleNameOrder =
 constexpr auto c_duplicateAnalysisOrder = std::to_array<std::wstring_view>(
     {L"status", L"ignoredFields", L"duplicateSetCount", L"duplicateRuleCount", L"duplicateSets"});
 constexpr auto c_duplicateSetOrder = std::to_array<std::wstring_view>({L"ruleCount", L"application", L"rules"});
+constexpr auto c_matchedAppContainerRuleOrder = JoinKeys(
+    c_ruleIdentityKeys,
+    c_rulePackageOwnerKeys,
+    std::to_array<std::wstring_view>(
+        {L"matchedReferences", L"appContainerName", L"appContainerSid", L"userSid", L"packageFullName", L"binaries"}));
 constexpr auto c_ruleEntryOrder = JoinKeys(
     c_ruleIdentityKeys,
     std::to_array<std::wstring_view>({L"application"}),
@@ -197,8 +219,8 @@ constexpr auto c_ruleContentsOrder = std::to_array<std::wstring_view>(
      L"localPorts",
      L"remotePorts",
      L"icmpTypeCodeConstraints"});
-constexpr auto c_dataOrder =
-    std::to_array<std::wstring_view>({L"firewallProfiles", L"inventory", L"stores", L"cleanupSummary"});
+constexpr auto c_dataOrder = std::to_array<std::wstring_view>(
+    {L"firewallProfiles", L"inventory", L"appContainers", L"stores", L"cleanupSummary"});
 constexpr auto c_cleanupOrder = std::to_array<std::wstring_view>(
     {L"status", L"counts", L"remainingDuplicateSetCount", L"remainingDuplicateRuleCount", L"actions", L"diagnostics"});
 constexpr auto c_cleanupSummaryOrder =
@@ -633,6 +655,7 @@ constexpr JsonObjectKind c_jsonObjectKinds[]{
     {.keys = {L"requestedState"}, .order = c_shieldsUpChangeOrder},
     {.keys = {L"setOutcome"}, .order = c_shieldsUpProfileOrder},
     {.keys = {L"firewallProfiles", L"stores"}, .order = c_dataOrder},
+    {.keys = {L"appContainerCount", L"appContainers"}, .order = c_appContainerInventoryOrder},
     {.keys = {L"inventory"}, .order = c_dataOrder},
     {.keys = {L"actions", L"counts"}, .order = c_cleanupOrder},
     {.keys = {L"cleanedStoreCount"}, .order = c_cleanupSummaryOrder},
@@ -645,9 +668,12 @@ constexpr JsonObjectKind c_jsonObjectKinds[]{
     {.keys = {L"category", L"count"}, .order = c_categoryOrder},
     {.keys = {L"packageCount", L"packages"}, .order = c_appPackageInventoryOrder},
     {.keys = {L"major", L"minor", L"revision"}, .order = c_appPackageVersionOrder},
+    {.keys = {L"sid", L"attributes"}, .order = c_appContainerCapabilityOrder, .size = 2},
     {.keys = {L"status", L"categories"}, .order = c_packageReferenceAnalysisOrder, .size = 2},
     {.keys = {L"totalRuleCount", L"errorRuleCount", L"categories"}, .order = c_ruleDetailsOrder},
     {.keys = {L"name", L"fullName", L"familyName"}, .order = c_appPackageRecordOrder},
+    {.keys = {L"appContainerName", L"appContainerSid", L"registeredWithPackageManager"},
+     .order = c_appContainerRecordOrder},
     {.keys = {L"store", L"displayName", L"status"}, .order = c_storeOrder},
     // before applicationAnalysis, whose applicationRuleCount key userAnalysis also has
     {.keys = {L"ruleCount", L"applicationRuleCount", L"localUserRuleCount"}, .order = c_userAnalysisOrder, .size = 7},
@@ -663,6 +689,7 @@ constexpr JsonObjectKind c_jsonObjectKinds[]{
     {.keys = {L"ruleId", L"property", L"raw"}, .order = c_propertyFailureOrder},
     {.keys = {L"ruleId", L"field", L"raw"}, .order = c_resolutionFailureOrder},
     {.keys = {L"status", L"diagnostic"}, .order = c_ruleTextResolutionOrder, .size = 2},
+    {.keys = {L"ruleId", L"appContainerSid"}, .order = c_matchedAppContainerRuleOrder},
     {.keys = {L"ruleId"}, .order = c_ruleEntryOrder},
     {.keys = {L"domain", L"code", L"hex"}, .order = c_errorOrder},
     // the report, its run and results, and the diagnostics and their subjects

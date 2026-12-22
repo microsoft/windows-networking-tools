@@ -5,23 +5,11 @@
 
 using namespace ProfileJsonReportInternal;
 
-//
-// WriteAppPackageInventoryJson
-//
-// Adds a plain app-package inventory snapshot to the command's result, under the command's inventory key.
-//
-// Parameters:
-//   inventory [in] - the package inventory and its collection/SID diagnostics
-//   command   [in] - the JSON command result to update
-//
-void
-WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCommand command)
+namespace
 {
-	if (!ProfileJsonReportEnabled())
-	{
-		return;
-	}
-
+JsonObject
+BuildAppPackageInventoryJson(const AppPackageInventoryResult& inventory)
+{
 	JsonObject inventoryObject;
 	inventoryObject.SetNamedValue(L"status", String(GetAppPackageInventoryStatusName(inventory.status)));
 	inventoryObject.SetNamedValue(L"packageCount", JsonCount(inventory.packages.size()));
@@ -72,11 +60,123 @@ WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCom
 		            .error = DiagnosticError::Of(entry.error)}
 		            .ToJson();
 	        }));
+	return inventoryObject;
+}
+
+JsonObject
+BuildAppContainerInventoryJson(const AppContainerInventoryResult& appContainers)
+{
+	JsonObject appContainersObject;
+	appContainersObject.SetNamedValue(L"status", String(GetAppContainerInventoryStatusName(appContainers.status)));
+	appContainersObject.SetNamedValue(L"appContainerCount", JsonCount(appContainers.containers.size()));
+
+	const auto containersInDisplayOrder = GetAppContainerRecordsInDisplayOrder(appContainers.containers);
+	JsonArray containers;
+	for (const auto& container : containersInDisplayOrder)
+	{
+		JsonObject entry;
+		entry.SetNamedValue(L"appContainerName", String(container.appContainerName));
+		entry.SetNamedValue(L"appContainerSid", String(container.appContainerSid));
+		entry.SetNamedValue(L"userSid", JsonNullable(container.userSid));
+		entry.SetNamedValue(L"kind", String(IsPackagedAppContainer(container) ? L"packaged" : L"non_packaged"));
+		entry.SetNamedValue(L"packageFullName", JsonNullable(container.packageFullName));
+		entry.SetNamedValue(
+		    L"registeredWithPackageManager",
+		    String(GetPackageManagerRegistrationName(container.registeredWithPackageManager)));
+		entry.SetNamedValue(L"displayName", JsonNullable(container.displayName));
+		entry.SetNamedValue(L"description", JsonNullable(container.description));
+		entry.SetNamedValue(L"workingDirectory", JsonNullable(container.workingDirectory));
+		entry.SetNamedValue(
+		    L"binaries",
+		    ToJsonArray(
+		        container.binaries,
+		        [](const std::wstring& path)
+		        {
+			        return String(path);
+		        }));
+		entry.SetNamedValue(
+		    L"capabilities",
+		    ToJsonArray(
+		        container.capabilities,
+		        [](const AppContainerCapabilityRecord& capability)
+		        {
+			        JsonObject capObject;
+			        capObject.SetNamedValue(L"sid", String(capability.sid));
+			        capObject.SetNamedValue(L"attributes", JsonCount(capability.attributes));
+			        return capObject;
+		        }));
+		containers.Append(entry);
+	}
+	appContainersObject.SetNamedValue(L"appContainers", containers);
+	appContainersObject.SetNamedValue(
+	    L"diagnostics",
+	    ToJsonArray(
+	        appContainers.diagnostics,
+	        [](const AppContainerInventoryDiagnostic& entry)
+	        {
+		        return JsonDiagnostic{
+		            .severity = DiagnosticSeverity::Error,
+		            .code = entry.code,
+		            .message = entry.message,
+		            .operation = entry.operation,
+		            .subject = JsonSubject({{L"property", String(entry.subjectProperty)}}),
+		            .error = DiagnosticError::Of(entry.error)}
+		            .ToJson();
+	        }));
+	return appContainersObject;
+}
+} // namespace
+
+//
+// WriteAppPackageInventoryJson
+//
+// Adds a plain app-package inventory snapshot to the command's result, under the command's inventory key.
+//
+// Parameters:
+//   inventory [in] - the package inventory and its collection/SID diagnostics
+//   command   [in] - the JSON command result to update
+//
+void
+WriteAppPackageInventoryJson(const AppPackageInventoryResult& inventory, JsonCommand command)
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
 
 	const auto* inventoryKey = Traits(command).inventoryKey;
 	THROW_HR_IF_MSG(E_UNEXPECTED, !inventoryKey, "The command has no app-package inventory.");
-	JsonReport::Active().Result(command).GetNamedObject(L"data").SetNamedValue(inventoryKey, inventoryObject);
+	JsonReport::Active().Result(command).GetNamedObject(L"data").SetNamedValue(
+	    inventoryKey,
+	    BuildAppPackageInventoryJson(inventory));
 	if (command == JsonCommand::ListAppPackages && inventory.status == AppPackageInventoryStatus::Failed)
+	{
+		JsonReport::Active().FailResult(command);
+	}
+}
+
+//
+// WriteListAppPackagesJson
+//
+// Adds both the PackageManager inventory and NetworkIsolationEnumAppContainers inventory to list_app_packages,
+// and fails the result only when both inventories failed.
+//
+void
+WriteListAppPackagesJson(
+    const AppPackageInventoryResult& inventory, const AppContainerInventoryResult& appContainers, JsonCommand command)
+{
+	if (!ProfileJsonReportEnabled())
+	{
+		return;
+	}
+
+	const auto* inventoryKey = Traits(command).inventoryKey;
+	THROW_HR_IF_MSG(E_UNEXPECTED, !inventoryKey, "The command has no app-package inventory.");
+	auto data = JsonReport::Active().Result(command).GetNamedObject(L"data");
+	data.SetNamedValue(inventoryKey, BuildAppPackageInventoryJson(inventory));
+	data.SetNamedValue(L"appContainers", BuildAppContainerInventoryJson(appContainers));
+	if (command == JsonCommand::ListAppPackages && inventory.status == AppPackageInventoryStatus::Failed &&
+	    appContainers.status == AppContainerEnumerationStatus::Failed)
 	{
 		JsonReport::Active().FailResult(command);
 	}

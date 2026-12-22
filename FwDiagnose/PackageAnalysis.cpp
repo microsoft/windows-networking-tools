@@ -60,7 +60,309 @@ EqualOrdinalIgnoreCase(std::wstring_view left, std::wstring_view right) noexcept
 	           static_cast<int>(right.size()),
 	           TRUE) == CSTR_EQUAL;
 }
+
+int
+CompareText(std::wstring_view lhs, std::wstring_view rhs)
+{
+	const auto normalizedLhs = NormalizedString::Create(std::wstring(lhs));
+	const auto normalizedRhs = NormalizedString::Create(std::wstring(rhs));
+	const auto alphabetical = NormalizedString::AlphabeticalCompare(normalizedLhs, normalizedRhs);
+	if (alphabetical != 0)
+	{
+		return alphabetical;
+	}
+	return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
+}
+
+int
+CompareOptionalText(const std::optional<std::wstring>& lhs, const std::optional<std::wstring>& rhs)
+{
+	if (lhs.has_value() != rhs.has_value())
+	{
+		return lhs.has_value() ? 1 : -1;
+	}
+	if (!lhs.has_value())
+	{
+		return 0;
+	}
+	return CompareText(*lhs, *rhs);
+}
+
+int
+CompareAppContainerBinaries(const std::vector<std::wstring>& lhs, const std::vector<std::wstring>& rhs)
+{
+	const auto common = std::min(lhs.size(), rhs.size());
+	for (size_t index = 0; index < common; ++index)
+	{
+		if (const auto order = CompareText(lhs[index], rhs[index]); order != 0)
+		{
+			return order;
+		}
+	}
+	return lhs.size() < rhs.size() ? -1 : lhs.size() > rhs.size() ? 1 : 0;
+}
+
+int
+CompareAppContainerCapabilities(
+    const std::vector<AppContainerCapabilityRecord>& lhs, const std::vector<AppContainerCapabilityRecord>& rhs)
+{
+	const auto common = std::min(lhs.size(), rhs.size());
+	for (size_t index = 0; index < common; ++index)
+	{
+		if (const auto order = CompareText(lhs[index].sid, rhs[index].sid); order != 0)
+		{
+			return order;
+		}
+		if (lhs[index].attributes != rhs[index].attributes)
+		{
+			return lhs[index].attributes < rhs[index].attributes ? -1 : 1;
+		}
+	}
+	return lhs.size() < rhs.size() ? -1 : lhs.size() > rhs.size() ? 1 : 0;
+}
+
+void
+SortAppContainerChildren(AppContainerRecord& record)
+{
+	std::ranges::sort(
+	    record.binaries,
+	    [](const std::wstring& lhs, const std::wstring& rhs)
+	    {
+		    return CompareText(lhs, rhs) < 0;
+	    });
+	std::ranges::sort(
+	    record.capabilities,
+	    [](const AppContainerCapabilityRecord& lhs, const AppContainerCapabilityRecord& rhs)
+	    {
+		    if (const auto order = CompareText(lhs.sid, rhs.sid); order != 0)
+		    {
+			    return order < 0;
+		    }
+		    return lhs.attributes < rhs.attributes;
+	    });
+}
+
+bool
+AppContainerRecordLess(const AppContainerRecord& lhs, const AppContainerRecord& rhs)
+{
+	if (const auto order = CompareText(lhs.appContainerName, rhs.appContainerName); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareText(lhs.appContainerSid, rhs.appContainerSid); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareOptionalText(lhs.userSid, rhs.userSid); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareOptionalText(lhs.packageFullName, rhs.packageFullName); order != 0)
+	{
+		return order < 0;
+	}
+	if (lhs.registeredWithPackageManager != rhs.registeredWithPackageManager)
+	{
+		return static_cast<uint8_t>(lhs.registeredWithPackageManager) <
+		       static_cast<uint8_t>(rhs.registeredWithPackageManager);
+	}
+	if (const auto order = CompareOptionalText(lhs.displayName, rhs.displayName); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareOptionalText(lhs.description, rhs.description); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareOptionalText(lhs.workingDirectory, rhs.workingDirectory); order != 0)
+	{
+		return order < 0;
+	}
+	if (const auto order = CompareAppContainerBinaries(lhs.binaries, rhs.binaries); order != 0)
+	{
+		return order < 0;
+	}
+	return CompareAppContainerCapabilities(lhs.capabilities, rhs.capabilities) < 0;
+}
+
+std::wstring
+FormatOptionalConsoleValue(const std::optional<std::wstring>& value)
+{
+	if (!value.has_value())
+	{
+		return FirewallRuleNoValueText;
+	}
+	if (value->empty())
+	{
+		return FirewallRuleEmptyText;
+	}
+	return GetEscapedConsoleText(*value);
+}
 } // namespace
+
+bool
+IsPackagedAppContainer(const AppContainerRecord& record) noexcept
+{
+	return record.packageFullName.has_value() && !record.packageFullName->empty();
+}
+
+PCWSTR
+GetAppContainerInventoryStatusName(AppContainerEnumerationStatus status) noexcept
+{
+	switch (status)
+	{
+	case AppContainerEnumerationStatus::Completed:
+		return L"completed";
+	case AppContainerEnumerationStatus::Failed:
+		return L"failed";
+	}
+	return L"failed";
+}
+
+PCWSTR
+GetPackageManagerRegistrationName(PackageManagerRegistration registration) noexcept
+{
+	switch (registration)
+	{
+	case PackageManagerRegistration::Registered:
+		return L"registered";
+	case PackageManagerRegistration::NotRegistered:
+		return L"not_registered";
+	case PackageManagerRegistration::Unknown:
+		return L"unknown";
+	}
+	return L"unknown";
+}
+
+AppContainerInventoryResult
+GetAppContainerInventoryResult(
+    std::vector<AppContainerRecord> records,
+    AppContainerEnumerationStatus enumerationStatus,
+    HRESULT enumerationError,
+    PCWSTR enumerationOperation)
+{
+	AppContainerInventoryResult result;
+	const bool enumerationFailed =
+	    enumerationStatus == AppContainerEnumerationStatus::Failed || FAILED(enumerationError);
+	result.enumerationError = enumerationFailed ? (FAILED(enumerationError) ? enumerationError : E_UNEXPECTED) : S_OK;
+	result.enumerationOperation = enumerationFailed ? enumerationOperation : nullptr;
+
+	if (enumerationFailed)
+	{
+		result.status = AppContainerEnumerationStatus::Failed;
+		result.diagnostics.push_back(
+		    {.code = L"app_container_enumeration_failed",
+		     .operation = GetAppContainerEnumerationOperation(result.enumerationOperation),
+		     .subjectProperty = L"installedAppContainers",
+		     .message = L"AppContainers could not be enumerated.",
+		     .error = result.enumerationError});
+		return result;
+	}
+
+	result.containers = std::move(records);
+	for (auto& container : result.containers)
+	{
+		SortAppContainerChildren(container);
+	}
+	result.status = AppContainerEnumerationStatus::Completed;
+	return result;
+}
+
+std::vector<AppContainerRecord>
+GetAppContainerRecordsInDisplayOrder(std::span<const AppContainerRecord> records)
+{
+	std::vector<AppContainerRecord> result(records.begin(), records.end());
+	for (auto& container : result)
+	{
+		SortAppContainerChildren(container);
+	}
+	std::ranges::sort(result, AppContainerRecordLess);
+	return result;
+}
+
+std::wstring
+FormatAllAppPackages(const AppPackageInventoryResult& inventory, const AppContainerInventoryResult& appContainers)
+{
+	std::wstring text = L"Packaged apps (PackageManager):\n";
+	if (FAILED(inventory.enumerationError))
+	{
+		text += std::format(
+		    L"  Failed to load packaged apps: {} failed (0x{:08X})\n",
+		    GetAppPackagesLoadOperation(inventory.enumerationOperation),
+		    static_cast<uint32_t>(inventory.enumerationError));
+	}
+	const auto packages = GetAppPackageRecordsInDisplayOrder(inventory.packages);
+	if (!packages.empty() || SUCCEEDED(inventory.enumerationError))
+	{
+		text += std::format(L"  Count: {}\n", packages.size());
+	}
+	for (const auto& package : packages)
+	{
+		text += L'\n';
+		text += std::format(L"Package: {}\n", GetEscapedConsoleText(package.name));
+		text += std::format(
+		    L"  Version: {}.{}.{}.{}\n",
+		    package.version.major,
+		    package.version.minor,
+		    package.version.build,
+		    package.version.revision);
+		text += std::format(L"  Architecture: {}\n", package.architecture);
+		text += std::format(L"  ResourceId: {}\n", GetEscapedConsoleText(package.resourceId));
+		text += std::format(L"  Publisher: {}\n", GetEscapedConsoleText(package.publisher));
+		text += std::format(L"  PublisherId: {}\n", GetEscapedConsoleText(package.publisherId));
+		text += std::format(L"  FullName: {}\n", GetEscapedConsoleText(package.fullName));
+		text += std::format(L"   - FullName SID: {}\n", package.fullNameSid.has_value() ? *package.fullNameSid : L"");
+		text += std::format(L"  FamilyName: {}\n", GetEscapedConsoleText(package.familyName));
+		text +=
+		    std::format(L"   - FamilyName SID: {}\n", package.familyNameSid.has_value() ? *package.familyNameSid : L"");
+	}
+
+	text += L"\nAppContainers (NetworkIsolationEnumAppContainers):\n";
+	if (FAILED(appContainers.enumerationError))
+	{
+		text += std::format(
+		    L"  Failed to enumerate AppContainers: {} failed (0x{:08X})\n",
+		    GetAppContainerEnumerationOperation(appContainers.enumerationOperation),
+		    static_cast<uint32_t>(appContainers.enumerationError));
+		return text;
+	}
+
+	const auto containers = GetAppContainerRecordsInDisplayOrder(appContainers.containers);
+	text += std::format(L"  Count: {}\n", containers.size());
+	for (const auto& container : containers)
+	{
+		const PCWSTR registrationText =
+		    container.registeredWithPackageManager == PackageManagerRegistration::Registered      ? L"registered"
+		    : container.registeredWithPackageManager == PackageManagerRegistration::NotRegistered ? L"not registered"
+		                                                                                          : L"unknown";
+		text += L'\n';
+		text += std::format(
+		    L"AppContainer: {} [{}]\n",
+		    GetEscapedConsoleText(container.appContainerName),
+		    IsPackagedAppContainer(container) ? L"Packaged" : L"Non-packaged");
+		text += std::format(L"  PackageManager registration: {}\n", registrationText);
+		text += std::format(L"  AppContainer SID: {}\n", GetEscapedConsoleText(container.appContainerSid));
+		text += std::format(L"  User SID: {}\n", FormatOptionalConsoleValue(container.userSid));
+		text += std::format(L"  PackageFullName: {}\n", FormatOptionalConsoleValue(container.packageFullName));
+		text += std::format(L"  DisplayName: {}\n", FormatOptionalConsoleValue(container.displayName));
+		text += std::format(L"  Description: {}\n", FormatOptionalConsoleValue(container.description));
+		text += std::format(L"  WorkingDirectory: {}\n", FormatOptionalConsoleValue(container.workingDirectory));
+		text += std::format(L"  Binaries ({}):\n", container.binaries.size());
+		for (const auto& binary : container.binaries)
+		{
+			text += std::format(L"    {}\n", GetEscapedConsoleText(binary));
+		}
+		text += std::format(L"  Capabilities ({}):\n", container.capabilities.size());
+		for (const auto& capability : container.capabilities)
+		{
+			text += std::format(
+			    L"    {} (Attributes: 0x{:08X})\n",
+			    GetEscapedConsoleText(capability.sid),
+			    capability.attributes);
+		}
+	}
+	return text;
+}
 
 bool
 IsPackageFamilyNameShape(std::wstring_view name) noexcept
@@ -131,6 +433,9 @@ AnalyzePackageRules(
 		return analysis;
 	}
 
+	analysis.appContainersLoadResult = lookups.appContainersLoadResult;
+	analysis.appContainersLoadOperation = lookups.appContainersLoadOperation;
+
 	std::erase_if(
 	    sidFailures,
 	    [](const AppContainerSidFailure& failure) noexcept
@@ -138,23 +443,41 @@ AnalyzePackageRules(
 		    return failure.kind != PackageNameKind::FamilyName;
 	    });
 	analysis.sidFailures = std::move(sidFailures);
+
+	const auto emptyFamilyName = NormalizedString::Create(L"");
 	for (auto& rule : rules)
 	{
+		std::optional<MatchedAppContainerInfo> matchedAppContainer;
+		std::vector<PackageReference> matchedReferences;
+
 		const PCWSTR package_id = rule.fw_rule->wszPackageId; // the package ID SID
 		if (package_id && package_id[0] != L'\0')
 		{
 			++analysis.packageIdRuleCount;
 			if (!lookups.packageIdExists(package_id))
 			{
-				rule.missing_package_id = true;
-				analysis.missingPackageRules.push_back(
-				    {.ruleId = rule.fw_rule->wszRuleId,
-				     .name = rule.fw_rule->wszName,
-				     .reference = PackageReference::PackageId,
-				     .package = package_id,
-				     .displayName = rule.GetRuleNameForConsole(),
-				     .packageIdentity = rule.package_identity,
-				     .ruleText = rule.rule_text});
+				std::optional<MatchedAppContainerInfo> match;
+				if (SUCCEEDED(lookups.appContainersLoadResult) && lookups.findAppContainer)
+				{
+					match = lookups.findAppContainer(package_id, emptyFamilyName);
+				}
+				if (match.has_value())
+				{
+					matchedReferences.push_back(PackageReference::PackageId);
+					matchedAppContainer = std::move(match);
+				}
+				else
+				{
+					rule.missing_package_id = true;
+					analysis.missingPackageRules.push_back(
+					    {.ruleId = rule.fw_rule->wszRuleId,
+					     .name = rule.fw_rule->wszName,
+					     .reference = PackageReference::PackageId,
+					     .package = package_id,
+					     .displayName = rule.GetRuleNameForConsole(),
+					     .packageIdentity = rule.package_identity,
+					     .ruleText = rule.rule_text});
+				}
 			}
 		}
 
@@ -169,20 +492,64 @@ AnalyzePackageRules(
 			}
 			if (!lookups.packageFamilyNameExists(rule.normalized_package_family_name))
 			{
-				rule.missing_package_family_name = true;
-				if (IsPackageFamilyNameShape(package_family_name))
+				std::optional<MatchedAppContainerInfo> match;
+				if (SUCCEEDED(lookups.appContainersLoadResult) && lookups.findAppContainer)
 				{
-					++analysis.missingPackageFamilyNameShapeRuleCount;
+					match = lookups.findAppContainer(nullptr, rule.normalized_package_family_name);
 				}
-				analysis.missingPackageRules.push_back(
-				    {.ruleId = rule.fw_rule->wszRuleId,
-				     .name = rule.fw_rule->wszName,
-				     .reference = PackageReference::PackageFamilyName,
-				     .package = package_family_name,
-				     .displayName = rule.GetRuleNameForConsole(),
-				     .packageIdentity = rule.package_identity,
-				     .ruleText = rule.rule_text});
+				if (match.has_value())
+				{
+					matchedReferences.push_back(PackageReference::PackageFamilyName);
+					if (!matchedAppContainer.has_value())
+					{
+						matchedAppContainer = std::move(match);
+					}
+				}
+				else
+				{
+					rule.missing_package_family_name = true;
+					if (IsPackageFamilyNameShape(package_family_name))
+					{
+						++analysis.missingPackageFamilyNameShapeRuleCount;
+					}
+					analysis.missingPackageRules.push_back(
+					    {.ruleId = rule.fw_rule->wszRuleId,
+					     .name = rule.fw_rule->wszName,
+					     .reference = PackageReference::PackageFamilyName,
+					     .package = package_family_name,
+					     .displayName = rule.GetRuleNameForConsole(),
+					     .packageIdentity = rule.package_identity,
+					     .ruleText = rule.rule_text});
+				}
 			}
+		}
+
+		if (matchedAppContainer.has_value())
+		{
+			std::ranges::sort(
+			    matchedAppContainer->binaries,
+			    [](const std::wstring& lhs, const std::wstring& rhs)
+			    {
+				    return CompareText(lhs, rhs) < 0;
+			    });
+			++analysis.matchedAppContainerRuleCount;
+			analysis.matchedAppContainerRules.push_back(
+			    {.ruleId = rule.fw_rule->wszRuleId,
+			     .name = rule.fw_rule->wszName,
+			     .matchedReferences = std::move(matchedReferences),
+			     .packageId =
+			         (package_id && package_id[0] != L'\0') ? std::optional<std::wstring>(package_id) : std::nullopt,
+			     .packageFamilyName = (package_family_name && package_family_name[0] != L'\0')
+			                              ? std::optional<std::wstring>(package_family_name)
+			                              : std::nullopt,
+			     .appContainerName = std::move(matchedAppContainer->appContainerName),
+			     .appContainerSid = std::move(matchedAppContainer->appContainerSid),
+			     .userSid = std::move(matchedAppContainer->userSid),
+			     .packageFullName = std::move(matchedAppContainer->packageFullName),
+			     .binaries = std::move(matchedAppContainer->binaries),
+			     .displayName = rule.GetRuleNameForConsole(),
+			     .packageIdentity = rule.package_identity,
+			     .ruleText = rule.rule_text});
 		}
 	}
 	return analysis;
@@ -216,6 +583,17 @@ PrintPackageAnalysis(
 	text += std::format(
 	    L"     - of which have the shape of a package family name (can be offered by -clean-rules): {}\n",
 	    analysis.missingPackageFamilyNameShapeRuleCount);
+	text += std::format(
+	    L"   - count of rules matching a registered AppContainer (not in PackageManager): {}\n",
+	    analysis.matchedAppContainerRuleCount);
+	if (FAILED(analysis.appContainersLoadResult))
+	{
+		text += std::format(
+		    L"   - WARNING: registered AppContainers could not be enumerated: {} failed (0x{:08X}); unmatched rules "
+		    L"were not checked against registered AppContainers\n",
+		    GetAppContainerEnumerationOperation(analysis.appContainersLoadOperation),
+		    static_cast<uint32_t>(analysis.appContainersLoadResult));
+	}
 	if (!analysis.sidFailures.empty())
 	{
 		text += std::format(
@@ -234,9 +612,42 @@ PrintPackageAnalysis(
 		}
 	}
 
+	if (output == AnalysisOutput::Verbose && !analysis.matchedAppContainerRules.empty())
+	{
+		text += L"   - rules matching a registered AppContainer (not in PackageManager):\n";
+		for (const auto& matched : analysis.matchedAppContainerRules)
+		{
+			std::wstring binariesText;
+			if (matched.binaries.empty())
+			{
+				binariesText = L"(none)";
+			}
+			else
+			{
+				for (size_t index = 0; index < matched.binaries.size(); ++index)
+				{
+					if (index > 0)
+					{
+						binariesText += L", ";
+					}
+					binariesText += GetEscapedConsoleText(matched.binaries[index]);
+				}
+			}
+			text += std::format(
+			    L"     {}  AppContainer: '{}' (SID: {}, User SID: {}, Binaries: {})\n",
+			    RuleConsoleLabel(matched.displayName.c_str(), matched.ruleId),
+			    GetEscapedConsoleText(matched.appContainerName),
+			    GetEscapedConsoleText(matched.appContainerSid),
+			    FormatOptionalConsoleValue(matched.userSid),
+			    binariesText);
+		}
+	}
+
 	if (output == AnalysisOutput::Verbose && !analysis.missingPackageRules.empty())
 	{
-		text += L"   - rules referencing a non-existing package:\n";
+		text += FAILED(analysis.appContainersLoadResult)
+		            ? L"   - rules referencing a non-existing package (not checked against registered AppContainers):\n"
+		            : L"   - rules referencing a non-existing package:\n";
 		for (const auto& finding : analysis.missingPackageRules)
 		{
 			text += std::format(

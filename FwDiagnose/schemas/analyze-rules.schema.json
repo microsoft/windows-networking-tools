@@ -709,6 +709,9 @@
         "missingPackageFamilyNameShapeRuleCount": {
           "$ref": "common.schema.json#/$defs/count"
         },
+        "matchedAppContainerRuleCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
         "missingPackageIdRules": {
           "type": "array",
           "items": {
@@ -719,6 +722,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/missingPackageFamilyNameEntry"
+          }
+        },
+        "matchedAppContainerRules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/matchedAppContainerEntry"
           }
         },
         "diagnostics": {
@@ -766,26 +775,49 @@
               "missingPackageIdRuleCount",
               "packageFamilyNameRuleCount",
               "missingPackageFamilyNameRuleCount",
-              "missingPackageFamilyNameShapeRuleCount"
+              "missingPackageFamilyNameShapeRuleCount",
+              "matchedAppContainerRuleCount"
             ],
             "properties": {
               "diagnostics": {
                 "minItems": 1,
                 "items": {
-                  "properties": {
-                    "severity": {
-                      "const": "error"
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "severity": {
+                          "const": "error"
+                        },
+                        "code": {
+                          "const": "app_container_sid_not_derived"
+                        },
+                        "subject": {
+                          "$ref": "common.schema.json#/$defs/appContainerSidSubject",
+                          "required": [
+                            "packageFamilyName"
+                          ]
+                        }
+                      }
                     },
-                    "code": {
-                      "const": "app_container_sid_not_derived"
-                    },
-                    "subject": {
-                      "$ref": "common.schema.json#/$defs/appContainerSidSubject",
-                      "required": [
-                        "packageFamilyName"
-                      ]
+                    {
+                      "properties": {
+                        "severity": {
+                          "const": "error"
+                        },
+                        "code": {
+                          "const": "app_container_enumeration_failed"
+                        },
+                        "subject": {
+                          "$ref": "common.schema.json#/$defs/propertySubject",
+                          "properties": {
+                            "property": {
+                              "const": "packageAnalysis"
+                            }
+                          }
+                        }
+                      }
                     }
-                  }
+                  ]
                 }
               }
             }
@@ -826,6 +858,18 @@
                       }
                     }
                   }
+                },
+                {
+                  "required": [
+                    "matchedAppContainerRules"
+                  ],
+                  "properties": {
+                    "matchedAppContainerRules": {
+                      "contains": {
+                        "$ref": "common.schema.json#/$defs/entryWithFailedDerivation"
+                      }
+                    }
+                  }
                 }
               ]
             }
@@ -844,6 +888,50 @@
       "$ref": "common.schema.json#/$defs/ruleReferenceBase",
       "required": [
         "packageFamilyName"
+      ],
+      "unevaluatedProperties": false
+    },
+    "matchedAppContainerEntry": {
+      "$ref": "common.schema.json#/$defs/ruleReferenceBase",
+      "properties": {
+        "matchedReferences": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "package_id",
+              "package_family_name"
+            ]
+          }
+        },
+        "appContainerName": {
+          "type": "string"
+        },
+        "appContainerSid": {
+          "type": "string"
+        },
+        "userSid": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "packageFullName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "binaries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "matchedReferences",
+        "appContainerName",
+        "appContainerSid",
+        "userSid",
+        "packageFullName",
+        "binaries"
       ],
       "unevaluatedProperties": false
     },
@@ -2024,7 +2112,8 @@
                     "then": {
                       "required": [
                         "missingPackageIdRules",
-                        "missingPackageFamilyNameRules"
+                        "missingPackageFamilyNameRules",
+                        "matchedAppContainerRules"
                       ]
                     }
                   },
@@ -2133,6 +2222,11 @@
                         {
                           "required": [
                             "missingPackageFamilyNameRules"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "matchedAppContainerRules"
                           ]
                         }
                       ]

@@ -8,6 +8,7 @@
 #include <functional>
 #include <istream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -61,20 +62,119 @@ struct AppContainerSidFailure
 	AppContainerSidStep step{AppContainerSidStep::DeriveAppContainerSid};
 };
 
+// the operation a failed AppContainer enumeration reports: the API that failed (a static literal), or
+// load_app_containers when no API failed
+inline PCWSTR
+GetAppContainerEnumerationOperation(PCWSTR operation) noexcept
+{
+	return operation ? operation : L"load_app_containers";
+}
+
+struct AppContainerCapabilityRecord
+{
+	std::wstring sid;
+	uint32_t attributes{};
+};
+
+enum class PackageManagerRegistration : uint8_t
+{
+	Registered,
+	NotRegistered,
+	Unknown
+};
+
+struct AppContainerRecord
+{
+	std::wstring appContainerName;
+	std::wstring appContainerSid;
+	std::optional<std::wstring> userSid;
+	std::optional<std::wstring> packageFullName;
+	PackageManagerRegistration registeredWithPackageManager{PackageManagerRegistration::Unknown};
+	std::optional<std::wstring> displayName;
+	std::optional<std::wstring> description;
+	std::optional<std::wstring> workingDirectory;
+	std::vector<std::wstring> binaries;
+	std::vector<AppContainerCapabilityRecord> capabilities;
+};
+
+enum class AppContainerEnumerationStatus : uint8_t
+{
+	Completed,
+	Failed
+};
+
+struct AppContainerInventoryDiagnostic
+{
+	std::wstring code;
+	std::wstring operation;
+	std::wstring subjectProperty;
+	std::wstring message;
+	HRESULT error{S_OK};
+};
+
+struct AppContainerInventoryResult
+{
+	AppContainerEnumerationStatus status{AppContainerEnumerationStatus::Failed};
+	HRESULT enumerationError{E_PENDING};
+	// the API whose failure is enumerationError (a static literal); nullptr when enumeration completed or no API
+	// failed
+	PCWSTR enumerationOperation{};
+	std::vector<AppContainerRecord> containers;
+	std::vector<AppContainerInventoryDiagnostic> diagnostics;
+};
+
+struct MatchedAppContainerInfo
+{
+	std::wstring appContainerName;
+	std::wstring appContainerSid;
+	std::optional<std::wstring> userSid;
+	std::optional<std::wstring> packageFullName;
+	std::optional<std::wstring> displayName;
+	std::vector<std::wstring> binaries;
+};
+
+struct MatchedAppContainerRule
+{
+	PCWSTR ruleId{};
+	PCWSTR name{};
+	std::vector<PackageReference> matchedReferences;
+	std::optional<std::wstring> packageId;
+	std::optional<std::wstring> packageFamilyName;
+	std::wstring appContainerName;
+	std::wstring appContainerSid;
+	std::optional<std::wstring> userSid;
+	std::optional<std::wstring> packageFullName;
+	std::vector<std::wstring> binaries;
+	// the console name (NormalizedFirewallRule::GetRuleNameForConsole), copied; empty when the rule has no name
+	std::wstring displayName;
+	// copied, because the rules are reordered before some findings are written
+	std::optional<RulePackageIdentity> packageIdentity;
+	// copied: the raw and resolved name and description
+	RuleText ruleText;
+};
+
 struct PackageAnalysis
 {
 	// a failure means the installed packages could not be loaded, so no rule was checked
 	HRESULT packagesLoadResult{S_OK};
 	// the API whose failure is packagesLoadResult, a static literal; nullptr when none did
 	PCWSTR packagesLoadOperation{};
+	// a failure means NetworkIsolationEnumAppContainers could not enumerate registered AppContainers
+	HRESULT appContainersLoadResult{S_OK};
+	// the API whose failure is appContainersLoadResult, a static literal; nullptr when none did
+	PCWSTR appContainersLoadOperation{};
 	size_t packageIdRuleCount{};
 	size_t packageFamilyNameRuleCount{};
 	// missing package-family-name rules whose name has the MSIX package family name shape (<Name>_<PublisherId>)
 	size_t missingPackageFamilyNameShapeRuleCount{};
+	// distinct rules whose package references did not match PackageManager but matched a registered AppContainer
+	size_t matchedAppContainerRuleCount{};
 	// true when a counted rule with a package family name has no package ID because its derivation failed
 	bool packageIdFailed{false};
 	// in rule order; a rule missing both its package ID and its package family name appears twice
 	std::vector<PackageRuleFinding> missingPackageRules;
+	// in rule order; one entry per distinct rule matched to a registered AppContainer (not in PackageManager)
+	std::vector<MatchedAppContainerRule> matchedAppContainerRules;
 	// installed packages whose app-container SID could not be derived from the family name; empty when the packages
 	// were not loaded
 	std::vector<AppContainerSidFailure> sidFailures;
@@ -91,12 +191,38 @@ struct PackageAnalysis
 	}
 };
 
-// returns true when the installed packages include the reference
+// returns true when the installed packages include the reference, or locates a registered AppContainer
 struct PackageLookups
 {
 	std::function<bool(PCWSTR packageSid)> packageIdExists;
 	std::function<bool(const NormalizedString& packageFamilyName)> packageFamilyNameExists;
+	HRESULT appContainersLoadResult{S_OK};
+	PCWSTR appContainersLoadOperation{};
+	std::function<std::optional<MatchedAppContainerInfo>(PCWSTR packageSid, const NormalizedString& packageFamilyName)>
+	    findAppContainer;
 };
+
+bool
+IsPackagedAppContainer(const AppContainerRecord& record) noexcept;
+
+PCWSTR
+GetAppContainerInventoryStatusName(AppContainerEnumerationStatus status) noexcept;
+
+PCWSTR
+GetPackageManagerRegistrationName(PackageManagerRegistration registration) noexcept;
+
+AppContainerInventoryResult
+GetAppContainerInventoryResult(
+    std::vector<AppContainerRecord> records,
+    AppContainerEnumerationStatus enumerationStatus,
+    HRESULT enumerationError,
+    PCWSTR enumerationOperation = nullptr);
+
+std::vector<AppContainerRecord>
+GetAppContainerRecordsInDisplayOrder(std::span<const AppContainerRecord> records);
+
+std::wstring
+FormatAllAppPackages(const AppPackageInventoryResult& inventory, const AppContainerInventoryResult& appContainers);
 
 // returns true when name has the MSIX package family name shape <Name>_<PublisherId>
 bool

@@ -399,9 +399,9 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		return;
 	}
 
-	// a package whose SID could not be derived from its family name cannot be matched to the rules that name
-	// it by package ID
-	if (analysis.packageIdFailed || !analysis.sidFailures.empty())
+	// a package whose SID could not be derived from its family name, or a failed AppContainer enumeration, leaves
+	// packageAnalysis partial
+	if (analysis.packageIdFailed || !analysis.sidFailures.empty() || FAILED(analysis.appContainersLoadResult))
 	{
 		section.MarkPartial();
 	}
@@ -433,6 +433,37 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 	    L"missingPackageFamilyNameRuleCount",
 	    L"missingPackageFamilyNameRules",
 	    L"packageFamilyName");
+	section.AddCountedList(
+	    L"matchedAppContainerRuleCount",
+	    L"matchedAppContainerRules",
+	    ListOutput::VerboseOnly,
+	    analysis.matchedAppContainerRules,
+	    [](const MatchedAppContainerRule& matched)
+	    {
+		    auto entry = NewRuleEntry(matched, PackageIdentityOutput::Include);
+		    entry.SetNamedValue(
+		        L"matchedReferences",
+		        ToJsonArray(
+		            matched.matchedReferences,
+		            [](PackageReference reference)
+		            {
+			            return String(
+			                reference == PackageReference::PackageId ? L"package_id" : L"package_family_name");
+		            }));
+		    entry.SetNamedValue(L"appContainerName", String(matched.appContainerName));
+		    entry.SetNamedValue(L"appContainerSid", String(matched.appContainerSid));
+		    entry.SetNamedValue(L"userSid", JsonNullable(matched.userSid));
+		    entry.SetNamedValue(L"packageFullName", JsonNullable(matched.packageFullName));
+		    entry.SetNamedValue(
+		        L"binaries",
+		        ToJsonArray(
+		            matched.binaries,
+		            [](const std::wstring& path)
+		            {
+			            return String(path);
+		            }));
+		    return entry;
+	    });
 
 	for (const auto& failure : analysis.sidFailures)
 	{
@@ -445,6 +476,17 @@ WritePackageAnalysisJson(const FirewallPolicyObjects& policy, const PackageAnaly
 		     .subject = JsonSubject(
 		         {{L"property", String(L"installedPackages")}, {L"packageFamilyName", String(failure.packageName)}}),
 		     .error = DiagnosticError::Of(failure.error)});
+	}
+	if (FAILED(analysis.appContainersLoadResult))
+	{
+		section.AddDiagnostic(
+		    {.severity = DiagnosticSeverity::Error,
+		     .code = L"app_container_enumeration_failed",
+		     .message = L"Registered AppContainers could not be enumerated, so unmatched package references were not "
+		                L"checked against registered AppContainers.",
+		     .operation = GetAppContainerEnumerationOperation(analysis.appContainersLoadOperation),
+		     .subject = JsonSubject({{L"property", String(L"packageAnalysis")}}),
+		     .error = DiagnosticError::Of(analysis.appContainersLoadResult)});
 	}
 
 	section.WriteTo(command, policy.store_type, L"packageAnalysis");

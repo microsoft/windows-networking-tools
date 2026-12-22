@@ -232,7 +232,7 @@ PrintUsage() noexcept
 	    "                        By default, disables Shields Up for all profiles\n"
 	    "                        Optionally, specify the profile name - e.g. -disable-shields-up:Public\n"
 	    "\n"
-	    "  -list-app-packages : Output details of all app-container packages\n"
+	    "  -list-app-packages : Output details of all installed app packages and registered AppContainers\n"
 	    "\n"
 	    "  -analyze-wfp  : Output details of WFP objects (callouts, sublayers, and filters)\n"
 	    "                : This requires Administrator privileges\n"
@@ -664,9 +664,14 @@ try
 	{
 		g_runningStep = L"list_app_packages";
 		LoadAllAppPackages();
+		LoadAllAppContainers();
 		PrintAllAppPackages();
-		WriteAppPackageInventoryJson(GetAppPackageInventorySnapshot(), JsonCommand::ListAppPackages);
+		WriteListAppPackagesJson(
+		    GetAppPackageInventorySnapshot(),
+		    GetAppContainerInventorySnapshot(),
+		    JsonCommand::ListAppPackages);
 		RecordOperationFailure(GetAppPackagesLoadResult());
+		RecordOperationFailure(GetAppContainersLoadResult());
 		return FirstOperationFailure();
 	}
 
@@ -702,6 +707,7 @@ try
 	auto app_package_thread = std::thread{[]
 	                                      {
 		                                      LoadAllAppPackages();
+		                                      LoadAllAppContainers();
 	                                      }};
 	auto network_properties_thread = std::thread{[]
 	                                             {

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/list-app-packages.schema.json",
   "title": "FwDiagnose JSON report: list_app_packages data",
-  "description": "The data of a list_app_packages result: the installed-package inventory. Results are created lazily, so data is {} only when the run was interrupted before the inventory was written; resultStatus allows that only with result status failed.",
+  "description": "The data of a list_app_packages result: the installed-package inventory and the registered AppContainer inventory. Results are created lazily, so data is {} only when the run was interrupted before the inventories were written; resultStatus allows that only with result status failed.",
   "$defs": {
     "verbose": {
       "description": "No verbose-only members."
@@ -35,10 +35,27 @@
           }
         }
       },
+      "then": {
+        "properties": {
+          "data": {
+            "required": [
+              "inventory",
+              "appContainers"
+            ]
+          }
+        }
+      },
       "else": {
         "properties": {
           "status": {
             "const": "failed"
+          },
+          "data": {
+            "not": {
+              "required": [
+                "appContainers"
+              ]
+            }
           }
         }
       }
@@ -48,6 +65,9 @@
       "properties": {
         "inventory": {
           "$ref": "#/$defs/inventory"
+        },
+        "appContainers": {
+          "$ref": "#/$defs/appContainerInventory"
         }
       },
       "additionalProperties": false
@@ -224,6 +244,171 @@
         "fullNameSid",
         "familyName",
         "familyNameSid"
+      ],
+      "additionalProperties": false
+    },
+    "appContainerInventory": {
+      "description": "The AppContainers enumerated by NetworkIsolationEnumAppContainers. completed: enumeration succeeded (diagnostics is empty); failed: enumeration failed and no AppContainer was collected.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "failed"
+          ]
+        },
+        "appContainerCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "appContainers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/appContainerRecord"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "appContainerCount",
+        "appContainers",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "diagnostics": {
+                "maxItems": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "appContainerCount": {
+                "const": 0
+              },
+              "appContainers": {
+                "maxItems": 0
+              },
+              "diagnostics": {
+                "minItems": 1,
+                "items": {
+                  "properties": {
+                    "severity": {
+                      "const": "error"
+                    },
+                    "code": {
+                      "const": "app_container_enumeration_failed"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "appContainerRecord": {
+      "type": "object",
+      "properties": {
+        "appContainerName": {
+          "type": "string"
+        },
+        "appContainerSid": {
+          "type": "string"
+        },
+        "userSid": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "kind": {
+          "enum": [
+            "packaged",
+            "non_packaged"
+          ]
+        },
+        "packageFullName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "registeredWithPackageManager": {
+          "enum": [
+            "registered",
+            "not_registered",
+            "unknown"
+          ]
+        },
+        "displayName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "description": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "workingDirectory": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "binaries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/appContainerCapability"
+          }
+        }
+      },
+      "required": [
+        "appContainerName",
+        "appContainerSid",
+        "userSid",
+        "kind",
+        "packageFullName",
+        "registeredWithPackageManager",
+        "displayName",
+        "description",
+        "workingDirectory",
+        "binaries",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "appContainerCapability": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "type": "string"
+        },
+        "attributes": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        }
+      },
+      "required": [
+        "sid",
+        "attributes"
       ],
       "additionalProperties": false
     }

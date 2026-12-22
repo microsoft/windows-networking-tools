@@ -784,7 +784,8 @@ PackageCounts(
     size_t missingIdRules,
     size_t familyNameRules,
     size_t missingFamilyNameRules,
-    size_t missingFamilyNameShapeRules = 0)
+    size_t missingFamilyNameShapeRules = 0,
+    size_t matchedAppContainerRules = 0)
 {
 	return std::wstring{PackageSummaryHeader} + std::format(L"   - count of rules with a package ID: {}\n", idRules) +
 	       std::format(
@@ -796,7 +797,10 @@ PackageCounts(
 	           missingFamilyNameRules) +
 	       std::format(
 	           L"     - of which have the shape of a package family name (can be offered by -clean-rules): {}\n",
-	           missingFamilyNameShapeRules);
+	           missingFamilyNameShapeRules) +
+	       std::format(
+	           L"   - count of rules matching a registered AppContainer (not in PackageManager): {}\n",
+	           matchedAppContainerRules);
 }
 
 PackageLookups
@@ -10427,6 +10431,475 @@ TestMissingPackageDeletionMidPhaseException()
 	        text.find("Not offered for deletion") == std::string::npos,
 	    "mid-phase deleteRule exception leaves cleanup.packageNotConfirmed unset and prints no Not offered line");
 }
+
+void
+TestPackageAnalysisAppContainerMatchingAndFallback()
+{
+	wchar_t ruleIds[5][24]{L"{ac-pkgmgr}", L"{ac-id-only}", L"{ac-pfn-only}", L"{ac-both}", L"{ac-missing}"};
+	wchar_t idRuleName[] = L"ID AppContainer\tRule";
+	wchar_t pfnRuleName[] = L"PFN AppContainer";
+	wchar_t bothRuleName[] = L"Both Matched";
+	wchar_t missingRuleName[] = L"Truly Missing";
+	wchar_t acIdOnly[] = L"S-1-15-2-7001";
+	wchar_t acPfnOnly[] = L"Contoso.AppContainer_8wekyb3d8bbwe";
+	wchar_t acBothId[] = L"S-1-15-2-7003";
+	wchar_t acBothPfn[] = L"Contoso.Both_8wekyb3d8bbwe";
+	wchar_t trulyMissingId[] = L"S-1-15-2-9999";
+	wchar_t trulyMissingPfn[] = L"Truly.Missing_8wekyb3d8bbwe";
+
+	FW_RULE fwRules[5]{};
+	for (size_t i = 0; i < std::size(fwRules); ++i)
+	{
+		fwRules[i] = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+		fwRules[i].wszRuleId = ruleIds[i];
+	}
+	fwRules[0].wszPackageId = g_installed_package_id;
+	fwRules[0].wszPackageFamilyName = g_package_family_name;
+
+	fwRules[1].wszName = idRuleName;
+	fwRules[1].wszPackageId = acIdOnly;
+	fwRules[1].wszPackageFamilyName = nullptr;
+
+	fwRules[2].wszName = pfnRuleName;
+	fwRules[2].wszPackageFamilyName = acPfnOnly;
+
+	fwRules[3].wszName = bothRuleName;
+	fwRules[3].wszPackageId = acBothId;
+	fwRules[3].wszPackageFamilyName = acBothPfn;
+
+	fwRules[4].wszName = missingRuleName;
+	fwRules[4].wszPackageId = trulyMissingId;
+	fwRules[4].wszPackageFamilyName = trulyMissingPfn;
+
+	std::vector<NormalizedFirewallRule> rules;
+	for (const auto& fwRule : fwRules)
+	{
+		rules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
+	}
+
+	size_t findCalls = 0;
+	bool packageManagerPrecedenceViolation = false;
+	const PackageLookups lookups{
+	    .packageIdExists =
+	        [](PCWSTR sid)
+	    {
+		    return std::wstring_view{sid} == g_installed_package_id;
+	    },
+	    .packageFamilyNameExists =
+	        [](const NormalizedString& pfn)
+	    {
+		    return pfn == NormalizedString::Create(std::wstring{g_package_family_name});
+	    },
+	    .appContainersLoadResult = S_OK,
+	    .appContainersLoadOperation = nullptr,
+	    .findAppContainer = [&](PCWSTR packageSid,
+	                            const NormalizedString& pfn) -> std::optional<MatchedAppContainerInfo>
+	    {
+		    ++findCalls;
+		    if ((packageSid && std::wstring_view{packageSid} == g_installed_package_id) ||
+		        pfn == NormalizedString::Create(std::wstring{g_package_family_name}))
+		    {
+			    packageManagerPrecedenceViolation = true;
+		    }
+		    if (packageSid && std::wstring_view{packageSid} == acIdOnly)
+		    {
+			    return MatchedAppContainerInfo{
+			        .appContainerName = L"nonpkg_id\nname",
+			        .appContainerSid = L"S-1-15-2-7001\r",
+			        .userSid = L"S-1-5-21-1-2-3-7001\x1B",
+			        .packageFullName = std::nullopt,
+			        .displayName = L"Non-packaged ID",
+			        .binaries = {L"C:\\Apps\\z.exe", L"C:\\Apps\\a\tbin.exe"}};
+		    }
+		    if (pfn == NormalizedString::Create(std::wstring{acPfnOnly}))
+		    {
+			    return MatchedAppContainerInfo{
+			        .appContainerName = L"Contoso.AppContainer_8wekyb3d8bbwe",
+			        .appContainerSid = L"S-1-15-2-7002",
+			        .userSid = std::nullopt,
+			        .packageFullName = L"Contoso.AppContainer_1.0.0.0_x64__8wekyb3d8bbwe",
+			        .displayName = L"Contoso AC",
+			        .binaries = {}};
+		    }
+		    if ((packageSid && std::wstring_view{packageSid} == acBothId) ||
+		        pfn == NormalizedString::Create(std::wstring{acBothPfn}))
+		    {
+			    return MatchedAppContainerInfo{
+			        .appContainerName = L"Contoso.Both_8wekyb3d8bbwe",
+			        .appContainerSid = L"S-1-15-2-7003",
+			        .userSid = L"S-1-5-21-1-2-3-7003",
+			        .packageFullName = L"Contoso.Both_1.0.0.0_x64__8wekyb3d8bbwe",
+			        .displayName = std::nullopt,
+			        .binaries = {L"C:\\Apps\\both.exe"}};
+		    }
+		    return std::nullopt;
+	    }};
+
+	const auto analysis = AnalyzePackageRules(rules, S_OK, lookups, {});
+	Check(!packageManagerPrecedenceViolation, "PackageManager takes precedence over AppContainer lookups");
+	Check(findCalls == 6, "findAppContainer is called only for references absent from PackageManager");
+	Check(
+	    analysis.packageIdRuleCount == 4 && analysis.packageFamilyNameRuleCount == 4 &&
+	        analysis.MissingCount(PackageReference::PackageId) == 1 &&
+	        analysis.MissingCount(PackageReference::PackageFamilyName) == 1 &&
+	        analysis.missingPackageFamilyNameShapeRuleCount == 1 && analysis.matchedAppContainerRuleCount == 3 &&
+	        analysis.matchedAppContainerRules.size() == 3,
+	    "AppContainer-matched rules move out of missingPackageRules and missingPackageFamilyNameShapeRuleCount and "
+	    "count distinct rules");
+	Check(
+	    !rules[1].missing_package_id && !rules[2].missing_package_family_name && !rules[3].missing_package_id &&
+	        !rules[3].missing_package_family_name && rules[4].missing_package_id &&
+	        rules[4].missing_package_family_name,
+	    "AppContainer-matched rules are not flagged as missing while unmatched rules are");
+
+	if (analysis.matchedAppContainerRules.size() == 3)
+	{
+		const auto& idMatch = analysis.matchedAppContainerRules[0];
+		const auto& pfnMatch = analysis.matchedAppContainerRules[1];
+		const auto& bothMatch = analysis.matchedAppContainerRules[2];
+		Check(
+		    idMatch.matchedReferences == std::vector<PackageReference>{PackageReference::PackageId} &&
+		        idMatch.binaries == std::vector<std::wstring>{L"C:\\Apps\\a\tbin.exe", L"C:\\Apps\\z.exe"} &&
+		        idMatch.userSid == std::optional<std::wstring>{L"S-1-5-21-1-2-3-7001\x1B"},
+		    "ID-matched AppContainer entry sorts binaries and preserves userSid");
+		Check(
+		    pfnMatch.matchedReferences == std::vector<PackageReference>{PackageReference::PackageFamilyName} &&
+		        !pfnMatch.userSid.has_value() && pfnMatch.binaries.empty() &&
+		        pfnMatch.packageFullName ==
+		            std::optional<std::wstring>{L"Contoso.AppContainer_1.0.0.0_x64__8wekyb3d8bbwe"},
+		    "PFN-matched AppContainer entry preserves null userSid and packageFullName");
+		Check(
+		    bothMatch.matchedReferences ==
+		        std::vector<PackageReference>{PackageReference::PackageId, PackageReference::PackageFamilyName},
+		    "rule matched on both ID and PFN records both matchedReferences once");
+	}
+
+	const auto expectedSummary = PackageCounts(4, 1, 4, 1, 1, 3);
+	Check(
+	    PrintPackageAnalysis(analysis, AnalysisOutput::Summary) == expectedSummary,
+	    "PrintPackageAnalysis summary prints matchedAppContainerRuleCount without listing matched rules");
+
+	const auto verbose = PrintPackageAnalysis(analysis, AnalysisOutput::Verbose);
+	Check(
+	    verbose.starts_with(
+	        expectedSummary + L"   - rules matching a registered AppContainer (not in PackageManager):\n"),
+	    "PrintPackageAnalysis verbose prints matched AppContainer rules section");
+	Check(
+	    verbose.find(
+	        L"     [Rule Name:  id appcontainer\\trule]  AppContainer: 'nonpkg_id\\nname' (SID: S-1-15-2-7001\\r, "
+	        L"User SID: S-1-5-21-1-2-3-7001\\u001B, Binaries: C:\\Apps\\a\\tbin.exe, C:\\Apps\\z.exe)\n") !=
+	        std::wstring::npos,
+	    "PrintPackageAnalysis verbose escapes rule name, AppContainer name, SID, user SID, and binaries");
+	Check(
+	    verbose.find(
+	        L"     [Rule Name:  pfn appcontainer]  AppContainer: 'Contoso.AppContainer_8wekyb3d8bbwe' "
+	        L"(SID: S-1-15-2-7002, User SID: (none), Binaries: (none))\n") != std::wstring::npos,
+	    "PrintPackageAnalysis verbose prints (none) for absent userSid and empty binaries");
+	Check(
+	    verbose.find(
+	        L"   - rules referencing a non-existing package:\n"
+	        L"     Package-ID:  'S-1-15-2-9999'  [Rule Name:  truly missing]\n"
+	        L"     Package-Family-Name:  'Truly.Missing_8wekyb3d8bbwe'  [Rule Name:  truly missing]\n") !=
+	        std::wstring::npos,
+	    "PrintPackageAnalysis verbose keeps truly missing rules after AppContainer-matched rules");
+
+	// FAILED(appContainersLoadResult) fallback while SUCCEEDED(packagesLoadResult)
+	std::vector<NormalizedFirewallRule> fallbackRules;
+	for (const auto& fwRule : fwRules)
+	{
+		fallbackRules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
+	}
+	size_t fallbackFindCalls = 0;
+	const PackageLookups failedAcLookups{
+	    .packageIdExists = lookups.packageIdExists,
+	    .packageFamilyNameExists = lookups.packageFamilyNameExists,
+	    .appContainersLoadResult = E_ACCESSDENIED,
+	    .appContainersLoadOperation = L"NetworkIsolationEnumAppContainers",
+	    .findAppContainer = [&](PCWSTR, const NormalizedString&) -> std::optional<MatchedAppContainerInfo>
+	    {
+		    ++fallbackFindCalls;
+		    return std::nullopt;
+	    }};
+	auto fallback = AnalyzePackageRules(fallbackRules, S_OK, failedAcLookups, {});
+	Check(fallbackFindCalls == 0, "findAppContainer is not called when AppContainer enumeration failed");
+	Check(
+	    fallback.appContainersLoadResult == E_ACCESSDENIED &&
+	        std::wstring_view{fallback.appContainersLoadOperation} == L"NetworkIsolationEnumAppContainers" &&
+	        fallback.matchedAppContainerRuleCount == 0 && fallback.matchedAppContainerRules.empty() &&
+	        fallback.MissingCount(PackageReference::PackageId) == 3 &&
+	        fallback.MissingCount(PackageReference::PackageFamilyName) == 3 &&
+	        fallback.missingPackageFamilyNameShapeRuleCount == 3,
+	    "failed AppContainer enumeration leaves unmatched rules in missingPackageRules and records load error");
+
+	const auto fallbackWarning =
+	    L"   - WARNING: registered AppContainers could not be enumerated: NetworkIsolationEnumAppContainers failed "
+	    L"(0x80070005); unmatched rules were not checked against registered AppContainers\n";
+	const auto fallbackCounts = PackageCounts(4, 3, 4, 3, 3, 0);
+	Check(
+	    PrintPackageAnalysis(fallback, AnalysisOutput::Summary) == fallbackCounts + fallbackWarning,
+	    "PrintPackageAnalysis summary prints the AppContainer enumeration failure warning");
+	const auto fallbackVerbose = PrintPackageAnalysis(fallback, AnalysisOutput::Verbose);
+	Check(
+	    fallbackVerbose.starts_with(
+	        fallbackCounts + fallbackWarning +
+	        L"   - rules referencing a non-existing package (not checked against registered AppContainers):\n"),
+	    "PrintPackageAnalysis verbose prints the unverified notice on the missing-package list header");
+
+	fallback.appContainersLoadOperation = nullptr;
+	Check(
+	    PrintPackageAnalysis(fallback, AnalysisOutput::Summary).find(L"load_app_containers failed (0x80070005)") !=
+	        std::wstring::npos,
+	    "null appContainersLoadOperation falls back to load_app_containers");
+}
+
+void
+TestAppContainerInventoryAndDisplayOrder()
+{
+	const auto emptySuccess = GetAppContainerInventoryResult({}, AppContainerEnumerationStatus::Completed, S_OK);
+	Check(
+	    emptySuccess.status == AppContainerEnumerationStatus::Completed && emptySuccess.enumerationError == S_OK &&
+	        emptySuccess.enumerationOperation == nullptr && emptySuccess.containers.empty() &&
+	        emptySuccess.diagnostics.empty(),
+	    "empty completed AppContainer inventory has no diagnostics");
+
+	const auto failedWithOp = GetAppContainerInventoryResult(
+	    {},
+	    AppContainerEnumerationStatus::Failed,
+	    E_ACCESSDENIED,
+	    L"NetworkIsolationEnumAppContainers");
+	Check(
+	    failedWithOp.status == AppContainerEnumerationStatus::Failed &&
+	        failedWithOp.enumerationError == E_ACCESSDENIED &&
+	        std::wstring_view{failedWithOp.enumerationOperation} == L"NetworkIsolationEnumAppContainers" &&
+	        failedWithOp.containers.empty() && failedWithOp.diagnostics.size() == 1 &&
+	        failedWithOp.diagnostics[0].code == L"app_container_enumeration_failed" &&
+	        failedWithOp.diagnostics[0].operation == L"NetworkIsolationEnumAppContainers" &&
+	        failedWithOp.diagnostics[0].subjectProperty == L"installedAppContainers" &&
+	        failedWithOp.diagnostics[0].error == E_ACCESSDENIED,
+	    "failed AppContainer inventory records diagnostic with API operation and error");
+
+	const auto failedNoOp = GetAppContainerInventoryResult({}, AppContainerEnumerationStatus::Failed, S_OK, nullptr);
+	Check(
+	    failedNoOp.status == AppContainerEnumerationStatus::Failed && failedNoOp.enumerationError == E_UNEXPECTED &&
+	        failedNoOp.diagnostics.size() == 1 && failedNoOp.diagnostics[0].operation == L"load_app_containers",
+	    "failed AppContainer inventory without HRESULT/API normalizes to E_UNEXPECTED and load_app_containers");
+
+	Check(
+	    !IsPackagedAppContainer(AppContainerRecord{.packageFullName = std::nullopt}) &&
+	        !IsPackagedAppContainer(AppContainerRecord{.packageFullName = L""}) &&
+	        IsPackagedAppContainer(AppContainerRecord{.packageFullName = L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe"}),
+	    "IsPackagedAppContainer requires a non-empty packageFullName");
+	Check(
+	    std::wstring_view{GetAppContainerInventoryStatusName(AppContainerEnumerationStatus::Completed)} ==
+	            L"completed" &&
+	        std::wstring_view{GetAppContainerInventoryStatusName(AppContainerEnumerationStatus::Failed)} == L"failed" &&
+	        std::wstring_view{GetPackageManagerRegistrationName(PackageManagerRegistration::Registered)} ==
+	            L"registered" &&
+	        std::wstring_view{GetPackageManagerRegistrationName(PackageManagerRegistration::NotRegistered)} ==
+	            L"not_registered" &&
+	        std::wstring_view{GetPackageManagerRegistrationName(PackageManagerRegistration::Unknown)} == L"unknown",
+	    "AppContainer status and registration string helpers match contract");
+
+	// Deterministic full-field tie-breaking across all serialized fields
+	const auto makeRecord = [](PCWSTR name, PCWSTR sid)
+	{
+		return AppContainerRecord{
+		    .appContainerName = name,
+		    .appContainerSid = sid,
+		    .userSid = L"S-1-5-21-1",
+		    .packageFullName = L"Pkg_1.0",
+		    .registeredWithPackageManager = PackageManagerRegistration::Registered,
+		    .displayName = L"Disp",
+		    .description = L"Desc",
+		    .workingDirectory = L"C:\\Dir",
+		    .binaries = {L"b.exe", L"a.exe"},
+		    .capabilities = {
+		        AppContainerCapabilityRecord{.sid = L"S-1-15-3-2", .attributes = 1},
+		        AppContainerCapabilityRecord{.sid = L"S-1-15-3-1", .attributes = 4}}};
+	};
+
+	auto r0NameCaseA = makeRecord(L"Alpha", L"S-1-15-2-1");
+	auto r1NameCasea = makeRecord(L"alpha", L"S-1-15-2-1");
+	auto r2Sid = makeRecord(L"beta", L"S-1-15-2-1");
+	auto r3UserNull = makeRecord(L"beta", L"S-1-15-2-2");
+	r3UserNull.userSid = std::nullopt;
+	auto r4PkgNull = makeRecord(L"beta", L"S-1-15-2-2");
+	r4PkgNull.packageFullName = std::nullopt;
+	auto r5RegNot = makeRecord(L"beta", L"S-1-15-2-2");
+	r5RegNot.registeredWithPackageManager = PackageManagerRegistration::NotRegistered;
+	auto r6Disp = makeRecord(L"beta", L"S-1-15-2-2");
+	r6Disp.registeredWithPackageManager = PackageManagerRegistration::Unknown;
+	r6Disp.displayName = L"Alpha";
+	auto r7Desc = r6Disp;
+	r7Desc.description = L"Zeta";
+	auto r8Work = r7Desc;
+	r8Work.workingDirectory = L"D:\\Dir";
+	auto r9Bin = r8Work;
+	r9Bin.binaries = {L"a.exe", L"b.exe", L"c.exe"};
+	auto r10Cap = r9Bin;
+	r10Cap.capabilities.push_back(AppContainerCapabilityRecord{.sid = L"S-1-15-3-3", .attributes = 2});
+
+	const std::vector<AppContainerRecord> canonical{
+	    r0NameCaseA,
+	    r1NameCasea,
+	    r2Sid,
+	    r3UserNull,
+	    r4PkgNull,
+	    r5RegNot,
+	    r6Disp,
+	    r7Desc,
+	    r8Work,
+	    r9Bin,
+	    r10Cap};
+	std::vector<AppContainerRecord> reversed(canonical.rbegin(), canonical.rend());
+	const auto orderedA = GetAppContainerRecordsInDisplayOrder(canonical);
+	const auto orderedB = GetAppContainerRecordsInDisplayOrder(reversed);
+	Check(orderedA.size() == canonical.size() && orderedB.size() == canonical.size(), "all records preserved");
+	bool allEqual = true;
+	for (size_t i = 0; i < orderedA.size(); ++i)
+	{
+		allEqual =
+		    allEqual && orderedA[i].appContainerName == orderedB[i].appContainerName &&
+		    orderedA[i].appContainerSid == orderedB[i].appContainerSid && orderedA[i].userSid == orderedB[i].userSid &&
+		    orderedA[i].packageFullName == orderedB[i].packageFullName &&
+		    orderedA[i].registeredWithPackageManager == orderedB[i].registeredWithPackageManager &&
+		    orderedA[i].displayName == orderedB[i].displayName && orderedA[i].description == orderedB[i].description &&
+		    orderedA[i].workingDirectory == orderedB[i].workingDirectory &&
+		    orderedA[i].binaries == orderedB[i].binaries &&
+		    orderedA[i].capabilities.size() == orderedB[i].capabilities.size();
+	}
+	Check(allEqual, "AppContainer display ordering is deterministic across all fields for permuted inputs");
+	Check(
+	    orderedA[0].binaries == std::vector<std::wstring>{L"a.exe", L"b.exe"} &&
+	        orderedA[0].capabilities[0].sid == L"S-1-15-3-1" && orderedA[0].capabilities[1].sid == L"S-1-15-3-2",
+	    "AppContainer display ordering sorts child binaries and capabilities");
+	Check(
+	    reversed[0].binaries == std::vector<std::wstring>{L"a.exe", L"b.exe", L"c.exe"} &&
+	        canonical[0].binaries == std::vector<std::wstring>{L"b.exe", L"a.exe"},
+	    "AppContainer display ordering does not mutate the caller's input span");
+}
+
+void
+TestFormatAllAppPackagesOutputAndEscaping()
+{
+	const auto emptyPkg = GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
+	const AppContainerRecord packaged{
+	    .appContainerName = L"Contoso.Pkg\n_8wekyb3d8bbwe",
+	    .appContainerSid = L"S-1-15-2-100\t",
+	    .userSid = L"S-1-5-21-100\r",
+	    .packageFullName = L"Contoso.Pkg_1.0.0.0_x64__8wekyb3d8bbwe\x1B",
+	    .registeredWithPackageManager = PackageManagerRegistration::Registered,
+	    .displayName = L"Contoso\nDisplay",
+	    .description = L"Line1\r\nLine2",
+	    .workingDirectory = L"C:\\Work\tDir",
+	    .binaries = {L"C:\\Work\\z.exe", L"C:\\Work\\a\n.exe"},
+	    .capabilities = {
+	        AppContainerCapabilityRecord{.sid = L"S-1-15-3-2", .attributes = 0x4u},
+	        AppContainerCapabilityRecord{.sid = L"S-1-15-3-1\x1B", .attributes = 0x2u}}};
+	const AppContainerRecord nonPackagedNull{
+	    .appContainerName = L"nonpkg_alpha",
+	    .appContainerSid = L"S-1-15-2-200",
+	    .userSid = std::nullopt,
+	    .packageFullName = std::nullopt,
+	    .registeredWithPackageManager = PackageManagerRegistration::NotRegistered,
+	    .displayName = L"",
+	    .description = std::nullopt,
+	    .workingDirectory = L"",
+	    .binaries = {},
+	    .capabilities = {}};
+	const AppContainerRecord nonPackagedEmpty{
+	    .appContainerName = L"nonpkg_zulu",
+	    .appContainerSid = L"S-1-15-2-300",
+	    .userSid = L"",
+	    .packageFullName = L"",
+	    .registeredWithPackageManager = PackageManagerRegistration::Unknown,
+	    .displayName = std::nullopt,
+	    .description = L"",
+	    .workingDirectory = std::nullopt,
+	    .binaries = {},
+	    .capabilities = {}};
+
+	const auto acCompleted = GetAppContainerInventoryResult(
+	    {nonPackagedEmpty, packaged, nonPackagedNull},
+	    AppContainerEnumerationStatus::Completed,
+	    S_OK);
+	const auto formatted = FormatAllAppPackages(emptyPkg, acCompleted);
+	const std::wstring expected = L"Packaged apps (PackageManager):\n"
+	                              L"  Count: 0\n"
+	                              L"\n"
+	                              L"AppContainers (NetworkIsolationEnumAppContainers):\n"
+	                              L"  Count: 3\n"
+	                              L"\n"
+	                              L"AppContainer: Contoso.Pkg\\n_8wekyb3d8bbwe [Packaged]\n"
+	                              L"  PackageManager registration: registered\n"
+	                              L"  AppContainer SID: S-1-15-2-100\\t\n"
+	                              L"  User SID: S-1-5-21-100\\r\n"
+	                              L"  PackageFullName: Contoso.Pkg_1.0.0.0_x64__8wekyb3d8bbwe\\u001B\n"
+	                              L"  DisplayName: Contoso\\nDisplay\n"
+	                              L"  Description: Line1\\r\\nLine2\n"
+	                              L"  WorkingDirectory: C:\\Work\\tDir\n"
+	                              L"  Binaries (2):\n"
+	                              L"    C:\\Work\\a\\n.exe\n"
+	                              L"    C:\\Work\\z.exe\n"
+	                              L"  Capabilities (2):\n"
+	                              L"    S-1-15-3-1\\u001B (Attributes: 0x00000002)\n"
+	                              L"    S-1-15-3-2 (Attributes: 0x00000004)\n"
+	                              L"\n"
+	                              L"AppContainer: nonpkg_alpha [Non-packaged]\n"
+	                              L"  PackageManager registration: not registered\n"
+	                              L"  AppContainer SID: S-1-15-2-200\n"
+	                              L"  User SID: (none)\n"
+	                              L"  PackageFullName: (none)\n"
+	                              L"  DisplayName: (empty)\n"
+	                              L"  Description: (none)\n"
+	                              L"  WorkingDirectory: (empty)\n"
+	                              L"  Binaries (0):\n"
+	                              L"  Capabilities (0):\n"
+	                              L"\n"
+	                              L"AppContainer: nonpkg_zulu [Non-packaged]\n"
+	                              L"  PackageManager registration: unknown\n"
+	                              L"  AppContainer SID: S-1-15-2-300\n"
+	                              L"  User SID: (empty)\n"
+	                              L"  PackageFullName: (empty)\n"
+	                              L"  DisplayName: (none)\n"
+	                              L"  Description: (empty)\n"
+	                              L"  WorkingDirectory: (none)\n"
+	                              L"  Binaries (0):\n"
+	                              L"  Capabilities (0):\n";
+	Check(
+	    formatted == expected,
+	    "FormatAllAppPackages prints escaped metadata, Packaged/Non-packaged, registration state, and null/empty "
+	    "distinction");
+
+	const auto acFailed = GetAppContainerInventoryResult(
+	    {},
+	    AppContainerEnumerationStatus::Failed,
+	    E_ACCESSDENIED,
+	    L"NetworkIsolationEnumAppContainers");
+	Check(
+	    FormatAllAppPackages(emptyPkg, acFailed) ==
+	        L"Packaged apps (PackageManager):\n"
+	        L"  Count: 0\n"
+	        L"\n"
+	        L"AppContainers (NetworkIsolationEnumAppContainers):\n"
+	        L"  Failed to enumerate AppContainers: NetworkIsolationEnumAppContainers failed (0x80070005)\n",
+	    "FormatAllAppPackages prints AppContainer failure with API name");
+
+	const auto pkgFailed = GetAppPackageInventoryResult(
+	    {},
+	    AppPackageEnumerationStatus::Failed,
+	    E_ACCESSDENIED,
+	    L"IPackageManager::FindPackages");
+	const auto acFailedNoOp = GetAppContainerInventoryResult({}, AppContainerEnumerationStatus::Failed, E_FAIL);
+	Check(
+	    FormatAllAppPackages(pkgFailed, acFailedNoOp) ==
+	        L"Packaged apps (PackageManager):\n"
+	        L"  Failed to load packaged apps: IPackageManager::FindPackages failed (0x80070005)\n"
+	        L"\n"
+	        L"AppContainers (NetworkIsolationEnumAppContainers):\n"
+	        L"  Failed to enumerate AppContainers: load_app_containers failed (0x80004005)\n",
+	    "FormatAllAppPackages prints both PackageManager and AppContainer failures cleanly");
+}
 } // namespace
 int
 wmain()
@@ -10557,6 +11030,9 @@ wmain()
 	TestMissingPackageDeletionRevalidatesBeforeEachDeletion();
 	TestMissingPackageDeletionConfirmationGates();
 	TestMissingPackageDeletionMidPhaseException();
+	TestPackageAnalysisAppContainerMatchingAndFallback();
+	TestAppContainerInventoryAndDisplayOrder();
+	TestFormatAllAppPackagesOutputAndEscaping();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

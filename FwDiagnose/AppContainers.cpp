@@ -23,6 +23,7 @@
 #include "NormalizedFirewallRule.h"
 
 static AppPackageInventoryResult g_app_package_inventory;
+static AppContainerInventoryResult g_app_container_inventory;
 
 namespace
 {
@@ -32,10 +33,19 @@ struct PackageLookupNames
 	NormalizedString familyName;
 	NormalizedString fullName;
 };
+
+// the normalized names of one container in g_app_container_inventory, for FindAppContainer
+struct AppContainerLookupNames
+{
+	NormalizedString appContainerName;
+	NormalizedString appContainerSid;
+};
 } // namespace
 
 // index-aligned with g_app_package_inventory.packages; both are replaced together by LoadAllAppPackages
 static std::vector<PackageLookupNames> g_app_package_lookup_names;
+// index-aligned with g_app_container_inventory.containers; both are replaced together by LoadAllAppContainers
+static std::vector<AppContainerLookupNames> g_app_container_lookup_names;
 
 //
 // GetAppPackagesLoadResult
@@ -234,33 +244,14 @@ LoadAllAppPackages() noexcept
 //
 // PrintAllAppPackages
 //
-// Prints the current package inventory in the deterministic display order.
+// Prints the current package and AppContainer inventories in deterministic display order.
 //
 void
 PrintAllAppPackages()
 {
-	const auto packages = GetAppPackageRecordsInDisplayOrder(GetAppPackageInventorySnapshot().packages);
-	for (const auto& package : packages)
-	{
-		std::wprintf(L"\n");
-		std::wprintf(L"Package: %ws\n", GetEscapedConsoleText(package.name).c_str());
-		std::wprintf(
-		    L"  Version: %hu.%hu.%hu.%hu\n",
-		    package.version.major,
-		    package.version.minor,
-		    package.version.build,
-		    package.version.revision);
-		std::wprintf(L"  Architecture: %ws\n", package.architecture.c_str());
-		std::wprintf(L"  ResourceId: %ws\n", GetEscapedConsoleText(package.resourceId).c_str());
-		std::wprintf(L"  Publisher: %ws\n", GetEscapedConsoleText(package.publisher).c_str());
-		std::wprintf(L"  PublisherId: %ws\n", GetEscapedConsoleText(package.publisherId).c_str());
-		std::wprintf(L"  FullName: %ws\n", GetEscapedConsoleText(package.fullName).c_str());
-		std::wprintf(L"   - FullName SID: %ws\n", package.fullNameSid.has_value() ? package.fullNameSid->c_str() : L"");
-		std::wprintf(L"  FamilyName: %ws\n", GetEscapedConsoleText(package.familyName).c_str());
-		std::wprintf(
-		    L"   - FamilyName SID: %ws\n",
-		    package.familyNameSid.has_value() ? package.familyNameSid->c_str() : L"");
-	}
+	std::wprintf(
+	    L"%ls",
+	    FormatAllAppPackages(GetAppPackageInventorySnapshot(), GetAppContainerInventorySnapshot()).c_str());
 }
 
 //
@@ -351,6 +342,7 @@ struct NetworkIsolationApi
 	decltype(NetworkIsolationEnumAppContainers)* enumAppContainers{};
 	decltype(NetworkIsolationFreeAppContainers)* freeAppContainers{};
 	HRESULT loadError{S_OK};
+	PCWSTR loadOperation{};
 	bool loaded{false};
 };
 
@@ -366,6 +358,7 @@ GetNetworkIsolationApi() noexcept
 		{
 			const auto gle = GetLastError();
 			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			api.loadOperation = FW_API(LoadLibraryExW);
 			return api;
 		}
 		api.enumAppContainers = reinterpret_cast<decltype(NetworkIsolationEnumAppContainers)*>(GetProcAddress(
@@ -375,6 +368,7 @@ GetNetworkIsolationApi() noexcept
 		{
 			const auto gle = GetLastError();
 			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			api.loadOperation = FW_API(GetProcAddress);
 			return api;
 		}
 		api.freeAppContainers = reinterpret_cast<decltype(NetworkIsolationFreeAppContainers)*>(GetProcAddress(
@@ -384,11 +378,200 @@ GetNetworkIsolationApi() noexcept
 		{
 			const auto gle = GetLastError();
 			api.loadError = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+			api.loadOperation = FW_API(GetProcAddress);
 			return api;
 		}
 		api.loadError = S_OK;
+		api.loadOperation = nullptr;
 	}
 	return api;
+}
+
+PackageManagerRegistration
+GetPackageManagerRegistration(const std::optional<std::wstring>& packageFullName)
+{
+	if (g_app_package_inventory.status != AppPackageInventoryStatus::Completed)
+	{
+		return PackageManagerRegistration::Unknown;
+	}
+	if (!packageFullName.has_value() || packageFullName->empty())
+	{
+		return PackageManagerRegistration::NotRegistered;
+	}
+	const auto normalizedFullName = NormalizedString::Create(*packageFullName);
+	for (const auto& lookup : g_app_package_lookup_names)
+	{
+		if (lookup.fullName == normalizedFullName)
+		{
+			return PackageManagerRegistration::Registered;
+		}
+	}
+	return PackageManagerRegistration::NotRegistered;
+}
+
+MatchedAppContainerInfo
+ToMatchedAppContainerInfo(const AppContainerRecord& record)
+{
+	return {
+	    .appContainerName = record.appContainerName,
+	    .appContainerSid = record.appContainerSid,
+	    .userSid = record.userSid,
+	    .packageFullName = record.packageFullName,
+	    .displayName = record.displayName,
+	    .binaries = record.binaries};
+}
+
+bool
+EnumerateAppContainerSnapshotRecords(std::vector<AppContainerRecord>& out, HRESULT& error, PCWSTR& operation) noexcept
+{
+	out.clear();
+	error = S_OK;
+	operation = nullptr;
+
+	const auto& api = GetNetworkIsolationApi();
+	if (FAILED(api.loadError) || !api.enumAppContainers || !api.freeAppContainers)
+	{
+		error = FAILED(api.loadError) ? api.loadError : E_FAIL;
+		operation = api.loadOperation;
+		return false;
+	}
+
+	DWORD count = 0;
+	PINET_FIREWALL_APP_CONTAINER containers = nullptr;
+	const DWORD result = api.enumAppContainers(NETISO_FLAG_FORCE_COMPUTE_BINARIES, &count, &containers);
+	auto freeContainers = wil::scope_exit(
+	    [&api, &containers]() noexcept
+	    {
+		    if (containers)
+		    {
+			    api.freeAppContainers(containers);
+		    }
+	    });
+
+	if (result != ERROR_SUCCESS)
+	{
+		error = HRESULT_FROM_WIN32(result);
+		operation = L"NetworkIsolationEnumAppContainers";
+		return false;
+	}
+	if (count > 0 && !containers)
+	{
+		error = E_UNEXPECTED;
+		operation = nullptr;
+		return false;
+	}
+
+	try
+	{
+		out.reserve(count);
+		for (DWORD i = 0; i < count; ++i)
+		{
+			const auto& item = containers[i];
+			if (!item.appContainerName || !item.appContainerSid)
+			{
+				out.clear();
+				error = E_UNEXPECTED;
+				operation = nullptr;
+				return false;
+			}
+			if ((item.binaries.count > 0 && !item.binaries.binaries) ||
+			    (item.capabilities.count > 0 && !item.capabilities.capabilities))
+			{
+				out.clear();
+				error = E_UNEXPECTED;
+				operation = nullptr;
+				return false;
+			}
+
+			wil::unique_hlocal_string sidString;
+			if (!ConvertSidToStringSidW(item.appContainerSid, &sidString))
+			{
+				const auto gle = GetLastError();
+				out.clear();
+				error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+				operation = FW_API(ConvertSidToStringSidW);
+				return false;
+			}
+
+			std::optional<std::wstring> userSid;
+			if (item.userSid)
+			{
+				wil::unique_hlocal_string userSidString;
+				if (!ConvertSidToStringSidW(item.userSid, &userSidString))
+				{
+					const auto gle = GetLastError();
+					out.clear();
+					error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+					operation = FW_API(ConvertSidToStringSidW);
+					return false;
+				}
+				userSid = userSidString.get();
+			}
+
+			std::vector<std::wstring> binaries;
+			binaries.reserve(item.binaries.count);
+			for (DWORD j = 0; j < item.binaries.count; ++j)
+			{
+				if (!item.binaries.binaries[j])
+				{
+					out.clear();
+					error = E_UNEXPECTED;
+					operation = nullptr;
+					return false;
+				}
+				binaries.emplace_back(item.binaries.binaries[j]);
+			}
+
+			std::vector<AppContainerCapabilityRecord> capabilities;
+			capabilities.reserve(item.capabilities.count);
+			for (DWORD j = 0; j < item.capabilities.count; ++j)
+			{
+				const auto& cap = item.capabilities.capabilities[j];
+				if (!cap.Sid)
+				{
+					out.clear();
+					error = E_UNEXPECTED;
+					operation = nullptr;
+					return false;
+				}
+				wil::unique_hlocal_string capSidString;
+				if (!ConvertSidToStringSidW(cap.Sid, &capSidString))
+				{
+					const auto gle = GetLastError();
+					out.clear();
+					error = gle == ERROR_SUCCESS ? E_UNEXPECTED : HRESULT_FROM_WIN32(gle);
+					operation = FW_API(ConvertSidToStringSidW);
+					return false;
+				}
+				capabilities.push_back({.sid = capSidString.get(), .attributes = cap.Attributes});
+			}
+
+			std::optional<std::wstring> packageFullName =
+			    item.packageFullName ? std::optional<std::wstring>{item.packageFullName} : std::nullopt;
+			const auto registration = GetPackageManagerRegistration(packageFullName);
+
+			out.push_back(
+			    {.appContainerName = item.appContainerName,
+			     .appContainerSid = sidString.get(),
+			     .userSid = std::move(userSid),
+			     .packageFullName = std::move(packageFullName),
+			     .registeredWithPackageManager = registration,
+			     .displayName = item.displayName ? std::optional<std::wstring>{item.displayName} : std::nullopt,
+			     .description = item.description ? std::optional<std::wstring>{item.description} : std::nullopt,
+			     .workingDirectory =
+			         item.workingDirectory ? std::optional<std::wstring>{item.workingDirectory} : std::nullopt,
+			     .binaries = std::move(binaries),
+			     .capabilities = std::move(capabilities)});
+		}
+		return true;
+	}
+	catch (...)
+	{
+		out.clear();
+		error = wil::ResultFromCaughtException();
+		operation = nullptr;
+		return false;
+	}
 }
 
 bool
@@ -475,6 +658,121 @@ EnumerateLiveAppContainers(std::vector<AppContainerEntry>& out, HRESULT& error) 
 	}
 }
 } // namespace
+
+void
+LoadAllAppContainers() noexcept
+{
+	std::vector<AppContainerRecord> records;
+	HRESULT enumerationError = S_OK;
+	PCWSTR operation{};
+	const auto enumerationStatus = EnumerateAppContainerSnapshotRecords(records, enumerationError, operation)
+	                                   ? AppContainerEnumerationStatus::Completed
+	                                   : AppContainerEnumerationStatus::Failed;
+
+	if (enumerationStatus == AppContainerEnumerationStatus::Failed)
+	{
+		std::wcerr << L"Failed to enumerate AppContainers: " << GetAppContainerEnumerationOperation(operation)
+		           << L" failed (0x" << std::format(L"{:08X}", static_cast<uint32_t>(enumerationError)) << L")"
+		           << std::endl;
+	}
+
+	try
+	{
+		auto inventory =
+		    GetAppContainerInventoryResult(std::move(records), enumerationStatus, enumerationError, operation);
+		std::vector<AppContainerLookupNames> lookupNames;
+		lookupNames.reserve(inventory.containers.size());
+		for (const auto& container : inventory.containers)
+		{
+			lookupNames.push_back(
+			    {.appContainerName = NormalizedString::Create(container.appContainerName),
+			     .appContainerSid = NormalizedString::Create(container.appContainerSid)});
+		}
+		g_app_container_inventory = std::move(inventory);
+		g_app_container_lookup_names = std::move(lookupNames);
+	}
+	catch (...)
+	{
+		g_app_container_lookup_names.clear();
+		g_app_container_inventory = {};
+		g_app_container_inventory.status = AppContainerEnumerationStatus::Failed;
+		g_app_container_inventory.enumerationError = wil::ResultFromCaughtException();
+		g_app_container_inventory.enumerationOperation = nullptr;
+	}
+}
+
+HRESULT
+GetAppContainersLoadResult() noexcept
+{
+	return g_app_container_inventory.enumerationError;
+}
+
+PCWSTR
+GetAppContainersFailedOperation() noexcept
+{
+	return g_app_container_inventory.enumerationOperation;
+}
+
+const AppContainerInventoryResult&
+GetAppContainerInventorySnapshot() noexcept
+{
+	return g_app_container_inventory;
+}
+
+std::optional<MatchedAppContainerInfo>
+FindAppContainer(PCWSTR package_sid, const NormalizedString& package_family_name)
+{
+	if (g_app_container_inventory.status != AppContainerEnumerationStatus::Completed)
+	{
+		return std::nullopt;
+	}
+
+	const auto& containers = g_app_container_inventory.containers;
+	WI_ASSERT(containers.size() == g_app_container_lookup_names.size());
+	const auto containerCount = std::min(containers.size(), g_app_container_lookup_names.size());
+
+	if (package_sid && package_sid[0] != L'\0')
+	{
+		const auto normalizedSid = NormalizedString::Create(package_sid);
+		for (size_t index = 0; index < containerCount; ++index)
+		{
+			if (g_app_container_lookup_names[index].appContainerSid == normalizedSid)
+			{
+				return ToMatchedAppContainerInfo(containers[index]);
+			}
+		}
+	}
+
+	if (!package_family_name.value.empty())
+	{
+		for (size_t index = 0; index < containerCount; ++index)
+		{
+			if (g_app_container_lookup_names[index].appContainerName == package_family_name)
+			{
+				return ToMatchedAppContainerInfo(containers[index]);
+			}
+		}
+
+		wil::unique_sid derivedSid;
+		if (SUCCEEDED(DeriveAppContainerSidFromAppContainerName(package_family_name.value.c_str(), &derivedSid)))
+		{
+			wil::unique_hlocal_string derivedSidString;
+			if (ConvertSidToStringSidW(derivedSid.get(), &derivedSidString))
+			{
+				const auto normalizedDerivedSid = NormalizedString::Create(derivedSidString.get());
+				for (size_t index = 0; index < containerCount; ++index)
+				{
+					if (g_app_container_lookup_names[index].appContainerSid == normalizedDerivedSid)
+					{
+						return ToMatchedAppContainerInfo(containers[index]);
+					}
+				}
+			}
+		}
+	}
+
+	return std::nullopt;
+}
 
 AppContainerCoverage
 GetAppContainerCoverage(HRESULT& error) noexcept

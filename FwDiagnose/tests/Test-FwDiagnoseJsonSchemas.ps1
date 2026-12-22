@@ -8,8 +8,8 @@ Checks the FwDiagnose JSON schemas and validates JSON reports and JSONL event st
 Purpose:
     Standalone validation runner (not intended to be dot-sourced) for FwDiagnose JSON schemas, synthetic
     conformance/helper report captures, real JSON reports (-ReportPath), live event JSON Lines streams
-    (-JsonLinesPath), and optional black-box self-testing (-SelfTest). Runs these steps (TESTING-PLAN.md,
-    "JSON schemas"):
+    (-JsonLinesPath), reports-only validation (-ReportsOnly), and optional black-box self-testing (-SelfTest).
+    Runs these steps (TESTING-PLAN.md, "JSON schemas"):
       1. Lint each schema in -SchemaPath and the coverage manifest -ManifestPath.
       2. Bundle the schemas in memory, because Test-Json does not resolve a $ref to another file offline.
       3. Run -TestExe with FWDIAGNOSE_JSON_CAPTURE_DIR set (or read -CapturePath) and validate its captures:
@@ -20,15 +20,20 @@ Purpose:
       6. Check that mutated copies of the conformance captures are rejected.
       7. Check what the schemas cannot express: every results[].command is in run.requestedCommands.
       8. Check that every coverage predicate in the manifest is met by a conformance capture. Real reports never count.
+    When -ReportsOnly is passed, steps 1, 2, 4, 5 (if -JsonLinesPath is also passed), and 7 run; steps 3, 6, and 8
+    are skipped and a NOTE line names the skipped steps.
 
 Preconditions:
     - PowerShell 7.4 or later on Windows; uses only built-in cmdlets (Test-Json) and .NET System.Text.Json.
     - No elevation or administrator privileges required; no network access required.
     - Valid schema directory at -SchemaPath and coverage manifest at -ManifestPath.
-    - Either an existing capture directory passed via -CapturePath, or a built ProfileJsonReportTests.exe at -TestExe.
+    - Either an existing capture directory passed via -CapturePath, a built ProfileJsonReportTests.exe at -TestExe,
+      -JsonLinesPath alone, or -ReportsOnly with -ReportPath (cannot be combined with -CapturePath; does not
+      require -TestExe or -CapturePath).
     - When -SelfTest is specified, sibling script Test-FwDiagnoseJsonSchemas.SelfTest.ps1 must exist in $PSScriptRoot.
-    - When running -TestExe (without -CapturePath), -WorkPath must be absent, empty, or created by a prior run of
-      this script (containing only .fwdiagnose-schema-validation, test-exe.log, and synthetic/).
+    - When running -TestExe (without -CapturePath, -JsonLinesPath alone, or -ReportsOnly), -WorkPath must be
+      absent, empty, or created by a prior run of this script (containing only .fwdiagnose-schema-validation,
+      test-exe.log, and synthetic/).
 
 Post-conditions:
     - Prints one line per check result: "PASS <file>", or "FAIL <file> <JSON pointer> <message>", plus optional
@@ -36,7 +41,8 @@ Post-conditions:
     - Exits 0 when all checks pass; exits 1 on any failure (or propagates the SelfTest exit code when -SelfTest is set).
     - When running -TestExe, recreates -WorkPath containing .fwdiagnose-schema-validation, test-exe.log, and
       synthetic/ captures and leaves them on disk for inspection; restores FWDIAGNOSE_JSON_CAPTURE_DIR in a finally
-      block. When -CapturePath is provided, writes nothing to disk. Leaves no background processes or jobs running.
+      block. When -CapturePath, -JsonLinesPath alone, or -ReportsOnly is provided, writes nothing to disk. Leaves no
+      background processes or jobs running.
 
 .PARAMETER SchemaPath
 The folder of *.schema.json files. Default: FwDiagnose\schemas.
@@ -61,6 +67,11 @@ test-exe.log and the synthetic capture folder. Default: x64\Debug\schema-validat
 .PARAMETER CapturePath
 An existing capture folder to validate instead of running -TestExe.
 
+.PARAMETER ReportsOnly
+Validates -ReportPath (and -JsonLinesPath if provided) against the linted and bundled schemas without running
+-TestExe, loading -CapturePath, running mutations, or checking capture coverage. Requires -ReportPath and cannot be
+combined with -CapturePath.
+
 .PARAMETER SelfTest
 Runs Test-FwDiagnoseJsonSchemas.SelfTest.ps1 against this script and exits with its exit code.
 #>
@@ -73,6 +84,7 @@ param(
     [string[]]$JsonLinesPath = @(),
     [string]$WorkPath = (Join-Path $PSScriptRoot '..\..\x64\Debug\schema-validation'),
     [string]$CapturePath,
+    [switch]$ReportsOnly,
     [switch]$SelfTest
 )
 
@@ -2279,6 +2291,28 @@ $script:GapTargets = @{}
 $script:GapRows = @{}
 $script:OverlayRows = @{}
 
+if ($ReportsOnly)
+{
+    if ($CapturePath)
+    {
+        Write-Fail 'Test-FwDiagnoseJsonSchemas.ps1' '/' '-ReportsOnly cannot be combined with -CapturePath'
+        Write-Host "NOTE $($script:FailCount) failure(s)"
+        exit 1
+    }
+    if ($ReportPath.Count -eq 0 -or @($ReportPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -eq 0)
+    {
+        Write-Fail 'Test-FwDiagnoseJsonSchemas.ps1' '/' '-ReportsOnly requires -ReportPath'
+        Write-Host "NOTE $($script:FailCount) failure(s)"
+        exit 1
+    }
+    if (@($ReportPath | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0)
+    {
+        Write-Fail 'Test-FwDiagnoseJsonSchemas.ps1' '/' '-ReportPath contains an empty path'
+        Write-Host "NOTE $($script:FailCount) failure(s)"
+        exit 1
+    }
+}
+
 # Step 1
 $manifest = $null
 try
@@ -2328,7 +2362,7 @@ $jsonLinesOnly = ($JsonLinesPath.Count -gt 0 -and -not $CapturePath -and $Report
 if ($bundled)
 {
     # Step 3
-    if (-not $jsonLinesOnly)
+    if (-not $jsonLinesOnly -and -not $ReportsOnly)
     {
         if ($CapturePath)
         {
@@ -2346,7 +2380,12 @@ if ($bundled)
     {
         if (Test-Path -LiteralPath $path -PathType Container)
         {
-            foreach ($file in Get-ChildItem -LiteralPath $path -Filter '*.json' -File -Recurse | Sort-Object FullName)
+            $reportFiles = @(Get-ChildItem -LiteralPath $path -Filter '*.json' -File -Recurse | Sort-Object FullName)
+            if ($ReportsOnly -and $reportFiles.Count -eq 0)
+            {
+                Write-Fail $path '/' 'the report folder contains no *.json files'
+            }
+            foreach ($file in $reportFiles)
             {
                 $report = Test-ReportFile $file.FullName $file.FullName $script:FullBundle
                 if ($report) { $reports.Add($report) }
@@ -2389,7 +2428,11 @@ if ($bundled)
     }
 
     # Steps 5 and 7 (step 6 runs with each report above)
-    if (-not $jsonLinesOnly)
+    if ($ReportsOnly)
+    {
+        Write-Note '-ReportsOnly: skipped capture validation, mutations, and coverage'
+    }
+    elseif (-not $jsonLinesOnly)
     {
         if ($step1Ok) { Invoke-Mutations $captures $reports $manifest }
         # Coverage counts only conformance captures, so it does not depend on the machine; real reports are validated above.

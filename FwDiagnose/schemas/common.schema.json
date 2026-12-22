@@ -244,7 +244,8 @@
         "wfp_event_sublayer_not_found",
         "etw_property_read_failed",
         "etw_property_parse_failed",
-        "etw_property_not_set"
+        "etw_property_not_set",
+        "app_container_enumeration_failed"
       ]
     },
     "diagnostic": {
@@ -1652,6 +1653,49 @@
                 "error"
               ]
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "app_container_enumeration_failed"
+              }
+            }
+          },
+          "then": {
+            "description": "operation is the FirewallAPI/Win32 call that failed, or load_app_containers for a failure no single API reported.",
+            "properties": {
+              "severity": {
+                "const": "error"
+              },
+              "operation": {
+                "enum": [
+                  "LoadLibraryExW",
+                  "GetProcAddress",
+                  "NetworkIsolationEnumAppContainers",
+                  "ConvertSidToStringSidW",
+                  "load_app_containers"
+                ]
+              },
+              "subject": {
+                "$ref": "#/$defs/propertySubject",
+                "properties": {
+                  "property": {
+                    "enum": [
+                      "installedAppContainers",
+                      "packageAnalysis"
+                    ]
+                  }
+                }
+              },
+              "error": {
+                "$ref": "#/$defs/error"
+              }
+            },
+            "required": [
+              "error"
+            ]
           }
         }
       ]

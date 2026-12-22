@@ -837,6 +837,11 @@
                           "required": [
                             "missingPackageFamilyNameRules"
                           ]
+                        },
+                        {
+                          "required": [
+                            "matchedAppContainerRules"
+                          ]
                         }
                       ]
                     }

@@ -25,7 +25,7 @@ Under `-clean-rules`, the SID-owner analysis leaves out rules the missing-applic
 
 Per-store analysis details in `-analyze-rules` and `-clean-rules`:
 
-- **App-package references**: After missing-package checks, each store prints counts of rules with a package family name, rules with a package ID (SID) and no package family name, and rules with neither whose name begins with `@` (package-like names). The three categories are exclusive, in that precedence, and are still printed even when installed packages could not be loaded. Under `-verbose`, matching rules are listed under each count sorted by name and then rule ID.
+- **App-package references**: During missing-package checks, each rule's `packageId` and `packageFamilyName` are checked against `PackageManager` first and then against registered AppContainers from `NetworkIsolationEnumAppContainers`. Rules whose references match a registered AppContainer (for example non-packaged Win32/system AppContainers) are counted and (with `-verbose`) listed separately with their AppContainer name, SID, user SID, and binary paths, and are excluded from the missing-package lists and from `-clean-rules` candidates. If `NetworkIsolationEnumAppContainers` fails while `PackageManager` succeeded, a warning is printed and remaining unmatched rules are kept in the missing-package lists marked as not checked against registered AppContainers (`-clean-rules` still protects them). After missing-package checks, each store prints counts of rules with a package family name, rules with a package ID (SID) and no package family name, and rules with neither whose name begins with `@` (package-like names). The three categories are exclusive, in that precedence, and are still printed even when installed packages could not be loaded. Under `-verbose`, matching rules are listed under each count sorted by name and then rule ID.
 - **User analysis of firewall rules**: Counts all rules in the store (inbound and outbound, allow and block) across four exclusive targets — specific applications, System (drivers), an NT Service, or neither — plus a separate count of rules targeting an individual user. "Targeting an individual user" checks `wszLocalUserAuthorizationList` (the local users authorized by the rule), which is distinct from `wszLocalUserOwner` (the SID owner checked by the SID-owner analysis).
 - **Inbound analysis of firewall rules**: Runs last for each store and classifies inbound Allow and Allow-bypass rules (enabled and disabled, counted separately) by profile:
   - Rules are grouped as Private only, Domain (without Public), or Public (with any other profile).
@@ -57,9 +57,9 @@ After attempting the change, the tool prints each profile's configuration, wheth
 
 | Option | Effect |
 |---|---|
-| `-list-app-packages` | Prints every package with version, architecture, publisher, full and family names, and their derived AppContainer SIDs. |
+| `-list-app-packages` | Prints installed packaged apps (`PackageManager`) with version, architecture, publisher, full and family names, and their derived AppContainer SIDs, followed by registered AppContainers (`NetworkIsolationEnumAppContainers` with `NETISO_FLAG_FORCE_COMPUTE_BINARIES`) labeled `[Packaged]` (with `PackageManager` registration state) or `[Non-packaged]`, showing AppContainer SID, user SID, package full name, display name, description, working directory, binary paths, and capabilities (without `-verbose`). |
 
-With `-json`, `-list-app-packages` can be used alone, optionally with `-verbose`. Package rows are sorted deterministically in both console and JSON output. This intentionally replaces PackageManager enumeration order for `-list-app-packages` only; it does not change callout behavior or other commands.
+With `-json`, `-list-app-packages` can be used alone, optionally with `-verbose`. Packaged-app and AppContainer rows are sorted deterministically in both console and JSON output. This intentionally replaces enumeration order for `-list-app-packages` only; it does not change callout behavior or other commands.
 
 ### WFP
 
@@ -163,7 +163,7 @@ Run elevated. The code enforces this unevenly:
 | `-analyze-rules` | A store that is denied is reported as not analyzed, and the remaining stores are still loaded. |
 | Shields Up | Printed per profile, and the exit code is the error. With `-json`, each failure is that profile's `setOutcome` in `data.change`. |
 | `-remove-callouts`, `-tcpip-events` | No explicit check; the underlying API calls fail. |
-| `-list-app-packages` | Uses `PackageManager.FindPackages()` for all users. A failure is printed to stderr; any packages collected before the failure remain in the console output. |
+| `-list-app-packages` | Uses `PackageManager.FindPackages()` for all users and `NetworkIsolationEnumAppContainers` for registered AppContainers. Failures are reported per section; any data collected by the other enumeration or before a failure remains in the console and JSON output. |
 
 Every run other than the early-exit commands also starts an ETW session to get callout driver names, which takes at least one second. Without the rights for that, an error is printed, and third-party driver names will be missing.
 
@@ -175,7 +175,7 @@ Every run other than the early-exit commands also starts an ETW session to get c
 | `E_INVALIDARG` (`0x80070057`) | No arguments, conflicting shields options, a missing `-driver` value, or an invalid `-json` usage. |
 | `ERROR_BAD_ARGUMENTS` (160) | Unrecognized argument or removed command (`-analyze-inbound-rules`, `-analyze-app-package-rules`). |
 | `ERROR_INTERNAL_ERROR` (1359) | The restore event could not be opened, or an unexpected `std::exception`. |
-| Other | The `HRESULT` from an uncaught WIL error, or the first failure recorded during the run: a Shields Up change, a rule deletion, a filter restoration, or a firewall store or app-package load that an analysis depended on. The run continues after a recorded failure. |
+| Other | The `HRESULT` from an uncaught WIL error, or the first failure recorded during the run: a Shields Up change, a rule deletion, a filter restoration, or a firewall store, app-package, or AppContainer load that an analysis depended on. The run continues after a recorded failure. |
 
 Declining a prompt in `-clean-rules` or `-remove-callouts` is not a failure. A `-clean-rules` run returns an error if any single deletion failed, even if others succeeded.
 

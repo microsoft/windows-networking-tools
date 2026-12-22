@@ -10,7 +10,7 @@
   ],
   "envelopeOnly": [],
   "captureFloors": {
-    "conformance": 146,
+    "conformance": 159,
     "helper": 27
   },
   "requiredConformance": [
@@ -95,6 +95,13 @@
         "clean_rules"
       ],
       "path": "/data/stores/*/packageAnalysis/missingPackageFamilyNameRules"
+    },
+    {
+      "commands": [
+        "analyze_rules",
+        "clean_rules"
+      ],
+      "path": "/data/stores/*/packageAnalysis/matchedAppContainerRules"
     },
     {
       "commands": [
@@ -5278,6 +5285,219 @@
         {
           "path": "/run/verbose",
           "notEquals": true
+        }
+      ]
+    },
+    {
+      "id": "common:diagnosticCode=app_container_enumeration_failed",
+      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/code",
+      "equals": "app_container_enumeration_failed"
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*",
+      "present": true,
+      "where": [
+        {
+          "path": "code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.operation=LoadLibraryExW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
+      "equals": "LoadLibraryExW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.operation=GetProcAddress",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
+      "equals": "GetProcAddress",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.operation=NetworkIsolationEnumAppContainers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
+      "equals": "NetworkIsolationEnumAppContainers",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.operation=ConvertSidToStringSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
+      "equals": "ConvertSidToStringSidW",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.operation=load_app_containers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "command": "clean_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
+      "equals": "load_app_containers",
+      "where": [
+        {
+          "path": "../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.subject.property=installedAppContainers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/subject/properties/property",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/diagnostics/*/subject/property",
+      "equals": "installedAppContainers",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "common:diagnostic.allOf.40.then.subject.property=packageAnalysis",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/subject/properties/property",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/subject/property",
+      "equals": "packageAnalysis",
+      "where": [
+        {
+          "path": "../../code",
+          "equals": "app_container_enumeration_failed"
+        }
+      ]
+    },
+    {
+      "id": "analyze-rules:matchedAppContainerEntry.matchedReferences.items=package_id",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/matchedAppContainerEntry/properties/matchedReferences/items",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/matchedAppContainerRules/*/matchedReferences/*",
+      "equals": "package_id"
+    },
+    {
+      "id": "analyze-rules:matchedAppContainerEntry.matchedReferences.items=package_family_name",
+      "schemaLocation": "analyze-rules.schema.json#/$defs/matchedAppContainerEntry/properties/matchedReferences/items",
+      "command": "analyze_rules",
+      "instancePath": "/results/*/data/stores/*/packageAnalysis/matchedAppContainerRules/*/matchedReferences/*",
+      "equals": "package_family_name"
+    },
+    {
+      "id": "list-app-packages:appContainerInventory.status=completed",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerInventory/properties/status",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/status",
+      "equals": "completed"
+    },
+    {
+      "id": "list-app-packages:appContainerInventory.status=failed",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerInventory/properties/status",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/status",
+      "equals": "failed"
+    },
+    {
+      "id": "list-app-packages:appContainerRecord.kind=packaged",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerRecord/properties/kind",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/appContainers/*/kind",
+      "equals": "packaged"
+    },
+    {
+      "id": "list-app-packages:appContainerRecord.kind=non_packaged",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerRecord/properties/kind",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/appContainers/*/kind",
+      "equals": "non_packaged"
+    },
+    {
+      "id": "list-app-packages:appContainerRecord.registeredWithPackageManager=registered",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerRecord/properties/registeredWithPackageManager",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/appContainers/*/registeredWithPackageManager",
+      "equals": "registered"
+    },
+    {
+      "id": "list-app-packages:appContainerRecord.registeredWithPackageManager=not_registered",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerRecord/properties/registeredWithPackageManager",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/appContainers/*/registeredWithPackageManager",
+      "equals": "not_registered"
+    },
+    {
+      "id": "list-app-packages:appContainerRecord.registeredWithPackageManager=unknown",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerRecord/properties/registeredWithPackageManager",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers/appContainers/*/registeredWithPackageManager",
+      "equals": "unknown"
+    },
+    {
+      "id": "list-app-packages:appContainerInventory.allOf.0.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerInventory/allOf/0/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "completed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:appContainerInventory.allOf.1.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/appContainerInventory/allOf/1/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*/data/appContainers",
+      "present": true,
+      "where": [
+        {
+          "path": "status",
+          "equals": "failed"
+        }
+      ]
+    },
+    {
+      "id": "list-app-packages:resultStatus.then",
+      "schemaLocation": "list-app-packages.schema.json#/$defs/resultStatus/then",
+      "command": "list_app_packages",
+      "instancePath": "/results/*",
+      "present": true,
+      "where": [
+        {
+          "path": "data/inventory",
+          "present": true
         }
       ]
     }

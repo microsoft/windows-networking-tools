@@ -167,6 +167,16 @@ PCWSTR
 GetAppPackagesFailedOperation() noexcept;
 const AppPackageInventoryResult&
 GetAppPackageInventorySnapshot() noexcept;
+
+void
+LoadAllAppContainers() noexcept;
+HRESULT
+GetAppContainersLoadResult() noexcept;
+PCWSTR
+GetAppContainersFailedOperation() noexcept;
+const AppContainerInventoryResult&
+GetAppContainerInventorySnapshot() noexcept;
+
 void
 PrintAllAppPackages();
 
@@ -174,6 +184,8 @@ std::tuple<std::wstring, AppContainerName>
 FindPackageSid(PCWSTR package_sid) noexcept;
 std::tuple<std::wstring, AppContainerName>
 FindPackageFamilyName(const NormalizedString& package_family_name) noexcept;
+std::optional<MatchedAppContainerInfo>
+FindAppContainer(PCWSTR package_sid, const NormalizedString& package_family_name);
 
 // the installed packages whose app-container SIDs could not be derived, from LoadAllAppPackages
 std::vector<AppContainerSidFailure>

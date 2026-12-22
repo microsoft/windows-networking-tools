@@ -10,8 +10,8 @@
         Test-FwDiagnoseJsonSchemas.ps1 -SelfTest). Runs the validator on isolated copies of the schemas and
         coverage manifest, once unchanged and then once per deliberate break, verifying that the unchanged copy
         passes and each break fails with a matching FAIL line. Covers tester behaviors 3, 4, 5, 6, 12
-        (uint64String lexical bounds), 23 (where-clause code condition), real-report coverage exclusion, and
-        -JsonLinesPath positive and negative stream validation cases.
+        (uint64String lexical bounds), 23 (where-clause code condition), real-report coverage exclusion,
+        -JsonLinesPath positive and negative stream validation cases, and -ReportsOnly mode cases.
 
     Preconditions:
         - PowerShell 7.4 or later on Windows; uses only built-in cmdlets (Test-Json) and .NET System.Text.Json.
@@ -108,14 +108,15 @@ function New-Fixture {
     [pscustomobject]@{ Folder = $folder; Schemas = $schemas; Manifest = $manifest }
 }
 
-# reportPath, when given, is one folder of real reports for -ReportPath; jsonLinesPath is passed to -JsonLinesPath
-function Invoke-Validator($fixture, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly) {
+# reportPath, when given, is one folder or file of real reports for -ReportPath; jsonLinesPath is passed to -JsonLinesPath
+function Invoke-Validator($fixture, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly, [switch] $ReportsOnly, [switch] $IncludeCapturePath) {
     $arguments = @(
         '-SchemaPath', $fixture.Schemas,
         '-ManifestPath', $fixture.Manifest,
         '-TestExe', $TestExe,
         '-WorkPath', (Join-Path $fixture.Folder 'work'))
-    if (-not $JsonLinesOnly) { $arguments += @('-CapturePath', $captures) }
+    if ((-not $JsonLinesOnly -and -not $ReportsOnly) -or $IncludeCapturePath) { $arguments += @('-CapturePath', $captures) }
+    if ($ReportsOnly) { $arguments += '-ReportsOnly' }
     if ($reportPath) { $arguments += @('-ReportPath', $reportPath) }
     if ($jsonLinesPath) { $arguments += @('-JsonLinesPath', $jsonLinesPath) }
     $output = & pwsh -NoProfile -File $ValidatorPath @arguments 2>&1 | ForEach-Object { "$_" }
@@ -123,8 +124,8 @@ function Invoke-Validator($fixture, [string] $reportPath, [string] $jsonLinesPat
 }
 
 # the validator must exit nonzero with a FAIL line that contains every token
-function Test-Rejected([string] $name, $fixture, [string[]] $tokens, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly) {
-    $result = Invoke-Validator $fixture $reportPath $jsonLinesPath -JsonLinesOnly:$JsonLinesOnly
+function Test-Rejected([string] $name, $fixture, [string[]] $tokens, [string] $reportPath, [string] $jsonLinesPath, [switch] $JsonLinesOnly, [switch] $ReportsOnly, [switch] $IncludeCapturePath) {
+    $result = Invoke-Validator $fixture $reportPath $jsonLinesPath -JsonLinesOnly:$JsonLinesOnly -ReportsOnly:$ReportsOnly -IncludeCapturePath:$IncludeCapturePath
     $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
     $named = @($failLines | Where-Object {
             $line = $_
@@ -505,6 +506,74 @@ try {
         $noteLines = @($result.Lines | Where-Object { $_ -like 'NOTE *missing-finish.jsonl*no capture_finished*' })
         Write-CaseResult 'jsonl-missing-capture-finished' ($result.ExitCode -eq 0 -and $failLines.Count -eq 0 -and $noteLines.Count -gt 0) `
             "exit $($result.ExitCode); FAIL lines: $($failLines.Count); matching NOTE lines: $($noteLines.Count)"
+    }
+
+    # -ReportsOnly: validates -ReportPath (and optional -JsonLinesPath) while skipping capture validation, mutations, and coverage
+    if (-not $source) {
+        Write-CaseResult 'reports-only-cases' $false 'No analyze-rules-production-complete-summary conformance capture.'
+    }
+    else {
+        # valid report folder -> PASS with skip NOTE, no mutations/coverage, and no WorkPath created
+        $fixture = New-Fixture
+        $validDir = Join-Path $fixture.Folder 'reports-valid'
+        $null = New-Item -ItemType Directory -Path $validDir
+        $validReport = Join-Path $validDir 'valid-report.json'
+        Copy-Item -LiteralPath $source.FullName -Destination $validReport
+        $result = Invoke-Validator $fixture $validDir -ReportsOnly
+        $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
+        $passReport = @($result.Lines | Where-Object { $_ -like "PASS *$validReport*" })
+        $skipNote = @($result.Lines | Where-Object { $_ -like 'NOTE -ReportsOnly: skipped capture validation, mutations, and coverage*' })
+        $coverageOrMutationNote = @($result.Lines | Where-Object { $_ -like 'NOTE coverage:*' -or $_ -like 'NOTE mutations:*' })
+        $workCreated = Test-Path -LiteralPath (Join-Path $fixture.Folder 'work')
+        Write-CaseResult 'reports-only-valid' ($result.ExitCode -eq 0 -and $failLines.Count -eq 0 -and $passReport.Count -gt 0 -and $skipNote.Count -gt 0 -and $coverageOrMutationNote.Count -eq 0 -and -not $workCreated) `
+            "exit $($result.ExitCode); FAIL lines: $($failLines.Count); report PASS: $($passReport.Count); skip NOTE: $($skipNote.Count); cov/mut NOTE: $($coverageOrMutationNote.Count); workCreated: $workCreated"
+
+        # invalid report -> FAIL naming the report file and rejected property
+        $fixture = New-Fixture
+        $invalidReport = Join-Path $fixture.Folder 'invalid-report.json'
+        $badDoc = Read-Json $source.FullName
+        $badDoc['__unknownProperty'] = 1
+        Write-Json $invalidReport $badDoc
+        Test-Rejected 'reports-only-invalid' $fixture @('invalid-report.json', '__unknownProperty') $invalidReport -ReportsOnly
+
+        # empty report folder -> FAIL naming contains no *.json files
+        $fixture = New-Fixture
+        $emptyDir = Join-Path $fixture.Folder 'reports-empty'
+        $null = New-Item -ItemType Directory -Path $emptyDir
+        Test-Rejected 'reports-only-empty-folder' $fixture @('contains no *.json files') $emptyDir -ReportsOnly
+
+        # missing report path -> FAIL naming the report path does not exist
+        $fixture = New-Fixture
+        $missingReport = Join-Path $fixture.Folder 'missing-report.json'
+        Test-Rejected 'reports-only-missing-file' $fixture @('the report path does not exist') $missingReport -ReportsOnly
+
+        # missing -ReportPath -> FAIL naming -ReportsOnly requires -ReportPath
+        $fixture = New-Fixture
+        Test-Rejected 'reports-only-missing-report-path' $fixture @('-ReportsOnly requires -ReportPath') $null -ReportsOnly
+
+        # -ReportsOnly combined with -CapturePath -> FAIL naming -ReportsOnly cannot be combined with -CapturePath
+        $fixture = New-Fixture
+        $validSingle = Join-Path $fixture.Folder 'valid-single.json'
+        Copy-Item -LiteralPath $source.FullName -Destination $validSingle
+        Test-Rejected 'reports-only-with-capture-path' $fixture @('-ReportsOnly cannot be combined with -CapturePath') $validSingle -ReportsOnly -IncludeCapturePath
+
+        # -ReportsOnly with -JsonLinesPath -> PASS for both report and JSONL files with skip NOTE
+        if ($jsonlFiles.Count -gt 0) {
+            $fixture = New-Fixture
+            $validSingle = Join-Path $fixture.Folder 'valid-with-jsonl.json'
+            Copy-Item -LiteralPath $source.FullName -Destination $validSingle
+            $result = Invoke-Validator $fixture $validSingle $jsonlCaptures -ReportsOnly
+            $failLines = @($result.Lines | Where-Object { $_ -like 'FAIL *' })
+            $passReport = @($result.Lines | Where-Object { $_ -like "PASS *$validSingle*" })
+            $missingJsonlPass = @($jsonlFiles | Where-Object {
+                    $full = $_.FullName
+                    -not ($result.Lines | Where-Object { $_ -like "PASS *$full*" })
+                })
+            $skipNote = @($result.Lines | Where-Object { $_ -like 'NOTE -ReportsOnly: skipped capture validation, mutations, and coverage*' })
+            $coverageOrMutationNote = @($result.Lines | Where-Object { $_ -like 'NOTE coverage:*' -or $_ -like 'NOTE mutations:*' })
+            Write-CaseResult 'reports-only-with-jsonl' ($result.ExitCode -eq 0 -and $failLines.Count -eq 0 -and $passReport.Count -gt 0 -and $missingJsonlPass.Count -eq 0 -and $skipNote.Count -gt 0 -and $coverageOrMutationNote.Count -eq 0) `
+                "exit $($result.ExitCode); FAIL lines: $($failLines.Count); report PASS: $($passReport.Count); missing JSONL PASS: $($missingJsonlPass.Count); skip NOTE: $($skipNote.Count); cov/mut NOTE: $($coverageOrMutationNote.Count)"
+        }
     }
 }
 finally {

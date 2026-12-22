@@ -340,6 +340,13 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy, JsonCommand command)
 	        [](const NormalizedString& package_family_name)
 	    {
 		    return std::get<1>(FindPackageFamilyName(package_family_name)) != AppContainerName::None;
+	    },
+	    .appContainersLoadResult = GetAppContainersLoadResult(),
+	    .appContainersLoadOperation = GetAppContainersFailedOperation(),
+	    .findAppContainer =
+	        [](PCWSTR package_sid, const NormalizedString& package_family_name)
+	    {
+		    return FindAppContainer(package_sid, package_family_name);
 	    }};
 	auto analysis =
 	    AnalyzePackageRules(policy.normalizedRules, GetAppPackagesLoadResult(), lookups, GetAppContainerSidFailures());
@@ -347,6 +354,10 @@ CheckForMissingAppPackage(FirewallPolicyObjects& policy, JsonCommand command)
 	{
 		analysis.packagesLoadOperation = GetAppPackagesFailedOperation();
 		RecordOperationFailure(analysis.packagesLoadResult);
+	}
+	else if (FAILED(analysis.appContainersLoadResult))
+	{
+		RecordOperationFailure(analysis.appContainersLoadResult);
 	}
 
 	std::vector<AppPackageRuleInput> inputs;

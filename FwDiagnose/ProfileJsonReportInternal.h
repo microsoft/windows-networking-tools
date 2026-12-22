@@ -1308,6 +1308,10 @@ IsJsonResultComplete(JsonCommand command, const JsonObject& result)
 	{
 		return false;
 	}
+	if (data.HasKey(L"appContainers") && !completed(data.GetNamedObject(L"appContainers")))
+	{
+		return false;
+	}
 
 	// the WFP result starts with empty data (StartWfpAnalysisJson), and the profiles alone do not complete a
 	// Shields Up result: only a written, completed collection or change completes them
@@ -1414,7 +1418,7 @@ JsonResultCollectedData(JsonCommand command, const JsonObject& result)
 	switch (command)
 	{
 	case JsonCommand::ListAppPackages:
-		return collected(L"inventory");
+		return collected(L"inventory") || collected(L"appContainers");
 	case JsonCommand::AnalyzeWfp:
 		return collected(L"collection");
 	case JsonCommand::ShieldsUpChange:
