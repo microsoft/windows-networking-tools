@@ -17,13 +17,6 @@ struct NormalizedFirewallRule;
 
 inline constexpr PCWSTR PerUserVariableNote = L" (per-user environment variable)";
 
-enum class ApplicationFileCheck : uint8_t
-{
-	Completed,
-	// a 32-bit build on 64-bit Windows cannot look up the paths the Firewall service sees
-	SkippedWow64Redirection
-};
-
 enum class ApplicationFindingReason : uint8_t
 {
 	PerUserEnvironmentVariable,
@@ -54,7 +47,6 @@ struct ApplicationRuleFinding
 
 struct ApplicationAnalysis
 {
-	ApplicationFileCheck fileCheck{ApplicationFileCheck::Completed};
 	size_t applicationRuleCount{};
 	size_t perUserVariableRuleCount{};
 	std::vector<ApplicationRuleFinding> missingApplicationRules;
@@ -64,7 +56,7 @@ struct ApplicationAnalysis
 };
 
 ApplicationAnalysis
-AnalyzeApplicationRules(const std::vector<NormalizedFirewallRule>& rules, ApplicationFileCheck fileCheck);
+AnalyzeApplicationRules(const std::vector<NormalizedFirewallRule>& rules);
 
 // the console text for one store's application analysis; empty when there is nothing to report
 std::wstring

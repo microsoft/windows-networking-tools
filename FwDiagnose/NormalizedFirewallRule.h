@@ -22,10 +22,6 @@
 bool
 RunningUnderWow64() noexcept;
 
-// true for a 32-bit WOW64 process running on ARM64 Windows (or when host architecture cannot be verified)
-bool
-RunningUnderWow64OnArm64() noexcept;
-
 namespace details
 {
 using EnvVarLookupFn = std::function<std::optional<std::wstring>(PCWSTR name)>;

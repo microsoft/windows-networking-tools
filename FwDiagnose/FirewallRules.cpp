@@ -317,9 +317,7 @@ CheckForDuplicateRules(FirewallPolicyObjects& policy, JsonCommand command)
 static void
 CheckForMissingAppRules(const FirewallPolicyObjects& policy, JsonCommand command)
 {
-	const auto analysis = AnalyzeApplicationRules(
-	    policy.normalizedRules,
-	    RunningUnderWow64OnArm64() ? ApplicationFileCheck::SkippedWow64Redirection : ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(policy.normalizedRules);
 	WriteApplicationAnalysisJson(policy, analysis, command);
 	std::printf(
 	    "%ls",

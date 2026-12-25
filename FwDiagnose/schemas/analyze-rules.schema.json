@@ -404,13 +404,8 @@
         "status": {
           "enum": [
             "completed",
-            "partial",
-            "skipped"
+            "partial"
           ]
-        },
-        "reason": {
-          "description": "Present when status is skipped (for example a 32-bit process on ARM64 Windows).",
-          "const": "wow64_redirection"
         },
         "applicationRuleCount": {
           "$ref": "common.schema.json#/$defs/count"
@@ -459,28 +454,7 @@
       "additionalProperties": false,
       "allOf": [
         {
-          "if": {
-            "properties": {
-              "status": {
-                "const": "skipped"
-              }
-            }
-          },
-          "then": {
-            "required": [
-              "reason"
-            ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "reason"
-              ]
-            }
-          }
-        },
-        {
-          "description": "An entry with a failed derivation makes an analysis that was not skipped partial: a completed analysis has none.",
+          "description": "An entry with a failed derivation makes an analysis partial: a completed analysis has none.",
           "if": {
             "properties": {
               "status": {

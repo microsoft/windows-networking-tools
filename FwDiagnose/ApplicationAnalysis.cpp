@@ -35,10 +35,9 @@ Widen(PCSTR text)
 } // namespace
 
 ApplicationAnalysis
-AnalyzeApplicationRules(const std::vector<NormalizedFirewallRule>& rules, ApplicationFileCheck fileCheck)
+AnalyzeApplicationRules(const std::vector<NormalizedFirewallRule>& rules)
 {
 	ApplicationAnalysis analysis;
-	analysis.fileCheck = fileCheck;
 	for (const auto& rule : rules)
 	{
 		if (!rule.fw_rule->wszLocalApplication)
@@ -84,12 +83,6 @@ PrintApplicationAnalysis(const ApplicationAnalysis& analysis, AnalysisOutput out
 {
 	const bool verbose = output == AnalysisOutput::Verbose;
 	std::wstring text;
-	if (analysis.fileCheck == ApplicationFileCheck::SkippedWow64Redirection)
-	{
-		text += L"  * Skipping the check for missing application files: this 32-bit build cannot see the same paths "
-		        L"as the Firewall on 64-bit Windows - use the 64-bit build\n";
-	}
-
 	if (!verbose && analysis.missingApplicationRules.empty() && analysis.serviceProfileVariableRules.empty() &&
 	    analysis.uncheckedApplicationRules.empty())
 	{

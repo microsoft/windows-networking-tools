@@ -1097,7 +1097,7 @@ function Compare-ConsoleJson
                     }
                 }
 
-                if ($null -ne $store.applicationAnalysis -and $store.applicationAnalysis.status -ne 'skipped')
+                if ($null -ne $store.applicationAnalysis)
                 {
                     $aa = $store.applicationAnalysis
                     $hasFindings = ($aa.missingApplicationRuleCount -gt 0 -or $aa.serviceProfileVariableRuleCount -gt 0 -or $aa.uncheckedApplicationRuleCount -gt 0)

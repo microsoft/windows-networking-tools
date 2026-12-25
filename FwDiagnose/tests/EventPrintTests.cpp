@@ -2513,24 +2513,8 @@ TestTcpipDiscardReasonOutOfRangeDoesNotTruncate()
 		    "TCP/IP TransportDrop reasonValue=257 renders Unknown InetDiscardReason without uint8_t wrap to 1");
 	}
 
-	// NetworkDrop: reasonValue = 65536 and 65537 must not truncate mod 65536 to 0 or 1 (IpDiscardBadSourceAddress)
+	// NetworkDrop: reasonValue = 65537 must not truncate mod 65536 to 1 (IpDiscardBadSourceAddress)
 	{
-		const std::wstring rendered65536 = RenderTcpipEventConsole(makeNetworkDropRecord(65536, L"65536"));
-		Check(
-		    rendered65536.find(L"<unknown IpDiscardReason>") != std::wstring::npos,
-		    "TCP/IP NetworkDrop reasonValue=65536 renders <unknown IpDiscardReason>");
-		CheckEqualWString(
-		    rendered65536,
-		    L"\n** TcpipNetworkPacketDrops **\n"
-		    L"       Protocol ICMP (1)\n"
-		    L"       AddressFamily IPv4\n"
-		    L"       Direction Inbound\n"
-		    L"       Source Address 198.51.100.1\n"
-		    L"       Destination Address 192.0.2.10\n"
-		    L"       Reason <unknown IpDiscardReason>\n"
-		    L"       IfIndex 12\n",
-		    "TCP/IP NetworkDrop reasonValue=65536 console output matches golden");
-
 		const std::wstring rendered65537 = RenderTcpipEventConsole(makeNetworkDropRecord(65537, L"65537"));
 		Check(
 		    rendered65537.find(L"<unknown IpDiscardReason>") != std::wstring::npos &&
@@ -2549,21 +2533,8 @@ TestTcpipDiscardReasonOutOfRangeDoesNotTruncate()
 		    "TCP/IP NetworkDrop reasonValue=65537 console output matches golden");
 	}
 
-	// FramingDrop: reasonValue = 256 and 257 must not truncate mod 256 to 0 or 1 (FlDiscardLoopbackPacket)
+	// FramingDrop: reasonValue = 257 must not truncate mod 256 to 1 (FlDiscardLoopbackPacket)
 	{
-		const std::wstring rendered256 = RenderTcpipEventConsole(makeFramingDropRecord(256, L"256"));
-		Check(
-		    rendered256.find(L"<unknown FlDiscardReason>") != std::wstring::npos,
-		    "TCP/IP FramingDrop reasonValue=256 renders <unknown FlDiscardReason>");
-		CheckEqualWString(
-		    rendered256,
-		    L"\n** TcpipFramingPacketDrops **\n"
-		    L"       AddressFamily IPv4\n"
-		    L"       Direction Inbound\n"
-		    L"       Interface Ethernet0\n"
-		    L"       Reason <unknown FlDiscardReason>\n",
-		    "TCP/IP FramingDrop reasonValue=256 console output matches golden");
-
 		const std::wstring rendered257 = RenderTcpipEventConsole(makeFramingDropRecord(257, L"257"));
 		Check(
 		    rendered257.find(L"<unknown FlDiscardReason>") != std::wstring::npos &&

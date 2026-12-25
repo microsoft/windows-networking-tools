@@ -1745,13 +1745,6 @@
       "equals": "partial"
     },
     {
-      "id": "analyze-rules:applicationAnalysis.status=skipped",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/properties/status",
-      "command": "analyze_rules",
-      "instancePath": "/results/*/data/stores/*/applicationAnalysis/status",
-      "equals": "skipped"
-    },
-    {
       "id": "analyze-rules:applicationRuleEntry.reason=per_user_environment_variable",
       "schemaLocation": "analyze-rules.schema.json#/$defs/applicationRuleEntry/properties/reason",
       "command": "analyze_rules",
@@ -1908,32 +1901,6 @@
     {
       "id": "analyze-rules:applicationAnalysis.allOf.0.then",
       "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/0/then",
-      "command": "analyze_rules",
-      "instancePath": "/results/*/data/stores/*/applicationAnalysis",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "equals": "skipped"
-        }
-      ]
-    },
-    {
-      "id": "analyze-rules:applicationAnalysis.allOf.0.else",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/0/else",
-      "command": "analyze_rules",
-      "instancePath": "/results/*/data/stores/*/applicationAnalysis",
-      "present": true,
-      "where": [
-        {
-          "path": "status",
-          "notEquals": "skipped"
-        }
-      ]
-    },
-    {
-      "id": "analyze-rules:applicationAnalysis.allOf.1.then",
-      "schemaLocation": "analyze-rules.schema.json#/$defs/applicationAnalysis/allOf/1/then",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/applicationAnalysis",
       "present": true,

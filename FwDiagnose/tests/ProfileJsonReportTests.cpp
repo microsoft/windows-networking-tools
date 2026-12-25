@@ -109,7 +109,7 @@ Check(bool condition, const char* message)
 	}
 }
 
-// how tests\Test-FwDiagnoseJsonSchemas.ps1 validates a captured report (TESTING-PLAN.md, "JSON schemas"):
+// how tests\Test-FwDiagnoseJsonSchemas.ps1 validates a captured report (TESTING.md, "JSON schema validation"):
 // a Conformance report is one a real command could write, and is validated against the full schema; a Helper
 // report deliberately breaks one of the production write rules to test a writer, and is validated against the
 // envelope only
@@ -4476,7 +4476,6 @@ struct ProductionOrderCleanup
 // Parameters:
 //   store        [in, out] - the store; its rules are sorted and marked deleted as production does
 //   verbose      [in] - whether the report was started with -verbose; selects the ranking limit
-//   fileCheck    [in] - SkippedWow64Redirection when WOW64 file checks are skipped (ARM64 WOW64), otherwise Completed
 //   countFilters [in] - the WFP filter counts for a rule name
 //   cleanup      [in] - nullptr for -analyze-rules
 //   missingFamily [in] - the lowercase package family name of the one package that is not installed, or empty
@@ -4512,7 +4511,6 @@ static void
 WriteProductionOrderStoreJson(
     ProductionOrderStore& store,
     bool verbose,
-    ApplicationFileCheck fileCheck,
     const FilterCounter& countFilters,
     const ProductionOrderCleanup* cleanup,
     std::wstring_view missingFamily = {},
@@ -4546,7 +4544,7 @@ WriteProductionOrderStoreJson(
 	WriteFirewallRuleStatusJson(policy, status.noErrorCount, status.categories, command, RuleStatusAnalysis::Performed);
 	WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
 	WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
-	WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules, fileCheck), command);
+	WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules), command);
 	const PackageLookups lookups{
 	    [](PCWSTR)
 	    {
@@ -4803,7 +4801,7 @@ WriteProductionOrderStoresJson(
 	{
 		if (!writeByHand(index))
 		{
-			WriteProductionOrderStoreJson(stores[index], verbose, ApplicationFileCheck::Completed, noFilters, cleanup);
+			WriteProductionOrderStoreJson(stores[index], verbose, noFilters, cleanup);
 		}
 	}
 }
@@ -5829,7 +5827,7 @@ TestProfileDiagnosticsProductionOrderJson(PCWSTR outputPath)
 		WriteFirewallProfileJson(disabled, command);
 		WriteFirewallProfileJson(MakeCollectedProfile(L"Public"), command);
 		ProductionOrderStore local(FW_STORE_TYPE_LOCAL, "Local");
-		WriteProductionOrderStoreJson(local, verbose, ApplicationFileCheck::Completed, {}, nullptr);
+		WriteProductionOrderStoreJson(local, verbose, {}, nullptr);
 		// a failed profile read is not an operation failure
 		Check(SUCCEEDED(g_firstOperationFailure), "An unnamed profile recorded an operation failure.");
 		FinishTestReport(
@@ -5934,13 +5932,7 @@ TestAnalyzeRulesAllStoresProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(
-			    store,
-			    verbose,
-			    ApplicationFileCheck::SkippedWow64Redirection,
-			    noFilters,
-			    nullptr,
-			    L"contoso.app_8wekyb3d8bbwe");
+			WriteProductionOrderStoreJson(store, verbose, noFilters, nullptr, L"contoso.app_8wekyb3d8bbwe");
 		}
 		Check(SUCCEEDED(g_firstOperationFailure), "An analysis of all stores recorded an operation failure.");
 		FinishTestReport(
@@ -5994,9 +5986,8 @@ TestAnalyzeRulesAllStoresProductionOrderJson(PCWSTR outputPath)
 
 		const auto applications = localJson.GetNamedObject(L"applicationAnalysis");
 		Check(
-		    applications.GetNamedString(L"status") == L"skipped" &&
-		        applications.GetNamedString(L"reason") == L"wow64_redirection",
-		    "Application analysis with SkippedWow64Redirection is not skipped for wow64_redirection.");
+		    applications.GetNamedString(L"status") == L"completed" && !applications.HasKey(L"reason"),
+		    "Application analysis in Local store is not completed without a skip reason.");
 	}
 }
 
@@ -6068,14 +6059,7 @@ TestLocalProfileNameFailureProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(
-			    store,
-			    verbose,
-			    ApplicationFileCheck::Completed,
-			    noFilters,
-			    nullptr,
-			    {},
-			    &profiles);
+			WriteProductionOrderStoreJson(store, verbose, noFilters, nullptr, {}, &profiles);
 		}
 		Check(SUCCEEDED(g_firstOperationFailure), "A local profile name failure recorded an operation failure.");
 		FinishTestReport(
@@ -6202,14 +6186,7 @@ TestLocalProfileBakKeyProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(
-			    store,
-			    verbose,
-			    ApplicationFileCheck::Completed,
-			    noFilters,
-			    nullptr,
-			    {},
-			    &profiles);
+			WriteProductionOrderStoreJson(store, verbose, noFilters, nullptr, {}, &profiles);
 		}
 		Check(
 		    SUCCEEDED(g_firstOperationFailure),
@@ -6362,7 +6339,7 @@ TestCleanRulesPromptsProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, countFilters, &cleanup);
+			WriteProductionOrderStoreJson(store, verbose, countFilters, &cleanup);
 		}
 		Check(
 		    deleted ==
@@ -6560,10 +6537,7 @@ TestCleanRulesRemainingDuplicatesJson(PCWSTR outputPath)
 			    WriteFirewallRuleStatusJson(policy, ruleCount, {}, command, RuleStatusAnalysis::Performed);
 			    WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
 			    WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
-			    WriteApplicationAnalysisJson(
-			        policy,
-			        AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
-			        command);
+			    WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules), command);
 			    const PackageLookups noPackages{
 			        [](PCWSTR)
 			        {
@@ -6844,10 +6818,7 @@ TestCleanRulesMissingPackageJson(PCWSTR outputPath)
 			        RuleStatusAnalysis::Performed);
 			    WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
 			    WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
-			    WriteApplicationAnalysisJson(
-			        policy,
-			        AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
-			        command);
+			    WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules), command);
 			    WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, noInstalledPackages, {}), command);
 
 			    StoreCleanup* storeCleanup = nullptr;
@@ -7297,10 +7268,7 @@ TestUncheckedLookupJson(PCWSTR outputPath)
 		    outputPath,
 		    verbose ? std::vector<PCWSTR>{L"-analyze-rules", L"-verbose"} : std::vector<PCWSTR>{L"-analyze-rules"});
 		WriteFirewallRuleStatusJson(store.policy, 0, {}, command, RuleStatusAnalysis::Performed);
-		WriteApplicationAnalysisJson(
-		    store.policy,
-		    AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
-		    command);
+		WriteApplicationAnalysisJson(store.policy, AnalyzeApplicationRules(rules), command);
 		WriteUserOwnerAnalysisJson(store.policy, AnalyzeUserOwnerRules(rules, {}), command);
 		const auto storeJson = JsonReport::Active().FindStore(command, FW_STORE_TYPE_LOCAL);
 		const auto applications = storeJson.GetNamedObject(L"applicationAnalysis");
@@ -7504,7 +7472,6 @@ TestUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
 			WriteProductionOrderStoreJson(
 			    store,
 			    verbose,
-			    ApplicationFileCheck::Completed,
 			    noFilters,
 			    nullptr,
 			    {},
@@ -7666,7 +7633,7 @@ TestCleanRulesUncheckedLookupsProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+			WriteProductionOrderStoreJson(store, verbose, noFilters, &cleanup);
 		}
 		Check(
 		    deleted == std::vector<std::wstring>{L"{k-app-absent}", L"{k-own-unmapped}"},
@@ -7990,13 +7957,7 @@ TestDerivationFailureSectionsProductionOrderJson(PCWSTR outputPath)
 			    {
 				    return false;
 			    }
-			    WriteProductionOrderStoreJson(
-			        appIso,
-			        verbose,
-			        ApplicationFileCheck::Completed,
-			        noFilters,
-			        nullptr,
-			        L"missing.app_8wekyb3d8bbwe");
+			    WriteProductionOrderStoreJson(appIso, verbose, noFilters, nullptr, L"missing.app_8wekyb3d8bbwe");
 			    return true;
 		    });
 		FinishTestReport(
@@ -8115,7 +8076,7 @@ TestDerivationFailureSectionsProductionOrderJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+			WriteProductionOrderStoreJson(store, verbose, noFilters, &cleanup);
 		}
 		Check(
 		    deleted == std::vector<std::wstring>{L"{c-app}", L"{c-owner-deleted}"},
@@ -8509,7 +8470,7 @@ TestCleanRulesInboundExcludedDeletedJson(PCWSTR outputPath)
 		}
 		for (auto& store : stores)
 		{
-			WriteProductionOrderStoreJson(store, verbose, ApplicationFileCheck::Completed, noFilters, &cleanup);
+			WriteProductionOrderStoreJson(store, verbose, noFilters, &cleanup);
 		}
 		Check(
 		    deleted == std::vector<std::wstring>{L"{cl-del-in}"},
@@ -11967,22 +11928,22 @@ TestBatch8AppContainerJson(PCWSTR outputPath)
 		    "WriteListAppPackagesJson must fall back to load_app_containers and E_OUTOFMEMORY");
 	}
 
-	// 3c. GetAppContainerCoverage matches Complete on native x64 and Unresolved on x86
+	// 3c. GetAppContainerCoverage matches Complete on native 64-bit (x64, ARM64, emulated x64-on-ARM64) and Unresolved on x86
 	{
 		HRESULT coverageErr = E_FAIL;
 		const auto coverage = GetAppContainerCoverage(coverageErr);
 		Check(coverageErr == S_OK, "GetAppContainerCoverage must return S_OK");
 #if defined(_M_IX86)
 		Check(coverage == AppContainerCoverage::Unresolved, "x86 GetAppContainerCoverage must be Unresolved");
-#elif defined(_M_AMD64)
+#elif defined(_M_AMD64) || defined(_M_ARM64)
 		USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
 		USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
 		const bool ok = IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) != FALSE;
-		const auto expected =
-		    (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_AMD64)
-		        ? AppContainerCoverage::Complete
-		        : AppContainerCoverage::Unresolved;
-		Check(coverage == expected, "x64 GetAppContainerCoverage must match host machine");
+		const auto expected = (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN &&
+		                       (nativeMachine == IMAGE_FILE_MACHINE_AMD64 || nativeMachine == IMAGE_FILE_MACHINE_ARM64))
+		                          ? AppContainerCoverage::Complete
+		                          : AppContainerCoverage::Unresolved;
+		Check(coverage == expected, "64-bit GetAppContainerCoverage must match host machine");
 #endif
 	}
 
@@ -12011,7 +11972,7 @@ TestBatch8AppContainerJson(PCWSTR outputPath)
 		    RuleStatusAnalysis::Performed);
 		WriteRuleTextResolutionFailuresJson(policy, GetRuleTextResolutionFailures(rules), command);
 		WritePropertyFailuresJson(policy, GetPropertyFailures(rules, PropertyFailureScope::PackageId), command);
-		WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed), command);
+		WriteApplicationAnalysisJson(policy, AnalyzeApplicationRules(rules), command);
 		WritePackageAnalysisJson(policy, AnalyzePackageRules(rules, S_OK, lookups, {}), command);
 		WritePackageReferenceAnalysisJson(
 		    policy,
@@ -12471,10 +12432,7 @@ TestBatch8AppContainerJson(PCWSTR outputPath)
 		    local.policy,
 		    GetPropertyFailures(rules, PropertyFailureScope::PackageId),
 		    JsonCommand::CleanRules);
-		WriteApplicationAnalysisJson(
-		    local.policy,
-		    AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed),
-		    JsonCommand::CleanRules);
+		WriteApplicationAnalysisJson(local.policy, AnalyzeApplicationRules(rules), JsonCommand::CleanRules);
 		WritePackageAnalysisJson(
 		    local.policy,
 		    AnalyzePackageRules(rules, S_OK, matchedLookups, {}),
@@ -13002,41 +12960,32 @@ try
 			    "Error fields are not in domain/code/hex order.");
 		}
 	}
-	applications.fileCheck = ApplicationFileCheck::SkippedWow64Redirection;
-	WriteApplicationAnalysisJson(store, applications, JsonCommand::AnalyzeRules);
-	const auto skipped = stores.GetAt(stores.Size() - 1).GetObject().GetNamedObject(L"applicationAnalysis");
-	Check(
-	    skipped.GetNamedString(L"status") == L"skipped" && skipped.GetNamedString(L"reason") == L"wow64_redirection",
-	    "WOW64 skip not reported.");
-	Check(
-	    stores.GetAt(stores.Size() - 2).GetObject().GetNamedObject(L"applicationAnalysis").GetNamedString(L"status") ==
-	        L"completed",
-	    "Application analysis written to an older store record.");
-
-	// x86 WOW64 on x64 runs native file checks and reports applicationAnalysis status = completed (not skipped)
-	if (!RunningUnderWow64OnArm64())
+	// native 64-bit and WOW64 runs complete native file checks and find System32-only binaries
 	{
-		wchar_t agentPath[] = L"%SystemRoot%\\System32\\agentservice.exe";
-		FW_RULE agentFwRule{};
-		agentFwRule.wSchemaVersion = FW_BINARY_VERSION_33;
-		agentFwRule.wszRuleId = const_cast<PWSTR>(L"{agent-rule}");
-		agentFwRule.wszName = const_cast<PWSTR>(L"Agent Service Rule");
-		agentFwRule.wszLocalApplication = agentPath;
-		std::vector<NormalizedFirewallRule> agentRules;
-		agentRules.emplace_back(&agentFwRule, FW_BINARY_VERSION_33);
-		const auto agentAnalysis = AnalyzeApplicationRules(
-		    agentRules,
-		    RunningUnderWow64OnArm64() ? ApplicationFileCheck::SkippedWow64Redirection
-		                               : ApplicationFileCheck::Completed);
+		wchar_t servicesPath[] = L"%SystemRoot%\\System32\\services.exe";
+		FW_RULE servicesFwRule{};
+		servicesFwRule.wSchemaVersion = FW_BINARY_VERSION_33;
+		servicesFwRule.wszRuleId = const_cast<PWSTR>(L"{services-rule}");
+		servicesFwRule.wszName = const_cast<PWSTR>(L"Services Rule");
+		servicesFwRule.wszLocalApplication = servicesPath;
+		std::vector<NormalizedFirewallRule> servicesRules;
+		servicesRules.emplace_back(&servicesFwRule, FW_BINARY_VERSION_33);
+		const auto servicesAnalysis = AnalyzeApplicationRules(servicesRules);
 		WriteFirewallRuleStatusJson(store, 1, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
-		WriteApplicationAnalysisJson(store, agentAnalysis, JsonCommand::AnalyzeRules);
+		WriteApplicationAnalysisJson(store, servicesAnalysis, JsonCommand::AnalyzeRules);
 		const auto completedOnHost = stores.GetAt(stores.Size() - 1).GetObject().GetNamedObject(L"applicationAnalysis");
 		Check(
 		    completedOnHost.GetNamedString(L"status") == L"completed" && !completedOnHost.HasKey(L"reason") &&
 		        completedOnHost.GetNamedNumber(L"applicationRuleCount") == 1 &&
 		        completedOnHost.GetNamedNumber(L"missingApplicationRuleCount") == 0 &&
 		        completedOnHost.GetNamedNumber(L"uncheckedApplicationRuleCount") == 0,
-		    "x64 and x86-on-x64 applicationAnalysis must complete and find System32-only binaries.");
+		    "64-bit and WOW64 applicationAnalysis must complete and find System32-only binaries.");
+		Check(
+		    stores.GetAt(stores.Size() - 2)
+		            .GetObject()
+		            .GetNamedObject(L"applicationAnalysis")
+		            .GetNamedString(L"status") == L"completed",
+		    "Application analysis written to an older store record.");
 	}
 
 	// a store with no application rules still has the section, with zero counts and empty lists

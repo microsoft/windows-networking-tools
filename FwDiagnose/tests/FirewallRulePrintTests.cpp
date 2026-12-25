@@ -642,14 +642,11 @@ constexpr PCWSTR PerUserCountLine =
 constexpr PCWSTR ServiceProfileCountLine =
     L"   - WARNING: count of rules with an application exe using %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %TEMP%, "
     L"or %TMP% (resolves within the profile of the Firewall service account): ";
-constexpr PCWSTR Wow64SkipLine =
-    L"  * Skipping the check for missing application files: this 32-bit build cannot see the same paths as the "
-    L"Firewall on 64-bit Windows - use the 64-bit build\n";
 
 void
 TestApplicationAnalysisWithNoApplicationRules()
 {
-	const auto empty = AnalyzeApplicationRules({}, ApplicationFileCheck::Completed);
+	const auto empty = AnalyzeApplicationRules({});
 	Check(empty.applicationRuleCount == 0 && empty.perUserVariableRuleCount == 0, "no rules have no counts");
 	Check(
 	    empty.missingApplicationRules.empty() && empty.serviceProfileVariableRules.empty(),
@@ -668,15 +665,7 @@ TestApplicationAnalysisWithNoApplicationRules()
 	auto rule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
 	std::vector<NormalizedFirewallRule> rules;
 	rules.emplace_back(&rule, FW_BINARY_VERSION_33);
-	Check(
-	    AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed).applicationRuleCount == 0,
-	    "a rule without an application is not counted");
-
-	Check(
-	    PrintApplicationAnalysis(
-	        AnalyzeApplicationRules({}, ApplicationFileCheck::SkippedWow64Redirection),
-	        AnalysisOutput::Summary) == Wow64SkipLine,
-	    "the WOW64 skip is printed even when there is nothing else to report");
+	Check(AnalyzeApplicationRules(rules).applicationRuleCount == 0, "a rule without an application is not counted");
 }
 
 void
@@ -703,13 +692,7 @@ TestApplicationAnalysisWithEveryKindOfApplicationRule()
 		rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
 	}
 
-	if (RunningUnderWow64OnArm64())
-	{
-		std::printf("SKIP: file lookups are not performed under WOW64 on ARM64\n");
-		return;
-	}
-
-	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(rules);
 	Check(analysis.applicationRuleCount == 5, "every rule with an application is counted, including System");
 	Check(analysis.perUserVariableRuleCount == 1, "the per-user variable rule is counted");
 	Check(analysis.missingApplicationRules.size() == 2, "only the per-user and missing files are missing");
@@ -3799,21 +3782,18 @@ TestFindingsKeepPackageIdentity()
 	    "the rules have different package identities");
 
 	size_t lookupCount = 0;
-	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto applications = AnalyzeApplicationRules(rules);
 	const auto packages = AnalyzePackageRules(rules, S_OK, InstalledPackageLookups(lookupCount), {});
 	const auto owners = AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Completed});
 	const auto record0 = GetRuleDeletionRecord(rules[0]);
 	const auto record1 = GetRuleDeletionRecord(rules[1]);
 	std::ranges::reverse(rules);
 
-	if (!RunningUnderWow64OnArm64())
-	{
-		Check(
-		    applications.missingApplicationRules.size() == 2 &&
-		        SamePackageIdentity(applications.missingApplicationRules[0].packageIdentity, identity0) &&
-		        SamePackageIdentity(applications.missingApplicationRules[1].packageIdentity, identity1),
-		    "the application findings keep their rules' package identities");
-	}
+	Check(
+	    applications.missingApplicationRules.size() == 2 &&
+	        SamePackageIdentity(applications.missingApplicationRules[0].packageIdentity, identity0) &&
+	        SamePackageIdentity(applications.missingApplicationRules[1].packageIdentity, identity1),
+	    "the application findings keep their rules' package identities");
 	Check(
 	    packages.missingPackageRules.size() == 2 &&
 	        packages.missingPackageRules[0].reference == PackageReference::PackageFamilyName &&
@@ -3852,7 +3832,7 @@ TestApplicationAnalysisWithUncheckedApplication()
 	rules[0].local_application_expand_error = HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
 	rules[0].local_application_failure_string = "ExpandEnvironmentStringsW failed (0x80070008)";
 
-	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(rules);
 	Check(analysis.applicationRuleCount == 1, "an unchecked application rule is still an application rule");
 	Check(analysis.missingApplicationRules.empty(), "an unchecked application is not counted as missing");
 	if (analysis.uncheckedApplicationRules.size() == 1)
@@ -3995,7 +3975,7 @@ TestApplicationAnalysisOperationalLookupError()
 	        rules[1].local_application_failure_string == "Failed to find the file (0x80070002)",
 	    "an absent file is recorded as missing, with the error");
 
-	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(rules);
 	Check(analysis.applicationRuleCount == 3, "every rule with an application is counted");
 	const bool unchecked_match =
 	    analysis.uncheckedApplicationRules.size() == 2 &&
@@ -4045,11 +4025,6 @@ TestApplicationAnalysisOperationalLookupError()
 void
 TestNormalizedRuleMissingApplicationIsMissing()
 {
-	if (RunningUnderWow64OnArm64())
-	{
-		// the constructor does not look up files under WOW64 on ARM64 (NormalizedFirewallRule.cpp)
-		return;
-	}
 	wchar_t system_directory[MAX_PATH + 1]{};
 	const auto length = GetSystemDirectoryW(system_directory, ARRAYSIZE(system_directory));
 	Check(length != 0 && length < ARRAYSIZE(system_directory), "the system directory is found");
@@ -4088,7 +4063,7 @@ TestNormalizedRuleMissingApplicationIsMissing()
 	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
 	fw_rule.wszLocalApplication = existing_folder.data();
 	rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
-	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(rules);
 	Check(
 	    analysis.missingApplicationRules.size() == 2 && analysis.uncheckedApplicationRules.empty(),
 	    "the analysis reports the missing file and the folder with a trailing backslash as missing, not unchecked");
@@ -4253,7 +4228,7 @@ TestCleanupSkipsOperationalLookupFailures()
 	RecordFileLookupFailure(rules[1], HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
 	SetOperationalOwnerResults(fw_rules, rules, 2);
 
-	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto applications = AnalyzeApplicationRules(rules);
 	const auto owners = AnalyzeUserOwnerRules(rules, {});
 	Check(
 	    applications.uncheckedApplicationRules.size() == 1 && applications.missingApplicationRules.size() == 1 &&
@@ -4274,7 +4249,9 @@ TestCleanupSkipsOperationalLookupFailures()
 	DeleteUnresolvedUserAccountRules(rules, input, deleteRule, cleanup);
 	const auto printed = capture.Finish();
 
-	Check(attempted == L"{APP-ABSENT};{OWN-UNMAPPED};", "only the absent file and the owner with no account are deleted");
+	Check(
+	    attempted == L"{APP-ABSENT};{OWN-UNMAPPED};",
+	    "only the absent file and the owner with no account are deleted");
 	Check(
 	    !rules[0].is_rule_deleted && !rules[2].is_rule_deleted && !rules[4].is_rule_deleted,
 	    "the rules whose lookup failed operationally are not marked deleted");
@@ -4304,7 +4281,8 @@ TestCleanupSkipsOperationalLookupFailures()
 		    std::format("the cleanup prompts do not mention '{}'", text).c_str());
 	}
 	Check(
-	    printed.find("FwDiagnoseTest-missing") != std::string::npos && printed.find("S-1-5-21-1-2-3-1001") != std::string::npos,
+	    printed.find("FwDiagnoseTest-missing") != std::string::npos &&
+	        printed.find("S-1-5-21-1-2-3-1001") != std::string::npos,
 	    "the cleanup prompts name the absent file and the owner with no account");
 }
 
@@ -5131,49 +5109,48 @@ TestInboundConsoleText()
 	const auto summary = PrintInboundProfileAnalysis(analysis, AnalysisOutput::Summary);
 
 	const std::wstring expected_summary =
-	    heading +
-	    L"Total Firewall rules allowing inbound connectivity: 6\n"
-	    L"  Private profile only: 1\n"
-	    L"  Domain profile (exclusive of the Public profile): 1\n"
-	    L"  Public profiles (in combination with any other profile): 2\n"
-	    L"  Equivalent to Public (Private or Domain rules that match a Public rule): 2\n"
-	    L"   - Equivalent to Public only when the Local Subnet address keyword is ignored: 1\n"
-	    L"\n"
-	    L"Private profile only inbound allow rules: 1\n"
-	    L"  Enabled rule count: 1\n"
-	    L"  Disabled rule count: 0\n"
-	    L"  Allow rule count: 1\n"
-	    L"   - Targeting specific applications: 1\n"
-	    L"   - Targeting System (drivers): 0\n"
-	    L"   - Targeting an NT Service: 0\n"
-	    L"\n"
-	    L"Domain profile (exclusive of the Public profile) inbound allow rules: 1\n"
-	    L"  Enabled rule count: 0\n"
-	    L"  Disabled rule count: 1\n"
-	    L"  Allow rule count: 0\n"
-	    L"  Allow-bypass rule count: 1 (takes precedence over matching block rules)\n"
-	    L"   - Targeting specific applications: 0\n"
-	    L"   - Targeting System (drivers): 1\n"
-	    L"   - Targeting an NT Service: 0\n"
-	    L"   - Targeting an individual user: 1\n"
-	    L"\n"
-	    L"Public profiles (in combination with any other profile) inbound allow rules: 2\n"
-	    L"  Enabled rule count: 1\n"
-	    L"  Disabled rule count: 1\n"
-	    L"  Allow rule count: 2\n"
-	    L"   - Targeting specific applications: 0\n"
-	    L"   - Targeting System (drivers): 0\n"
-	    L"   - Targeting an NT Service: 1\n"
-	    L"   - Targeting neither an application nor an NT Service: 1\n"
-	    L"\n"
-	    L"Equivalent to Public (Private or Domain rules that match a Public rule) inbound allow rules: 2\n"
-	    L"  Enabled rule count: 2\n"
-	    L"  Disabled rule count: 0\n"
-	    L"  Allow rule count: 2\n"
-	    L"   - Targeting specific applications: 0\n"
-	    L"   - Targeting System (drivers): 0\n"
-	    L"   - Targeting an NT Service: 0\n"
-	    L"   - Targeting neither an application nor an NT Service: 2\n";
+	    heading + L"Total Firewall rules allowing inbound connectivity: 6\n"
+	              L"  Private profile only: 1\n"
+	              L"  Domain profile (exclusive of the Public profile): 1\n"
+	              L"  Public profiles (in combination with any other profile): 2\n"
+	              L"  Equivalent to Public (Private or Domain rules that match a Public rule): 2\n"
+	              L"   - Equivalent to Public only when the Local Subnet address keyword is ignored: 1\n"
+	              L"\n"
+	              L"Private profile only inbound allow rules: 1\n"
+	              L"  Enabled rule count: 1\n"
+	              L"  Disabled rule count: 0\n"
+	              L"  Allow rule count: 1\n"
+	              L"   - Targeting specific applications: 1\n"
+	              L"   - Targeting System (drivers): 0\n"
+	              L"   - Targeting an NT Service: 0\n"
+	              L"\n"
+	              L"Domain profile (exclusive of the Public profile) inbound allow rules: 1\n"
+	              L"  Enabled rule count: 0\n"
+	              L"  Disabled rule count: 1\n"
+	              L"  Allow rule count: 0\n"
+	              L"  Allow-bypass rule count: 1 (takes precedence over matching block rules)\n"
+	              L"   - Targeting specific applications: 0\n"
+	              L"   - Targeting System (drivers): 1\n"
+	              L"   - Targeting an NT Service: 0\n"
+	              L"   - Targeting an individual user: 1\n"
+	              L"\n"
+	              L"Public profiles (in combination with any other profile) inbound allow rules: 2\n"
+	              L"  Enabled rule count: 1\n"
+	              L"  Disabled rule count: 1\n"
+	              L"  Allow rule count: 2\n"
+	              L"   - Targeting specific applications: 0\n"
+	              L"   - Targeting System (drivers): 0\n"
+	              L"   - Targeting an NT Service: 1\n"
+	              L"   - Targeting neither an application nor an NT Service: 1\n"
+	              L"\n"
+	              L"Equivalent to Public (Private or Domain rules that match a Public rule) inbound allow rules: 2\n"
+	              L"  Enabled rule count: 2\n"
+	              L"  Disabled rule count: 0\n"
+	              L"  Allow rule count: 2\n"
+	              L"   - Targeting specific applications: 0\n"
+	              L"   - Targeting System (drivers): 0\n"
+	              L"   - Targeting an NT Service: 0\n"
+	              L"   - Targeting neither an application nor an NT Service: 2\n";
 	Check(summary == expected_summary, "the console summary is the documented layout and counts");
 	if (summary != expected_summary)
 	{
@@ -5740,7 +5717,12 @@ struct FakeStringResources
 				if (entry.expandedPath == expanded)
 				{
 					++loaded;
-					module = StringResourceModule{&entry, [this](void*) noexcept { ++released; }};
+					module = StringResourceModule{
+					    &entry,
+					    [this](void*) noexcept
+					    {
+						    ++released;
+					    }};
 					return S_OK;
 				}
 			}
@@ -5937,8 +5919,7 @@ TestResolvedRuleTextStatuses()
 		const auto resolution = fake.Resolve(plain);
 		Check(
 		    resolution.status == RuleTextStatus::NotIndirect && resolution.raw == plain &&
-		        resolution.resolved == plain && resolution.failure == RuleTextFailure::None &&
-		        resolution.error == S_OK,
+		        resolution.resolved == plain && resolution.failure == RuleTextFailure::None && resolution.error == S_OK,
 		    "text not starting with '@' is not indirect and resolves to itself");
 	}
 	Check(
@@ -6182,13 +6163,12 @@ TestStringResourceReferenceSyntax()
 	{
 		fake.ResetCounts();
 		const auto resolution = fake.Resolve(raw);
-		const auto description = std::format(
-		    "an invalid reference fails as invalid without calling the loader: {}",
-		    GetAsciiText(raw));
+		const auto description =
+		    std::format("an invalid reference fails as invalid without calling the loader: {}", GetAsciiText(raw));
 		Check(
-		    resolution.status == RuleTextStatus::Failed &&
-		        resolution.failure == RuleTextFailure::InvalidReference && resolution.error == S_OK &&
-		        resolution.raw == raw && !resolution.resolved.has_value() && fake.Calls() == 0,
+		    resolution.status == RuleTextStatus::Failed && resolution.failure == RuleTextFailure::InvalidReference &&
+		        resolution.error == S_OK && resolution.raw == raw && !resolution.resolved.has_value() &&
+		        fake.Calls() == 0,
 		    description.c_str());
 	}
 }
@@ -6279,8 +6259,14 @@ TestRuleTextForRules()
 	};
 	const auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, recording);
 	Check(
-	    asked == std::vector<std::wstring>{g_text_mixed_name, g_text_missing_dll, g_text_not_found,
-	                                       g_text_mixed_description, g_text_plain_name, L"<null>"},
+	    asked ==
+	        std::vector<std::wstring>{
+	            g_text_mixed_name,
+	            g_text_missing_dll,
+	            g_text_not_found,
+	            g_text_mixed_description,
+	            g_text_plain_name,
+	            L"<null>"},
 	    "the resolver is called once for each rule's name, then its description");
 
 	const auto& resolved_name = rules[0];
@@ -6373,7 +6359,8 @@ TestRuleTextInFindingPrinters()
 	FakeStringResources fake;
 	AddRuleTextStrings(fake);
 	RuleTextTestRules fixture;
-	for (const auto& [rule_id, name] : {std::pair{L"{rt-app-1}", g_text_app_name}, std::pair{L"{rt-app-2}", g_text_app_failed_name}})
+	for (const auto& [rule_id, name] :
+	     {std::pair{L"{rt-app-1}", g_text_app_name}, std::pair{L"{rt-app-2}", g_text_app_failed_name}})
 	{
 		auto& fw_rule = fixture.Add(rule_id, name, nullptr);
 		fw_rule.wszLocalApplication = g_unchecked_application;
@@ -6397,7 +6384,7 @@ TestRuleTextInFindingPrinters()
 		                                : std::wstring{L"failed @%DIR%\\missing.dll,-111 load 0x8007007e / absent"};
 	};
 
-	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto applications = AnalyzeApplicationRules(rules);
 	const auto application_text = PrintApplicationAnalysis(applications, AnalysisOutput::Summary);
 	Check(
 	    applications.uncheckedApplicationRules.size() == 2 &&
@@ -6519,12 +6506,7 @@ TestRuleTextInInboundConsole()
 	InboundTestRules fixture;
 	fixture.Add(L"{in-dom}", L"@%DIR%\\res.dll,-120", FW_PROFILE_TYPE_DOMAIN, InboundTestTarget::Application, 7100)
 	    .wszDescription = fixture.Text(g_text_not_found);
-	fixture.Add(
-	    L"{in-pub}",
-	    L"@%DIR%\\missing.dll,-122",
-	    FW_PROFILE_TYPE_PUBLIC,
-	    InboundTestTarget::Application,
-	    7100);
+	fixture.Add(L"{in-pub}", L"@%DIR%\\missing.dll,-122", FW_PROFILE_TYPE_PUBLIC, InboundTestTarget::Application, 7100);
 	const auto rules = GetNormalizedRulesWithResolver(fixture.fw_rules, fake.Resolver());
 	const auto analysis = AnalyzeInboundProfiles(rules);
 	const auto& equivalent = analysis.Group(InboundProfileClassification::EquivalentToPublic);
@@ -6625,7 +6607,12 @@ TestRuleTextResolutionFailureList()
 	    PrintRuleTextResolutionFailures(GetRuleTextResolutionFailures(rules)) == printed,
 	    "the list does not depend on the order of the rules");
 
-	std::erase_if(rules, [](const NormalizedFirewallRule& rule) { return rule.rule_id != L"{healthy}"; });
+	std::erase_if(
+	    rules,
+	    [](const NormalizedFirewallRule& rule)
+	    {
+		    return rule.rule_id != L"{healthy}";
+	    });
 	Check(
 	    rules.size() == 1 && rules[0].rule_id == L"{healthy}" && GetRuleTextResolutionFailures(rules).empty() &&
 	        PrintRuleTextResolutionFailures({}).empty(),
@@ -6673,7 +6660,7 @@ TestRuleTextSurvivesReorder()
 		return std::wstring{L"plain Plain Name / absent"};
 	};
 
-	const auto applications = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto applications = AnalyzeApplicationRules(rules);
 	const auto owners = AnalyzeUserOwnerRules(rules, {.check = LocalProfileCheck::Completed});
 	std::vector<RuleDeletionRecord> records;
 	for (const auto& rule : rules)
@@ -6726,8 +6713,7 @@ TestRuleTextSurvivesReorder()
 	}
 	Check(attempted == L"{ro-2};{ro-3};", "choosing the third name keeps {ro-1}");
 	bool records_match = cleanup.actions.size() == 1 && cleanup.actions[0].rules.size() == 3 &&
-	                     cleanup.actions[0].keptRuleIndex == 2u &&
-	                     cleanup.actions[0].rules[2].ruleId == L"{ro-1}";
+	                     cleanup.actions[0].keptRuleIndex == 2u && cleanup.actions[0].rules[2].ruleId == L"{ro-1}";
 	for (size_t index = 0; records_match && index < 3; ++index)
 	{
 		const auto& record = cleanup.actions[0].rules[index];
@@ -6970,15 +6956,13 @@ MakeAppPackageTestRecord(PCWSTR familyName, PCWSTR fullName)
 void
 TestAppPackageInventoryOutcomes()
 {
-	const auto emptySuccess =
-	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
+	const auto emptySuccess = GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Completed, S_OK);
 	Check(
 	    emptySuccess.status == AppPackageInventoryStatus::Completed && emptySuccess.packages.empty() &&
 	        emptySuccess.diagnostics.empty() && emptySuccess.enumerationError == S_OK,
 	    "successful empty package enumeration is completed, not a load failure");
 
-	const auto emptyFailure =
-	    GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED);
+	const auto emptyFailure = GetAppPackageInventoryResult({}, AppPackageEnumerationStatus::Failed, E_ACCESSDENIED);
 	Check(
 	    emptyFailure.status == AppPackageInventoryStatus::Failed && emptyFailure.packages.empty() &&
 	        emptyFailure.diagnostics.size() == 1 && emptyFailure.enumerationError == E_ACCESSDENIED &&
@@ -6990,13 +6974,11 @@ TestAppPackageInventoryOutcomes()
 	    "an enumeration failure before any package is yielded remains distinct from empty success");
 
 	auto yielded = MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
-	const auto partial =
-	    GetAppPackageInventoryResult({yielded}, AppPackageEnumerationStatus::Failed, E_ABORT);
+	const auto partial = GetAppPackageInventoryResult({yielded}, AppPackageEnumerationStatus::Failed, E_ABORT);
 	Check(
 	    partial.status == AppPackageInventoryStatus::Partial && partial.packages.size() == 1 &&
 	        partial.packages[0].fullName == yielded.fullName && partial.enumerationError == E_ABORT &&
-	        partial.diagnostics.size() == 1 &&
-	        partial.diagnostics[0].code == L"app_package_enumeration_failed",
+	        partial.diagnostics.size() == 1 && partial.diagnostics[0].code == L"app_package_enumeration_failed",
 	    "an enumeration failure after yielding a package retains that package in a partial result");
 }
 
@@ -7004,9 +6986,8 @@ void
 TestAppPackageInventorySidDiagnostics()
 {
 	constexpr HRESULT sidError = E_INVALIDARG;
-	const auto valid = MakeAppPackageTestRecord(
-	    L"Contoso.App_8wekyb3d8bbwe",
-	    L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
+	const auto valid =
+	    MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
 	Check(
 	    valid.fullNameSid == L"S-1-15-2-1" && valid.familyNameSid == L"S-1-15-2-2",
 	    "successful full-name and family-name SID results are preserved");
@@ -7024,8 +7005,7 @@ TestAppPackageInventorySidDiagnostics()
 			record.fullNameSid.reset();
 			record.fullNameSidError = sidError;
 		}
-		const auto result =
-		    GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
+		const auto result = GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
 		Check(
 		    result.status == (familyName ? AppPackageInventoryStatus::Partial : AppPackageInventoryStatus::Completed) &&
 		        result.packages.size() == 1 && result.enumerationError == S_OK && result.diagnostics.size() == 1,
@@ -7060,8 +7040,7 @@ TestAppPackageInventorySidDiagnostics()
 			record.fullNameSid = L"";
 			record.fullNameSidError = S_OK;
 		}
-		const auto result =
-		    GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
+		const auto result = GetAppPackageInventoryResult({record}, AppPackageEnumerationStatus::Completed, S_OK);
 		Check(result.packages.size() == 1, "an inventory of one package keeps that package");
 		if (result.packages.size() != 1)
 		{
@@ -7128,7 +7107,10 @@ TestAppPackageDisplayOrdering()
 	const auto familyTieEarlierFullName =
 	    MakeAppPackageTestRecord(L"Contoso.App_8wekyb3d8bbwe", L"Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe");
 	const std::vector<AppPackageRecord> input{
-	    laterFamily, familyTieLaterFullName, earlierFamily, familyTieEarlierFullName};
+	    laterFamily,
+	    familyTieLaterFullName,
+	    earlierFamily,
+	    familyTieEarlierFullName};
 	const auto ordered = GetAppPackageRecordsInDisplayOrder(input);
 	const auto reordered = GetAppPackageRecordsInDisplayOrder(
 	    std::array{familyTieEarlierFullName, earlierFamily, laterFamily, familyTieLaterFullName});
@@ -7145,8 +7127,7 @@ TestAppPackageDisplayOrdering()
 	    fullNames(ordered) == fullNames(reordered) && ordered.size() == input.size() &&
 	        ordered[0].familyName == earlierFamily.familyName &&
 	        ordered[1].fullName == familyTieEarlierFullName.fullName &&
-	        ordered[2].fullName == familyTieLaterFullName.fullName &&
-	        ordered[3].familyName == laterFamily.familyName,
+	        ordered[2].fullName == familyTieLaterFullName.fullName && ordered[3].familyName == laterFamily.familyName,
 	    "package display order is deterministic across input permutations and breaks family ties by full name");
 	Check(
 	    input[0].fullName == laterFamily.fullName && input[1].fullName == familyTieLaterFullName.fullName &&
@@ -7169,8 +7150,7 @@ TestAppPackageReferenceClassificationAndOrdering()
 	    {L"{same-a}", L"Same name", L"Family.Name", std::nullopt}};
 	const auto analysis = GetAppPackageReferenceAnalysis(inputs);
 	Check(
-	    analysis.packageFamilyName.rules.size() == 5 &&
-	        analysis.packageIdWithoutFamilyName.rules.size() == 1 &&
+	    analysis.packageFamilyName.rules.size() == 5 && analysis.packageIdWithoutFamilyName.rules.size() == 1 &&
 	        analysis.packageLikeName.rules.size() == 1,
 	    "package reference precedence yields mutually exclusive PFN, package-ID, and package-like categories");
 	std::vector<std::optional<std::wstring>> sameNameIds;
@@ -7187,8 +7167,7 @@ TestAppPackageReferenceClassificationAndOrdering()
 	Check(
 	    analysis.packageIdWithoutFamilyName.rules[0].ruleId == std::optional<std::wstring>{L"{id-only}"} &&
 	        analysis.packageLikeName.rules[0].ruleId == std::optional<std::wstring>{L"{package-like}"} &&
-	        analysis.packageLikeName.rules[0].classificationName ==
-	            L"@{Contoso.App_8wekyb3d8bbwe?ms-resource:AppName}",
+	        analysis.packageLikeName.rules[0].classificationName == L"@{Contoso.App_8wekyb3d8bbwe?ms-resource:AppName}",
 	    "package ID is the fallback without a PFN and raw unresolved package-like names are the final fallback");
 
 	const auto reverseInputs = std::vector<AppPackageRuleInput>(inputs.rbegin(), inputs.rend());
@@ -7579,7 +7558,10 @@ MakeWfpFixture()
 	        .disabledFilterCount = 1,
 	        .persistentFilterCount = 1,
 	        .is_third_party_provider = true},
-	    ProviderDetails{.providerKey = WfpIdleProvider, .displayName = L"Idle provider", .is_third_party_provider = true}};
+	    ProviderDetails{
+	        .providerKey = WfpIdleProvider,
+	        .displayName = L"Idle provider",
+	        .is_third_party_provider = true}};
 	fixture.filters = MakeWfpFiltersInIdOrder();
 	return fixture;
 }
@@ -7615,9 +7597,7 @@ AnalyzeWfpFixture(
 //
 void
 CheckWfpLines(
-    const std::vector<std::wstring>& actual,
-    const std::vector<std::wstring>& expected,
-    const char* description)
+    const std::vector<std::wstring>& actual, const std::vector<std::wstring>& expected, const char* description)
 {
 	Check(actual == expected, description);
 	if (actual == expected)
@@ -7842,9 +7822,9 @@ TestWfpAnalysisCounts()
 	const auto* woodgrove = FindWfpCallout(analysis, WfpWoodgroveCallout);
 	Check(
 	    contoso && builtIn && fabrikam && woodgrove && contoso->enabledFilterCount == 2 &&
-	        contoso->disabledFilterCount == 1 && builtIn->enabledFilterCount == 1 && builtIn->disabledFilterCount == 0 &&
-	        woodgrove->enabledFilterCount == 1 && fabrikam->enabledFilterCount == 0 &&
-	        fabrikam->disabledFilterCount == 0,
+	        contoso->disabledFilterCount == 1 && builtIn->enabledFilterCount == 1 &&
+	        builtIn->disabledFilterCount == 0 && woodgrove->enabledFilterCount == 1 &&
+	        fabrikam->enabledFilterCount == 0 && fabrikam->disabledFilterCount == 0,
 	    "WFP analysis counts each callout's enabled and disabled filters");
 	Check(
 	    contoso && builtIn && fabrikam && woodgrove && contoso->isThirdParty && !builtIn->isThirdParty &&
@@ -7901,7 +7881,10 @@ void
 TestWfpCalloutFilterOrder()
 {
 	const std::vector<std::pair<UINT64, GUID>> expected{
-	    {10, WfpGuid(0x100)}, {30, WfpGuid(0x331)}, {30, WfpGuid(0x332)}, {40, WfpGuid(0x400)}};
+	    {10, WfpGuid(0x100)},
+	    {30, WfpGuid(0x331)},
+	    {30, WfpGuid(0x332)},
+	    {40, WfpGuid(0x400)}};
 	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
 	Check(
 	    GetWfpCalloutFilterIds(analysis) == expected,
@@ -7980,8 +7963,7 @@ TestWfpUnresolvedCalloutReference()
 {
 	const auto analysis = AnalyzeWfpFixture(MakeWfpFixture());
 	Check(
-	    analysis.unresolvedCalloutReferences.size() == 1 &&
-	        analysis.unresolvedCalloutReferences[0].filterId == 60 &&
+	    analysis.unresolvedCalloutReferences.size() == 1 && analysis.unresolvedCalloutReferences[0].filterId == 60 &&
 	        analysis.unresolvedCalloutReferences[0].filterKey == WfpGuid(0x600) &&
 	        analysis.unresolvedCalloutReferences[0].filterName == L"missing callout" &&
 	        analysis.unresolvedCalloutReferences[0].calloutKey == WfpMissingCallout &&
@@ -8010,7 +7992,8 @@ TestWfpUnresolvedCalloutReference()
 	    "the verbose WFP WARNING follows the per-provider counts and precedes the blank line");
 
 	WfpFixture unordered;
-	unordered.filters.push_back(MakeWfpFilter(9, WfpGuid(0x909), L"nine", WfpLayerA, WfpContosoSublayer, WfpMissingCallout));
+	unordered.filters.push_back(
+	    MakeWfpFilter(9, WfpGuid(0x909), L"nine", WfpLayerA, WfpContosoSublayer, WfpMissingCallout));
 	unordered.filters.push_back(MakeWfpFilter(
 	    3,
 	    WfpGuid(0x903),
@@ -8070,7 +8053,8 @@ TestWfpFilterSublayerName()
 	duplicate.sublayers = {
 	    SubLayerDetails{.subLayerKey = WfpContosoSublayer, .displayName = L"first"},
 	    SubLayerDetails{.subLayerKey = WfpContosoSublayer, .displayName = L"second"}};
-	duplicate.filters.push_back(MakeWfpFilter(1, WfpGuid(0x901), L"one", WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
+	duplicate.filters.push_back(
+	    MakeWfpFilter(1, WfpGuid(0x901), L"one", WfpLayerA, WfpContosoSublayer, WfpContosoCallout));
 	const auto first = AnalyzeWfpFixture(duplicate);
 	std::ranges::reverse(duplicate.sublayers);
 	const auto second = AnalyzeWfpFixture(duplicate);
@@ -8384,8 +8368,10 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 	    .displayName = sublayerName,
 	    .weight = 5,
 	    .is_third_party_sublayer = true}};
-	fixture.providers = {
-	    ProviderDetails{.providerKey = WfpGuid(0x730), .displayName = L"after provider", .is_third_party_provider = true}};
+	fixture.providers = {ProviderDetails{
+	    .providerKey = WfpGuid(0x730),
+	    .displayName = L"after provider",
+	    .is_third_party_provider = true}};
 	fixture.filters.push_back(MakeWfpFilter(1, WfpGuid(0x741), L"filter \u4e2d one", WfpLayerA, sublayer, callout));
 	fixture.filters.push_back(
 	    MakeWfpFilter(2, WfpGuid(0x742), L"after filter", WfpLayerA, sublayer, callout, FWPM_FILTER_FLAG_DISABLED));
@@ -8461,7 +8447,8 @@ TestWfpConsoleBytesMatchTheEarlierPrintfCalls()
 		    GetEscapedConsoleText(L"missing \u4e2d").c_str(),
 		    GuidToString(missing).c_str());
 		std::printf(
-		    "  * Total enabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): %llu [3rd party callout filters: "
+		    "  * Total enabled filters that invoke a callout (FWP_ACTION_FLAG_CALLOUT): %llu [3rd party callout "
+		    "filters: "
 		    "%llu]\n",
 		    1ull,
 		    1ull);
@@ -9338,7 +9325,9 @@ TestRuleStatusPrecedence()
 	    {L"A rule has some fields that were not understood and ignored:  Rule Name:  partial and ignored\n"},
 	    "partially ignored wins over ignored");
 	CheckRuleStatusLines(
-	    lines.ignored, {L"A rule was completely ignored:  Rule Name:  ignored and parsing\n"}, "ignored wins over parsing");
+	    lines.ignored,
+	    {L"A rule was completely ignored:  Rule Name:  ignored and parsing\n"},
+	    "ignored wins over parsing");
 	CheckRuleStatusLines(
 	    lines.parsingError,
 	    {L"A rule has parsing error (0x00180000):  Rule Name:  parsing and semantic\n"},
@@ -9382,11 +9371,24 @@ TestRuleStatusConsoleLinesAreEscaped()
 {
 	RuleStatusFixture fixture;
 	// U+000D U+000A: a carriage return and line feed that would start a forged line
-	fixture.Add(L"{e-0}", L"evil\x000D\x000A" L"forged line", 0x00040000);
+	fixture.Add(
+	    L"{e-0}",
+	    L"evil\x000D\x000A"
+	    L"forged line",
+	    0x00040000);
 	// U+0007 (bell) and U+001B (escape)
-	fixture.Add(L"{e-1}", L"bell\x0007" L"ring\x001B" L"[2m", 0x00080000);
+	fixture.Add(
+	    L"{e-1}",
+	    L"bell\x0007"
+	    L"ring\x001B"
+	    L"[2m",
+	    0x00080000);
 	// U+0009 (tab) in the rule ID of a rule with no name
-	fixture.Add(L"{id\x0009" L"tab}", nullptr, 0x00400000);
+	fixture.Add(
+	    L"{id\x0009"
+	    L"tab}",
+	    nullptr,
+	    0x00400000);
 
 	const auto lines = GetRuleStatusConsoleLines(AnalyzeRuleStatus(fixture.rules).categories);
 	CheckRuleStatusLines(
@@ -9443,7 +9445,9 @@ TestRuleStoreAccessAndLoadChecks()
 		Check(
 		    StoreFailedToLoad(policy) == failed,
 		    std::format(
-		        "load result 0x{:08X} {} a load failure", static_cast<unsigned>(loadResult), failed ? "is" : "is not")
+		        "load result 0x{:08X} {} a load failure",
+		        static_cast<unsigned>(loadResult),
+		        failed ? "is" : "is not")
 		        .c_str());
 	}
 }
@@ -11078,11 +11082,11 @@ TestResolveAppContainerCoverageForMachine()
 	Check(
 	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64) ==
 	        AppContainerCoverage::Unresolved,
-	    "emulated x64-on-ARM64 process resolves AppContainerCoverage::Unresolved");
+	    "WOW64-reported AMD64-on-ARM64 process resolves AppContainerCoverage::Unresolved");
 	Check(
 	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_ARM64) ==
-	        AppContainerCoverage::Unresolved,
-	    "native ARM64 process resolves AppContainerCoverage::Unresolved");
+	        AppContainerCoverage::Complete,
+	    "native ARM64 (and emulated x64-on-ARM64) process resolves AppContainerCoverage::Complete");
 	Check(
 	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_AMD64) ==
 	        AppContainerCoverage::Unresolved,
@@ -11101,15 +11105,15 @@ TestResolveAppContainerCoverageForMachine()
 	Check(coverageError == S_OK, "GetAppContainerCoverage returns S_OK");
 #if defined(_M_IX86)
 	Check(coverage == AppContainerCoverage::Unresolved, "x86 GetAppContainerCoverage resolves Unresolved");
-#elif defined(_M_AMD64)
+#elif defined(_M_AMD64) || defined(_M_ARM64)
 	USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
 	USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
 	const bool ok = IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) != FALSE;
-	const auto expected =
-	    (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_AMD64)
-	        ? AppContainerCoverage::Complete
-	        : AppContainerCoverage::Unresolved;
-	Check(coverage == expected, "x64 GetAppContainerCoverage matches host machine");
+	const auto expected = (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN &&
+	                       (nativeMachine == IMAGE_FILE_MACHINE_AMD64 || nativeMachine == IMAGE_FILE_MACHINE_ARM64))
+	                          ? AppContainerCoverage::Complete
+	                          : AppContainerCoverage::Unresolved;
+	Check(coverage == expected, "64-bit GetAppContainerCoverage matches host machine");
 #endif
 }
 
@@ -11270,27 +11274,22 @@ TestExpandStringAsNativeAndSysnative()
 void
 TestSystem32OnlyApplicationLookup()
 {
-	if (RunningUnderWow64OnArm64())
-	{
-		return;
-	}
-
-	wchar_t agentPath[] = L"%SystemRoot%\\System32\\agentservice.exe";
+	wchar_t servicesPath[] = L"%SystemRoot%\\System32\\services.exe";
 	auto fwRule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
-	fwRule.wszLocalApplication = agentPath;
+	fwRule.wszLocalApplication = servicesPath;
 	std::vector<NormalizedFirewallRule> rules;
 	rules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
 
 	Check(
 	    rules[0].local_application_exists == true && SUCCEEDED(rules[0].local_application_lookup_error) &&
 	        SUCCEEDED(rules[0].local_application_expand_error),
-	    "NormalizedFirewallRule finds System32-only agentservice.exe on both x64 and x86 WOW64 on x64");
+	    "NormalizedFirewallRule finds System32-only services.exe on native 64-bit and WOW64");
 
-	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	const auto analysis = AnalyzeApplicationRules(rules);
 	Check(
 	    analysis.applicationRuleCount == 1 && analysis.missingApplicationRules.empty() &&
 	        analysis.uncheckedApplicationRules.empty(),
-	    "AnalyzeApplicationRules reports System32-only agentservice.exe as present");
+	    "AnalyzeApplicationRules reports System32-only services.exe as present");
 
 	if (RunningUnderWow64())
 	{
@@ -11298,12 +11297,12 @@ TestSystem32OnlyApplicationLookup()
 		const DWORD sysRootLen = GetEnvironmentVariableW(L"SystemRoot", sysRoot, ARRAYSIZE(sysRoot));
 		if (sysRootLen > 0 && sysRootLen < ARRAYSIZE(sysRoot))
 		{
-			const std::wstring wow64Path = std::wstring{sysRoot} + L"\\SysWOW64\\agentservice.exe";
+			const std::wstring wow64Path = std::wstring{sysRoot} + L"\\SysWOW64\\services.exe";
 			WIN32_FIND_DATAW fd{};
 			HANDLE h = FindFirstFileExW(wow64Path.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
 			Check(
 			    h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND,
-			    "agentservice.exe is absent from SysWOW64, confirming WOW64 redirection was disabled during lookup");
+			    "services.exe is absent from SysWOW64, confirming WOW64 redirection was disabled during lookup");
 			if (h != INVALID_HANDLE_VALUE)
 			{
 				FindClose(h);

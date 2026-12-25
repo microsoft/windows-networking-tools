@@ -45,50 +45,15 @@ Use the published binaries in `LatestBuilds\` to run the tool, and a fresh build
 
 > **Before using a mutating command:** read [Known issues](ARCHITECTURE.md#known-issues). A crash or forced kill during `-remove-callouts` strands the removed filters until reboot. Use a test machine.
 
-## Resuming development
-
-To check a checkout before changing it, build everything, run the four test executables, and save read-only output to compare against after the change. From an elevated Visual Studio Developer PowerShell at the repository root:
-
-```powershell
-nuget restore WindowsNetworkingTools.sln -NonInteractive
-msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
-
-.\x64\Debug\NormalizedStringTests.exe
-.\x64\Debug\FirewallRulePrintTests.exe
-.\x64\Debug\ProfileJsonReportTests.exe
-.\x64\Debug\WfpEventPrintTests.exe
-
-$o = "x64\Debug\baseline-$(git rev-parse --short HEAD)"
-New-Item -ItemType Directory -Force $o | Out-Null
-.\x64\Debug\FwDiagnose.exe -analyze-rules -json "$o\analyze-rules.json" *> "$o\analyze-rules.txt"
-.\x64\Debug\FwDiagnose.exe -analyze-rules -verbose -json "$o\analyze-rules-verbose.json" *> "$o\analyze-rules-verbose.txt"
-.\x64\Debug\FwDiagnose.exe -analyze-wfp -json "$o\analyze-wfp.json" *> "$o\analyze-wfp.txt"
-.\x64\Debug\FwDiagnose.exe -analyze-wfp -verbose -json "$o\analyze-wfp-verbose.json" *> "$o\analyze-wfp-verbose.txt"
-
-pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportPath $o
-```
-
-- Each test executable exits 0 when every check passes. Note each FwDiagnose command's exit code and each JSON file's `run.status`; on a live machine a failed lookup can make a command exit non-zero or a run `partial`, so compare them with the same commands run after the change rather than expecting `completed`.
-- The last line validates the JSON against the schemas in `schemas\`. It needs PowerShell 7.4 or later and exits 0 when every check passes. It lints the schemas, runs `ProfileJsonReportTests.exe` to capture its reports, validates those captures and the baseline reports, checks that broken copies are rejected, and checks schema coverage against `tests\schema-coverage.json`. It writes only under `x64\Debug\schema-validation`, which it deletes and recreates each run; it refuses that folder if it holds anything the validator did not create.
-- The baseline folder is under `x64\`, which git ignores. Diff it against the same commands run after the change. The console `.txt` output should be identical unless the change is meant to alter it. The JSON should be identical apart from `run.id`, `run.startedAt`, and `run.finishedAt`, which change on every run.
-- PowerShell `*>` re-encodes the output, which is enough for a diff. For a byte-for-byte comparison, run the commands through `cmd.exe` (for example `cmd /c "x64\Debug\FwDiagnose.exe -analyze-wfp > out.txt 2> err.txt"`), with stdout and stderr in separate files.
-- Firewall and WFP state changes on a live machine: security products in particular add and re-create WFP filters, with new filter IDs. Run the old and new builds back to back, and rerun both when they differ, before treating a difference as a code change.
-- Building the solution sets `SolutionDir` itself. When building a single project from `cmd.exe`, do not quote a `SolutionDir` that ends in a backslash: `"C:\path\"` escapes the closing quote and msbuild fails with MSB4184.
-- These commands only read firewall and WFP state. Do not add `-clean-rules`, Shields Up, or callout removal to a baseline.
-- The current status is in [RESUME.md](RESUME.md); the remaining work is planned in [WORK-PLAN.md](WORK-PLAN.md).
-
 ## Documentation
 
 | File | Contents |
 |---|---|
-| [RESUME.md](RESUME.md) | Current status, the order of remaining work, gates, and working rules. Read first when resuming |
-| [WORK-PLAN.md](WORK-PLAN.md) | The plan of remaining work: order and dependencies, overlaps resolved, decisions needed from the user, definition of done |
-| [work-plan\\](work-plan/01-item12-command-line.md) | One detailed, source-anchored design per workstream, numbered in work order (`01-` to `07-`) |
 | [COMMAND-LINE.md](COMMAND-LINE.md) | Options, combinations, privileges, exit codes |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Modules, execution flow, data model, design rules, known issues |
-| [JSON-OUTPUT.md](JSON-OUTPUT.md) | The `-json` report: structure, status and diagnostic rules, per-command contents, and the planned event JSON |
-| [schemas\\](schemas) | JSON Schema (Draft 2020-12) files for the `-json` report: `fwdiagnose-report.schema.json` (the root), `common.schema.json`, and one file per command |
-| [TESTING-PLAN.md](TESTING-PLAN.md) | Tests, how to run them, coverage and known gaps, and the planned test phases |
+| [JSON-OUTPUT.md](JSON-OUTPUT.md) | The `-json` and `-jsonl` output contract: console/JSON agreement, status rollup, diagnostic/`operation` rules, and schema index |
+| [schemas\\](schemas) | JSON Schema (Draft 2020-12) files for the `-json` report and `-jsonl` stream: `fwdiagnose-report.schema.json` (the report root), `fwdiagnose-events-line.schema.json` (the JSONL line root), `common.schema.json`, and one file per command |
+| [TESTING.md](TESTING.md) | How to run unit tests, JSON schema validation, smoke checks, and the end-to-end VM harness |
 
 Coding conventions and build details for the whole repository are in [`.github/copilot-instructions.md`](../.github/copilot-instructions.md).
 

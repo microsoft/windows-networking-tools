@@ -710,27 +710,6 @@ RunningUnderWow64() noexcept
 	return running_under_wow64;
 }
 
-bool
-RunningUnderWow64OnArm64() noexcept
-{
-	static const bool running_under_wow64_on_arm64 = []() noexcept
-	{
-		if (!RunningUnderWow64())
-		{
-			return false;
-		}
-		USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
-		USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
-		if (!IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine))
-		{
-			// Conservatively treat unverified WOW64 hosts as ARM64 so application file checks remain skipped.
-			return true;
-		}
-		return processMachine != IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_ARM64;
-	}();
-	return running_under_wow64_on_arm64;
-}
-
 namespace details
 {
 namespace
@@ -1781,11 +1760,6 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 		local_application_uses_service_profile_variable = true;
 		return;
 	}
-	if (RunningUnderWow64OnArm64())
-	{
-		// file system and environment redirection on ARM64 x86 emulation is not yet verified
-		return;
-	}
 
 	const bool useWow64Native = RunningUnderWow64();
 	HRESULT expand_error{S_OK};
@@ -2545,13 +2519,16 @@ GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 	    rule_details.rule_description.empty() ? std::wstring{FirewallRuleNoValueText} : rule_details.rule_description);
 
 	append_line(
-	    L"localService", L"Local Service", details::ConditionTextToString(fw_rule->wszLocalService, L"any service"));
+	    L"localService",
+	    L"Local Service",
+	    details::ConditionTextToString(fw_rule->wszLocalService, L"any service"));
 	append_line(
 	    L"application",
 	    L"Application",
 	    details::ConditionTextToString(fw_rule->wszLocalApplication, L"any application"));
 	append_line(
-	    L"packageFamilyName", L"Package Family Name",
+	    L"packageFamilyName",
+	    L"Package Family Name",
 	    rule_details.SupportsFieldsFromVersion(FW_BINARY_VERSION_33)
 	        ? details::ConditionTextToString(fw_rule->wszPackageFamilyName, L"any package family")
 	        : rule_details.FieldNotAvailableText());
@@ -2576,7 +2553,8 @@ GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 		append_line(L"user", L"User", std::format(L"{} (not resolved)", fw_rule->wszLocalUserOwner));
 	}
 	append_line(
-	    L"localUserAuthorizationList", L"Local User Authorization List",
+	    L"localUserAuthorizationList",
+	    L"Local User Authorization List",
 	    details::ConditionTextToString(fw_rule->wszLocalUserAuthorizationList, L"any local user"));
 
 	// keywords are the restriction when a side has no subnets or ranges; otherwise both apply
@@ -2600,10 +2578,12 @@ GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 	    L"Local Addresses Constraints",
 	    address_constraints_to_string(fw_rule->LocalAddresses, 0));
 	append_line(
-	    L"remoteAddressConstraints", L"Remote Addresses Constraints",
+	    L"remoteAddressConstraints",
+	    L"Remote Addresses Constraints",
 	    address_constraints_to_string(fw_rule->RemoteAddresses, dynamic_keyword_address_count));
 	append_line(
-	    L"targetAddressConstraints", L"Target Address Constraints",
+	    L"targetAddressConstraints",
+	    L"Target Address Constraints",
 	    IsAnyAddressSpecified(fw_rule) ? L"address subnets or ranges are specified"
 	                                   : L"(not restricted by address subnets or ranges)");
 
@@ -2634,16 +2614,21 @@ GetRuleContentFields(const NormalizedFirewallRule& rule_details)
 	const auto not_applicable = std::format(L"(not applicable to {})", protocol_string);
 
 	append_line(
-	    L"protocol", L"Protocol",
+	    L"protocol",
+	    L"Protocol",
 	    protocol == FW_IP_PROTOCOL_ANY ? details::NotRestrictedText(L"any protocol") : protocol_string);
 	append_line(
-	    L"localPortConstraints", L"Local Port Constraints",
+	    L"localPortConstraints",
+	    L"Local Port Constraints",
 	    uses_ports ? PortKeywordToString(fw_rule->LocalPorts.wPortKeywords) : not_applicable);
 	append_line(
-	    L"remotePortConstraints", L"Remote Port Constraints",
+	    L"remotePortConstraints",
+	    L"Remote Port Constraints",
 	    uses_ports ? PortKeywordToString(fw_rule->RemotePorts.wPortKeywords) : not_applicable);
 	append_line(
-	    L"localPorts", L"Local Ports", uses_ports ? details::PortConditionToString(fw_rule->LocalPorts) : not_applicable);
+	    L"localPorts",
+	    L"Local Ports",
+	    uses_ports ? details::PortConditionToString(fw_rule->LocalPorts) : not_applicable);
 	append_line(
 	    L"remotePorts",
 	    L"Remote Ports",

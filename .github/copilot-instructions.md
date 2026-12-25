@@ -28,7 +28,7 @@ The solution configurations are `Debug`/`Release` for `x86`, `x64`, and `ARM64`.
 
 `LatestBuilds` contains published executables and symbols linked from `README.md`. Use freshly built output (such as `.\x64\Debug`) to validate source changes rather than those published binaries.
 
-There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, `FirewallRulePrintTests`, and `WfpEventPrintTests`: run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, `.\x64\Debug\FirewallRulePrintTests.exe`, and `.\x64\Debug\WfpEventPrintTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
+There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, `FirewallRulePrintTests`, and `EventPrintTests`: run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, `.\x64\Debug\FirewallRulePrintTests.exe`, and `.\x64\Debug\EventPrintTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
 
 ```powershell
 .\x64\Debug\FwDiagnose.exe -?

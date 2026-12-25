@@ -344,11 +344,7 @@ WriteApplicationAnalysisJson(
 	};
 
 	SectionWriter section;
-	if (analysis.fileCheck == ApplicationFileCheck::SkippedWow64Redirection)
-	{
-		section.Skip(L"wow64_redirection");
-	}
-	else if (!analysis.uncheckedApplicationRules.empty())
+	if (!analysis.uncheckedApplicationRules.empty())
 	{
 		// a rule whose file could not be checked leaves part of the analysis undone
 		section.MarkPartial();

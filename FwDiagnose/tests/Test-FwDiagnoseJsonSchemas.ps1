@@ -9,7 +9,7 @@ Purpose:
     Standalone validation runner (not intended to be dot-sourced) for FwDiagnose JSON schemas, synthetic
     conformance/helper report captures, real JSON reports (-ReportPath), live event JSON Lines streams
     (-JsonLinesPath), reports-only validation (-ReportsOnly), and optional black-box self-testing (-SelfTest).
-    Runs these steps (TESTING-PLAN.md, "JSON schemas"):
+    Runs these steps (see FwDiagnose\TESTING.md):
       1. Lint each schema in -SchemaPath and the coverage manifest -ManifestPath.
       2. Bundle the schemas in memory, because Test-Json does not resolve a $ref to another file offline.
       3. Run -TestExe with FWDIAGNOSE_JSON_CAPTURE_DIR set (or read -CapturePath) and validate its captures:

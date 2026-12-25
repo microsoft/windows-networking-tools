@@ -792,7 +792,7 @@ ResolveAppContainerCoverageForMachine(
     bool IsWow64Process2Succeeded, USHORT processMachine, USHORT nativeMachine) noexcept
 {
 	if (IsWow64Process2Succeeded && processMachine == IMAGE_FILE_MACHINE_UNKNOWN &&
-	    nativeMachine == IMAGE_FILE_MACHINE_AMD64)
+	    (nativeMachine == IMAGE_FILE_MACHINE_AMD64 || nativeMachine == IMAGE_FILE_MACHINE_ARM64))
 	{
 		return AppContainerCoverage::Complete;
 	}

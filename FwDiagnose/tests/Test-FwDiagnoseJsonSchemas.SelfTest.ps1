@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-    Self-test for Test-FwDiagnoseJsonSchemas.ps1 (TESTING-PLAN.md, "JSON schemas").
+    Self-test for Test-FwDiagnoseJsonSchemas.ps1 (see FwDiagnose\TESTING.md).
 
 .DESCRIPTION
     Purpose:
