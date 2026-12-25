@@ -6,8 +6,7 @@
 #include <wil/network.h>
 #include <wil/resource.h>
 
-#include "FwDiagnose.h"
-#include "NormalizedFirewallRule.h"
+#include "NetDrop.h"
 
 namespace
 {

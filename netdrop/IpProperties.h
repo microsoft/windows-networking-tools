@@ -12,8 +12,7 @@
 #include <wil/stl.h>
 
 #include "EventRecords.h"
-#include "FwDiagnose.h"
-#include "NormalizedFirewallRule.h"
+#include "NetDrop.h"
 
 std::string
 IfTypeToString(ULONG ifType);

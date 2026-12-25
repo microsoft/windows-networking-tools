@@ -39,11 +39,11 @@
 
 #include "..\EventRecords.h"
 #include "..\EventSink.h"
-#include "..\FirewallRules.h"
 #include "..\IpProperties.h"
+#include "..\NetDrop.h"
 #include "..\TcpipEvents.h"
-#include "..\WfpCounters.h"
 #include "..\WfpEvents.h"
+#include "..\WfpLookup.h"
 
 namespace
 {
@@ -58,11 +58,10 @@ struct ClassifyDropStubConfig
 	std::string filterErrorMessage;
 	bool throwOnSublayerLookup{false};
 	std::string sublayerErrorMessage;
-	FilterDetails filter{};
-	SubLayerDetails sublayer{};
+	FilterLookupDetails filter{};
+	SubLayerLookupDetails sublayer{};
 	std::wstring sublayerText;
 	std::wstring calloutText;
-	std::string layerName;
 };
 
 ClassifyDropStubConfig g_classifyDropStub{};
@@ -90,7 +89,7 @@ CheckEqualWString(const std::wstring& actual, const std::wstring& expected, cons
 }
 } // namespace
 
-// NormalizedFirewallRule.cpp, compiled into this test, reads the command-line output flags
+// Stubs for the WFP state WfpEvents.cpp / EventSink.cpp read from WfpLookup.cpp and NetDrop.cpp.
 bool
 VerboseOutputEnabled() noexcept
 {
@@ -98,35 +97,19 @@ VerboseOutputEnabled() noexcept
 }
 
 bool
-DebugOutputEnabled() noexcept
-{
-	return false;
-}
-
-// Stubs for the WFP and firewall state WfpEvents.cpp / EventSink.cpp read from other modules.
-bool
-HasFirewallAdminAccess()
+HasWfpAdminAccess()
 {
 	++g_unexpected_stub_calls;
 	return false;
 }
 
-const std::vector<FilterDetails>&
-SortFilterDetailsByFilterId()
-{
-	++g_unexpected_stub_calls;
-	static const std::vector<FilterDetails> filters;
-	return filters;
-}
-
-const FilterDetails&
+FilterLookupDetails
 FindFilterByFilterId(UINT64 filterId)
 {
 	if (!g_classifyDropStub.armed)
 	{
 		++g_unexpected_stub_calls;
-		static const FilterDetails empty{};
-		return empty;
+		return {};
 	}
 	if (g_classifyDropStub.throwOnFilterLookup)
 	{
@@ -139,14 +122,13 @@ FindFilterByFilterId(UINT64 filterId)
 	return g_classifyDropStub.filter;
 }
 
-SubLayerDetails&
+SubLayerLookupDetails
 FindSublayer(const GUID&)
 {
 	if (!g_classifyDropStub.armed)
 	{
 		++g_unexpected_stub_calls;
-		static SubLayerDetails empty{};
-		return empty;
+		return {};
 	}
 	if (g_classifyDropStub.throwOnSublayerLookup)
 	{
@@ -156,7 +138,7 @@ FindSublayer(const GUID&)
 }
 
 std::wstring
-SublayerToSimpleString(const SubLayerDetails&)
+SublayerToSimpleString(const SubLayerLookupDetails&)
 {
 	if (!g_classifyDropStub.armed)
 	{
@@ -182,17 +164,6 @@ GetFwpmEngineHandle()
 {
 	++g_unexpected_stub_calls;
 	return nullptr;
-}
-
-std::string
-FwpmLayerToString(const GUID&)
-{
-	if (!g_classifyDropStub.armed)
-	{
-		++g_unexpected_stub_calls;
-		return {};
-	}
-	return g_classifyDropStub.layerName;
 }
 
 namespace
@@ -738,12 +709,11 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		g_classifyDropStub = {};
 		g_classifyDropStub.armed = true;
 		g_classifyDropStub.filter.filterId = 54321;
-		g_classifyDropStub.filter.name.value = L"Block Test Filter";
+		g_classifyDropStub.filter.name = L"Block Test Filter";
 		g_classifyDropStub.filter.description = L"Blocks test traffic";
-		g_classifyDropStub.filter.layerKey = c_testGuid1;
+		g_classifyDropStub.filter.layerKey = FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4;
 		g_classifyDropStub.filter.subLayerKey = c_testGuid2;
 		g_classifyDropStub.filter.action_type.type = FWP_ACTION_BLOCK;
-		g_classifyDropStub.layerName = "FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4";
 		g_classifyDropStub.sublayerText = L"Universal Sublayer";
 		const auto disarmStub = wil::scope_exit(
 		    []() noexcept
@@ -1484,14 +1454,13 @@ TestWfpClassifyDropContext()
 		g_classifyDropStub = {};
 		g_classifyDropStub.armed = true;
 		g_classifyDropStub.filter.filterId = 101;
-		g_classifyDropStub.filter.name.value = L"Drop\r\nFilter";
+		g_classifyDropStub.filter.name = L"Drop\r\nFilter";
 		g_classifyDropStub.filter.description = L"Desc\tLine\x1b[31m";
-		g_classifyDropStub.filter.layerKey = c_testGuid1;
+		g_classifyDropStub.filter.layerKey = FWPM_LAYER_ALE_AUTH_CONNECT_V4;
 		g_classifyDropStub.filter.subLayerKey = c_testGuid2;
 		g_classifyDropStub.filter.action_type.type = FWP_ACTION_CALLOUT_TERMINATING;
 		g_classifyDropStub.filter.action_type.calloutKey = c_testGuid3;
 		g_classifyDropStub.calloutText = L"Callout\nForged";
-		g_classifyDropStub.layerName = "FWPM_LAYER_ALE_AUTH_CONNECT_V4";
 		g_classifyDropStub.sublayerText = L"Sublayer\rName";
 
 		const auto ctx = CaptureWfpClassifyDropContext(101);
@@ -1533,7 +1502,7 @@ TestWfpClassifyDropContext()
 		g_classifyDropStub = {};
 		g_classifyDropStub.armed = true;
 		g_classifyDropStub.filter.filterId = 303;
-		g_classifyDropStub.filter.name.value = L"Named Filter";
+		g_classifyDropStub.filter.name = L"Named Filter";
 		g_classifyDropStub.filter.description = L"Filter Desc";
 		g_classifyDropStub.filter.action_type.type = FWP_ACTION_BLOCK;
 		g_classifyDropStub.throwOnSublayerLookup = true;
@@ -2679,7 +2648,7 @@ TestTcpipEventsLostDiagnostic()
 			{
 				CheckEqualWString(
 				    RenderEventDiagnosticConsole(*diag),
-				    L"[FwDiagnose] ETW session 'Test-TCPIP-Session' lost 42 event(s)\n",
+				    L"[NetDrop] ETW session 'Test-TCPIP-Session' lost 42 event(s)\n",
 				    "EmitTcpipEventsLostDiagnosticIfAny(42) renders expected console diagnostic");
 			}
 		}
@@ -2778,9 +2747,9 @@ TestTcpipEventsLostDiagnostic()
 		{
 			const auto* diag = std::get_if<EventDiagnostic>(&written[0].payload);
 			Check(
-			    diag != nullptr && RenderEventDiagnosticConsole(*diag) ==
-			                           L"[FwDiagnose] ETW session 'FwDiagnose-TCPIP' lost 5 event(s)\n",
-			    "EmitTcpipEventsLostDiagnosticIfAny null sessionName renders default FwDiagnose-TCPIP name");
+			    diag != nullptr &&
+			        RenderEventDiagnosticConsole(*diag) == L"[NetDrop] ETW session 'NetDrop-TCPIP' lost 5 event(s)\n",
+			    "EmitTcpipEventsLostDiagnosticIfAny null sessionName renders default NetDrop-TCPIP name");
 		}
 	}
 }
@@ -3084,7 +3053,7 @@ TestEventSinkBackpressureAndDropDiagnostics()
 		d1.count = 7;
 		CheckEqualWString(
 		    RenderEventDiagnosticConsole(d1),
-		    L"[FwDiagnose] Dropped 7 event(s) because the event queue was full\n",
+		    L"[NetDrop] Dropped 7 event(s) because the event queue was full\n",
 		    "RenderEventDiagnosticConsole default EventsDropped message");
 
 		EventDiagnostic d2{};
@@ -3092,7 +3061,7 @@ TestEventSinkBackpressureAndDropDiagnostics()
 		d2.count = 3;
 		CheckEqualWString(
 		    RenderEventDiagnosticConsole(d2),
-		    L"[FwDiagnose] ETW session lost 3 event(s)\n",
+		    L"[NetDrop] ETW session lost 3 event(s)\n",
 		    "RenderEventDiagnosticConsole default EtwEventsLost message");
 
 		EventDiagnostic d3{};
@@ -3100,7 +3069,7 @@ TestEventSinkBackpressureAndDropDiagnostics()
 		d3.error = HRESULT_FROM_WIN32(ERROR_DISK_FULL);
 		CheckEqualWString(
 		    RenderEventDiagnosticConsole(d3),
-		    L"[FwDiagnose] Event writer failed (0x80070070)\n",
+		    L"[NetDrop] Event writer failed (0x80070070)\n",
 		    "RenderEventDiagnosticConsole default WriterFailed message");
 
 		EventDiagnostic d4{};
@@ -3108,7 +3077,7 @@ TestEventSinkBackpressureAndDropDiagnostics()
 		d4.message = L"custom message";
 		CheckEqualWString(
 		    RenderEventDiagnosticConsole(d4),
-		    L"[FwDiagnose] custom message\n",
+		    L"[NetDrop] custom message\n",
 		    "RenderEventDiagnosticConsole uses explicit diagnostic message");
 	}
 }

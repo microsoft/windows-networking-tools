@@ -503,7 +503,7 @@ struct TcpipEventRecord
 };
 
 // Canonical Microsoft-Windows-TCPIP ETW discard reason lookup tables shared by console rendering (TcpipEvents.cpp)
-// and JSON serialization (ProfileJsonReportEvents.cpp). Returns nullptr for unknown codes so each caller can apply
+// and JSON serialization (EventJsonReportEvents.cpp). Returns nullptr for unknown codes so each caller can apply
 // its own unknown-code formatting.
 // ReSharper disable IdentifierTypo
 // ReSharper disable StringLiteralTypo

@@ -1,7 +1,7 @@
 # FwDiagnose command line
 
 ```text
-FwDiagnose.exe [options] [-verbose] [-json <path> | -jsonl <path>]
+FwDiagnose.exe [options] [-verbose] [-json <path>]
 ```
 
 Option names are case-insensitive and use a single leading `-`. With no arguments, the tool prints usage and returns `E_INVALIDARG`.
@@ -13,7 +13,7 @@ Option names are case-insensitive and use a single leading `-`. With no argument
 | Option | Effect |
 |---|---|
 | `-analyze-rules` | Prints the active configuration of each firewall profile, then analyzes each of the 10 policy stores: rule status (partially ignored, ignored, parsing, semantic, runtime, and unknown errors), missing application files, missing app packages and package-reference counts (package family name, package ID without family name, and package-like `@` names), user/target analysis across all rules (application, System, NT Service, neither, and individual-user authorization), unresolved SID owners, the top rule names by WFP filter count and by filter-condition count (3, or 10 with `-verbose`), duplicates, and inbound allow-rule exposure by profile. Read-only stores with rules (Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM) print a note explaining that `-clean-rules` cannot modify them locally. |
-| `-clean-rules` | Runs the same analysis (except filter rankings) and prompts to delete problem rules. Opens stores read/write, except Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM, which cannot be modified locally: those are opened read-only and skipped entirely, including their analysis (including user/target, package-reference, and inbound analyses). Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-clean-rules` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` or `-jsonl` file is created. |
+| `-clean-rules` | Runs the same analysis (except filter rankings) and prompts to delete problem rules. Opens stores read/write, except Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM, which cannot be modified locally: those are opened read-only and skipped entirely, including their analysis (including user/target, package-reference, and inbound analyses). Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-clean-rules` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` file is created. |
 
 `-clean-rules` deletes in this order within each store: rules with missing applications, rules with a package family name confirmed as a package that is not installed, rules with unresolved SIDs or no local profile, then duplicates. Rules that reference a package only by package ID (SID) are never offered for deletion. A package-family-name rule is offered only when its name has the MSIX `<Name>_<PublisherId>` shape, the run has verified complete system-wide AppContainer coverage, and targeted checks against installed packages (all users and package types), provisioned packages, and live AppContainers confirm it is not installed before both the prompt and the deletion; any flagged rules that cannot be confirmed are withheld and summarized once per store. On 64-bit Windows (`x64`, native `ARM64`, and emulated `x64`-on-`ARM64`), `GetAppContainerCoverage` returns `Complete`. In 32-bit WOW64 processes, `-clean-rules` is rejected before any store is opened, so `GetAppContainerCoverage` is not reached on WOW64 in production.
 
@@ -49,7 +49,7 @@ Per-store analysis details in `-analyze-rules` and `-clean-rules`:
 
 After attempting the change, the tool prints each profile's configuration, whether or not the change succeeded.
 
-- Shields Up (`-enable-shields-up`, `-disable-shields-up`) remains supported in 32-bit WOW64 processes as an explicit safe exception alongside `-signal-restore-callouts` and the read-only commands (`-analyze-rules`, `-analyze-wfp`, `-list-app-packages`, `-wfp-events`, `-tcpip-events`).
+- Shields Up (`-enable-shields-up`, `-disable-shields-up`) remains supported in 32-bit WOW64 processes as an explicit safe exception alongside `-signal-restore-callouts` and the read-only commands (`-analyze-rules`, `-analyze-wfp`, `-list-app-packages`).
 - Only one form of each option is allowed per run. You cannot pass two profiles, as in `-enable-shields-up:public -enable-shields-up:private`; run the tool twice.
 - Enable and disable cannot be combined in one run, even for different profiles. The combination is an error and nothing is changed. Run the tool twice.
 - A failed change is printed for that profile, and the process exits with that error.
@@ -67,14 +67,8 @@ With `-json`, `-list-app-packages` can be used alone, optionally with `-verbose`
 | Option | Effect |
 |---|---|
 | `-analyze-wfp` | Prints callouts (with third-party callouts grouped by driver, showing each driver's SCM friendly name and distinct callout names), sublayers, providers, filter totals, and each third-party callout with its filters. `-verbose` adds each driver's image path and callout IDs (10 per line), per-layer callouts, and per-sublayer, per-provider, and per-callout counts. |
-| `-wfp-events` | Subscribes to WFP net events and prints them until a console control event such as Ctrl-C. Classify drops also show the filter, callout, layer, and sublayer. Local addresses are annotated with interface details from the snapshot taken at startup. |
-| `-tcpip-events` | Prints TCP/IP packet-drop ETW events (IDs 1214 transport, 1215 network, 1478 framing) until a console control event such as Ctrl-C. |
 
-`-tcpip-events` deliberately omits noise, so its output is not every drop. It ignores:
-
-- Transport drops to broadcast or multicast addresses, or to port 0. When the unicast-address table can be read, transport drops to addresses not on this machine are also ignored.
-- Network drops where the protocol is HOPOPT, TCP, or UDP.
-- Framing drops with reason code 3 (invalid Ethernet type).
+For live WFP and TCP/IP packet-drop event capture, use [`NetDrop`](../NetDrop/README.md) (`-wfp`, `-tcpip`).
 
 "Third-party" is the tool's classification: any callout not in its built-in list. It is not a verified publisher. Each callout is classified by its own key, so the classification is the same when callout enumeration stops early.
 
@@ -84,7 +78,7 @@ With `-json`, `-list-app-packages` can be used alone, optionally with `-verbose`
 
 | Option | Effect |
 |---|---|
-| `-remove-callouts` | Lists third-party callout drivers, prompts `y`/`n` per driver, and deletes the filters that invoke the approved drivers' callouts. Waits, then restores them. Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-remove-callouts` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` or `-jsonl` file is created. |
+| `-remove-callouts` | Lists third-party callout drivers, prompts `y`/`n` per driver, and deletes the filters that invoke the approved drivers' callouts. Waits, then restores them. Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-remove-callouts` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` file is created. |
 | `-driver <name>` | Requires `-remove-callouts`. Selects drivers by case-insensitive **substring** and **skips the confirmation prompt**, so a short name can match several drivers. |
 | `-signal-restore-callouts` | Tells a waiting `-remove-callouts` instance to restore its filters. Must be the only option besides `-verbose`. Supported in 32-bit WOW64 processes. |
 
@@ -105,29 +99,21 @@ If restoration fails, the tool prints a recommendation to reboot. See [Known iss
 | Option | Effect |
 |---|---|
 | `-verbose` | Adds detail to analysis output. |
-| `-json <path>` | Also writes a UTF-8 JSON report, overwriting `path` (for live events, spools to `<path>.spool.jsonl` and atomically replaces `path` on clean stop). |
-| `-jsonl <path>` | Streams live event records (`-wfp-events`, `-tcpip-events`) as newline-delimited UTF-8 JSON Lines (cannot be combined with `-json`). |
-| `-?` | Prints usage and exits `0`, wherever it appears, including with `-json` or `-jsonl`; no output file is written. |
+| `-json <path>` | Also writes a UTF-8 JSON report, overwriting `path`. |
+| `-?` | Prints usage and exits `0`, wherever it appears, including with `-json`; no output file is written. |
 
-`-json` and `-jsonl` rules:
+`-json` rules:
 
-- `-json` supports two disjoint command families:
-  - **Report family**: `-analyze-rules`, `-clean-rules`, `-list-app-packages`, `-analyze-wfp`, and Shields Up commands (plus `-verbose`). `-analyze-wfp` and `-list-app-packages` must be the only report-producing command, optionally with `-verbose`.
-  - **Live event family**: `-wfp-events` and `-tcpip-events` (individually or together for concurrent dual-source capture, plus `-verbose`). Repeated `-wfp-events` or `-tcpip-events` flags are deduplicated in first-seen order.
-  - Mixing commands from the report family and the live event family (for example `-analyze-rules -wfp-events -json ...` or `-analyze-wfp -wfp-events -json ...`) is rejected with `E_INVALIDARG` before any file is created or truncated.
-- `-jsonl` supports **only** `-wfp-events`, `-tcpip-events`, and `-verbose` (at least one event command required). Combining `-jsonl` with `-json` or with any non-event command is rejected with `E_INVALIDARG` before any file is created.
-- Every other command-line error (including removed commands) is also reported before any file is created or truncated: a rejected command line never creates, truncates, or modifies an output file.
-- For both `-json` and `-jsonl`, the path is the next argument, cannot be empty, and cannot begin with `-`. Each flag may appear at most once.
-- `-remove-callouts` and `-signal-restore-callouts` do not support `-json` or `-jsonl`; their existing behavior, option parsing, console output, and restoration paths remain unchanged.
-- **File lifecycle**:
-  - Report-family `-json`: the file is created and truncated once the whole command line is validated, before data is collected, and written at the end.
-  - Live-event `-jsonl`: opened with `FILE_SHARE_READ` (`CREATE_ALWAYS`), which truncates any existing file at `<path>` once the command line is validated; each compact JSON line is flushed immediately so completed lines survive abrupt termination. When running elevated, write `-jsonl` and `-json` outputs to a protected, administrator-owned directory rather than a shared or untrusted directory.
-  - Live-event `-json`: validates target writability without truncating `<path>`, atomically creates `<path>.spool.jsonl` (`CREATE_NEW`, refusing to overwrite an existing spool file), streams JSONL records during capture, and on clean stop assembles `<path>.<runId>.tmp`, flushes, atomically replaces `<path>`, and deletes `<path>.spool.jsonl`. On urgent console close, write/assembly error, or rename failure, `<path>` is left untouched, `<path>.spool.jsonl` is preserved, and its path is printed for recovery.
+- Supported commands: `-analyze-rules`, `-clean-rules`, `-list-app-packages`, `-analyze-wfp`, and Shields Up commands (plus `-verbose`). `-analyze-wfp` and `-list-app-packages` must be the only report-producing command, optionally with `-verbose`.
+- Every command-line error (including removed commands) is reported before any file is created or truncated: a rejected command line never creates, truncates, or modifies an output file.
+- The path is the next argument, cannot be empty, and cannot begin with `-`. `-json` may appear at most once.
+- `-remove-callouts` and `-signal-restore-callouts` do not support `-json`; their existing behavior, option parsing, console output, and restoration paths remain unchanged.
+- **File lifecycle**: the file is created and truncated once the whole command line is validated, before data is collected, and written at the end. When running elevated, write `-json` outputs to a protected, administrator-owned directory rather than a shared or untrusted directory.
 - The JSON output and the console output come from the same captured results and never report different or contrary data ([JSON-OUTPUT.md](JSON-OUTPUT.md#console-and-json-agreement)).
-- `-json` output conforms to [`schemas\fwdiagnose-report.schema.json`](schemas/fwdiagnose-report.schema.json); each `-jsonl` line conforms to [`schemas\fwdiagnose-events-line.schema.json`](schemas/fwdiagnose-events-line.schema.json).
+- `-json` output conforms to [`schemas\fwdiagnose-report.schema.json`](schemas/fwdiagnose-report.schema.json).
 - What each command exports, and how `completed`, `partial` and `failed` statuses are decided, are in [JSON-OUTPUT.md](JSON-OUTPUT.md).
 
-The JSON `run.requestedCommands` tokens include `list_app_packages`, `analyze_wfp`, `wfp_events`, and `tcpip_events`. Field-level definitions are in [`schemas\`](schemas).
+The JSON `run.requestedCommands` tokens include `analyze_rules`, `clean_rules`, `list_app_packages`, `analyze_wfp`, and `shields_up_change`. Field-level definitions are in [`schemas\`](schemas).
 
 ## Combining options
 
@@ -136,16 +122,15 @@ Most commands can be combined and run in this fixed order, regardless of the ord
 1. `-analyze-rules` / `-clean-rules` (if both are given, it cleans)
 2. Shields Up change
 3. `-analyze-wfp`
-4. `-wfp-events` and/or `-tcpip-events` (when both are passed, they run concurrently through one shared event capture session until a console control event such as Ctrl-C)
 
-These exceptions take over the run. Removed commands are rejected right after `-?` and before `-json`/`-jsonl` argument checks. `-signal-restore-callouts` without `-json`/`-jsonl` runs next (requiring only optional `-verbose`). In a 32-bit WOW64 process, `-clean-rules` and `-remove-callouts` are rejected next with `ERROR_NOT_SUPPORTED` (`50`), before `-json`/`-jsonl` command-combination validation and before any output file is created. `-signal-restore-callouts` signals only after the whole command line is validated. Options are checked in this order:
+These exceptions take over the run. Removed commands are rejected right after `-?` and before `-json` argument checks. `-signal-restore-callouts` without `-json` runs next (requiring only optional `-verbose`). In a 32-bit WOW64 process, `-clean-rules` and `-remove-callouts` are rejected next with `ERROR_NOT_SUPPORTED` (`50`), before `-json` command-combination validation and before any output file is created. `-signal-restore-callouts` signals only after the whole command line is validated. Options are checked in this order:
 
 | Condition | Result |
 |---|---|
 | `-?` present | Prints usage and exits `0`. |
 | `-analyze-inbound-rules` or `-analyze-app-package-rules` present | Prints the removed-command message naming `-analyze-rules`, prints usage, and exits with `ERROR_BAD_ARGUMENTS` (160). |
-| `-signal-restore-callouts` present (without `-json` or `-jsonl`) | Signals and exits. Any other option except `-verbose` is an error (`E_INVALIDARG`). |
-| `-clean-rules` or `-remove-callouts` present in a 32-bit WOW64 process | Prints that the flag is not supported in a 32-bit WOW64 process (naming the native 64-bit build), prints usage, and exits with `ERROR_NOT_SUPPORTED` (`50`) before any `-json` or `-jsonl` file is created. |
+| `-signal-restore-callouts` present (without `-json`) | Signals and exits. Any other option except `-verbose` is an error (`E_INVALIDARG`). |
+| `-clean-rules` or `-remove-callouts` present in a 32-bit WOW64 process | Prints that the flag is not supported in a 32-bit WOW64 process (naming the native 64-bit build), prints usage, and exits with `ERROR_NOT_SUPPORTED` (`50`) before any `-json` file is created. |
 | `-list-app-packages` present | Lists packages and exits. Other commands **and unrecognized arguments are ignored** (except `-?`, removed commands, WOW64-rejected commands, and `-json` combinations, which are checked earlier). |
 | Any argument left unrecognized | Error, `ERROR_BAD_ARGUMENTS`. |
 | `-remove-callouts` present | Runs only callout removal. Other commands are ignored. |
@@ -160,11 +145,11 @@ Run elevated. The code enforces this unevenly:
 
 | Command | Behavior when not elevated |
 |---|---|
-| `-analyze-wfp`, `-wfp-events` | Explicit firewall-policy access check; fails with `ERROR_ACCESS_DENIED` and a message. For `-analyze-wfp` the check runs after the WFP objects were read at startup; with `-json`, the result is `failed` with a `firewall_admin_access_denied` diagnostic and empty `data` (no `collection` or `summary`). |
+| `-analyze-wfp` | Explicit firewall-policy access check; fails with `ERROR_ACCESS_DENIED` and a message. The check runs after the WFP objects were read at startup; with `-json`, the result is `failed` with a `firewall_admin_access_denied` diagnostic and empty `data` (no `collection` or `summary`). |
 | `-clean-rules` | Store open is denied; a message is printed. |
 | `-analyze-rules` | A store that is denied is reported as not analyzed, and the remaining stores are still loaded. |
 | Shields Up | Printed per profile, and the exit code is the error. With `-json`, each failure is that profile's `setOutcome` in `data.change`. |
-| `-remove-callouts`, `-tcpip-events` | No explicit check; the underlying API calls fail. |
+| `-remove-callouts` | No explicit check; the underlying API calls fail. |
 | `-list-app-packages` | Uses `PackageManager.FindPackages()` for all users and `NetworkIsolationEnumAppContainers` for registered AppContainers. Failures are reported per section; any data collected by the other enumeration or before a failure remains in the console and JSON output. |
 
 Every run other than the early-exit commands also starts an ETW session to get callout driver names, which takes at least one second. Without the rights for that, an error is printed, and third-party driver names will be missing.
@@ -173,8 +158,8 @@ Every run other than the early-exit commands also starts an ETW session to get c
 
 | Code | Meaning |
 |---|---|
-| `0` | Ran to the end with no recorded failures. WFP and IP load failures and unreadable firewall profile properties are printed but do not change the exit code. |
-| `E_INVALIDARG` (`0x80070057`) | No arguments, conflicting shields options, a missing `-driver` value, or an invalid `-json` / `-jsonl` usage. |
+| `0` | Ran to the end with no recorded failures. WFP load failures and unreadable firewall profile properties are printed but do not change the exit code. |
+| `E_INVALIDARG` (`0x80070057`) | No arguments, conflicting shields options, a missing `-driver` value, or an invalid `-json` usage. |
 | `ERROR_NOT_SUPPORTED` (`50`) | `-clean-rules` or `-remove-callouts` invoked in a 32-bit WOW64 process. |
 | `ERROR_BAD_ARGUMENTS` (160) | Unrecognized argument or removed command (`-analyze-inbound-rules`, `-analyze-app-package-rules`). |
 | `ERROR_INTERNAL_ERROR` (1359) | The restore event could not be opened, or an unexpected `std::exception`. |
@@ -199,11 +184,6 @@ FwDiagnose.exe -analyze-wfp -json .\wfp.json
 
 # Lock down the Public profile
 FwDiagnose.exe -enable-shields-up:public
-
-# Watch drops while reproducing a problem (console only, streaming JSON Lines, or assembled JSON)
-FwDiagnose.exe -wfp-events
-FwDiagnose.exe -wfp-events -tcpip-events -jsonl .\events.jsonl
-FwDiagnose.exe -wfp-events -json .\wfp-events.json
 
 # Test without one callout driver, then restore from a second console
 FwDiagnose.exe -remove-callouts -driver exampledrv

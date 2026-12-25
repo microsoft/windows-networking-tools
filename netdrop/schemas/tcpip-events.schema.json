@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/tcpip-events.schema.json",
-  "title": "FwDiagnose JSON report: tcpip_events data",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/tcpip-events.schema.json",
+  "title": "NetDrop JSON report: tcpip_events data",
   "description": "The data of a tcpip_events result: capture metadata and captured Microsoft-Windows-TCPIP ETW drop and security events. Referenced by fwdiagnose-report.schema.json for -json output and by fwdiagnose-events-line.schema.json for -jsonl output.",
   "$defs": {
     "verbose": {

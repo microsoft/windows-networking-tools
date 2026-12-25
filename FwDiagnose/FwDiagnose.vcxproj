@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <Import Project="..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.props" Condition="Exists('..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.props')" />
+  <Import Project="..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.props" Condition="Exists('..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.props')" />
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|ARM64">
       <Configuration>Debug</Configuration>
@@ -247,26 +247,21 @@
     <ClCompile Include="UserOwnerAnalysis.cpp" />
     <ClCompile Include="FilterRanking.cpp" />
     <ClCompile Include="DuplicateAnalysis.cpp" />
-    <ClCompile Include="EventSink.cpp" />
     <ClCompile Include="InboundProfileAnalysis.cpp" />
     <ClCompile Include="RuleTargetAnalysis.cpp" />
     <ClCompile Include="RuleStatusAnalysis.cpp" />
     <ClCompile Include="FirewallRules.cpp" />
     <ClCompile Include="FwDiagnose.cpp" />
-    <ClCompile Include="IpProperties.cpp" />
     <ClCompile Include="NormalizedFirewallRule.cpp" />
     <ClCompile Include="ProfileJsonReportAppPackages.cpp" />
     <ClCompile Include="ProfileJsonReportCore.cpp" />
-    <ClCompile Include="ProfileJsonReportEvents.cpp" />
     <ClCompile Include="ProfileJsonReportRules.cpp" />
     <ClCompile Include="ProfileJsonReportShieldsUp.cpp" />
     <ClCompile Include="ProfileJsonReportWfp.cpp" />
     <ClCompile Include="ShieldsUpChange.cpp" />
-    <ClCompile Include="TcpipEvents.cpp" />
     <ClCompile Include="WfpAnalysis.cpp" />
     <ClCompile Include="WfpCallouts.cpp" />
     <ClCompile Include="WfpCounters.cpp" />
-    <ClCompile Include="WfpEvents.cpp" />
     <ClCompile Include="WfpFilters.cpp" />
     <ClCompile Include="WfpOutput.cpp" />
     <ClCompile Include="WfpProviders.cpp" />
@@ -279,12 +274,9 @@
     <ClInclude Include="AppPackageReferenceAnalysis.h" />
     <ClInclude Include="AppContainers.h" />
     <ClInclude Include="CommandLine.h" />
-    <ClInclude Include="EventRecords.h" />
-    <ClInclude Include="EventSink.h" />
     <ClInclude Include="firewall.h" />
     <ClInclude Include="FirewallRules.h" />
     <ClInclude Include="FwDiagnose.h" />
-    <ClInclude Include="IpProperties.h" />
     <ClInclude Include="NormalizedFirewallRule.h" />
     <ClInclude Include="NormalizedString.h" />
     <ClInclude Include="ProfileJsonReport.h" />
@@ -301,20 +293,17 @@
     <ClInclude Include="RuleDeletion.h" />
     <ClInclude Include="RulePackageIdentity.h" />
     <ClInclude Include="RuleStatusAnalysis.h" />
-    <ClInclude Include="TcpipEvents.h" />
     <ClInclude Include="WfpAnalysis.h" />
     <ClInclude Include="WfpCounters.h" />
-    <ClInclude Include="WfpEvents.h" />
-    <ClInclude Include="WilNetworkLocal.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
     <Import Project="..\packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets" Condition="Exists('..\packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets')" />
-    <Import Project="..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.targets" Condition="Exists('..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.targets')" />
+    <Import Project="..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.targets" Condition="Exists('..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.targets')" />
   </ImportGroup>
   <Target Name="EnsureNuGetPackageBuildImports" BeforeTargets="PrepareForBuild">
     <Error Condition="!Exists('..\packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets'))" />
-    <Error Condition="!Exists('..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.props')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.props'))" />
-    <Error Condition="!Exists('..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\Microsoft.Windows.CppWinRT.3.0.260818.1\build\native\Microsoft.Windows.CppWinRT.targets'))" />
+    <Error Condition="!Exists('..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.props')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.props'))" />
+    <Error Condition="!Exists('..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.targets')" Text="$([System.String]::Format('$(ErrorText)', '..\packages\Microsoft.Windows.CppWinRT.3.1.261203.4\build\native\Microsoft.Windows.CppWinRT.targets'))" />
   </Target>
 </Project>

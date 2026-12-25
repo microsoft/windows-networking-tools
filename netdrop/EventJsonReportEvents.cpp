@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-#include "ProfileJsonReportInternal.h"
+#include "EventJsonReportInternal.h"
 
 #include <array>
 #include <cerrno>
@@ -13,7 +13,7 @@
 
 #include <combaseapi.h>
 
-using namespace ProfileJsonReportInternal;
+using namespace EventJsonReportInternal;
 
 namespace EventJsonDetail
 {
@@ -819,7 +819,7 @@ MakeEventsDroppedDiagnostic(uint64_t count, const std::optional<uint64_t>& gap, 
 static JsonDiagnostic
 MakeEtwEventsLostDiagnostic(std::wstring_view sessionName, uint64_t lostCount, std::wstring message)
 {
-	const std::wstring_view name = sessionName.empty() ? L"FwDiagnoseTcpipEventTrace" : sessionName;
+	const std::wstring_view name = sessionName.empty() ? std::wstring_view{c_tcpipTraceSessionName} : sessionName;
 	return {
 	    .severity = DiagnosticSeverity::Warning,
 	    .code = L"etw_events_lost",
@@ -961,15 +961,15 @@ MakeEtwPropertyNotSetDiagnostic(std::wstring_view propertyName, uint16_t eventId
 }
 
 static JsonDiagnostic
-MakeFirewallAdminAccessDeniedDiagnostic(HRESULT error, PCWSTR operation, std::wstring_view message)
+MakeWfpAdminAccessDeniedDiagnostic(HRESULT error, PCWSTR operation, std::wstring_view message)
 {
 	return {
 	    .severity = DiagnosticSeverity::Error,
-	    .code = L"firewall_admin_access_denied",
+	    .code = L"wfp_admin_access_denied",
 	    .message = message.empty() ? L"Administrative privileges are required to subscribe to WFP NetEvents."
 	                               : std::wstring(message),
 	    .operation = operation,
-	    .subject = JsonSubject({{L"property", String(L"firewallPolicy")}}),
+	    .subject = JsonSubject({{L"property", String(L"wfpEngine")}}),
 	    .error = DiagnosticError::Of(FAILED(error) ? error : HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))};
 }
 
@@ -985,7 +985,7 @@ ConvertEventDiagnostic(std::wstring_view source, const EventDiagnostic& diagnost
 		    diagnostic.message);
 	case EventDiagnosticCode::EtwEventsLost:
 		return MakeEtwEventsLostDiagnostic(
-		    L"FwDiagnoseTcpipEventTrace",
+		    c_tcpipTraceSessionName,
 		    diagnostic.count > 0 ? diagnostic.count : 1,
 		    diagnostic.message);
 	case EventDiagnosticCode::WriterFailed:
@@ -2119,14 +2119,14 @@ ParseEventCaptureCommands(const std::vector<PCWSTR>& arguments, bool& verbose)
 		{
 			verbose = true;
 		}
-		else if (_wcsicmp(arg, L"-wfp-events") == 0)
+		else if (_wcsicmp(arg, L"-wfp") == 0)
 		{
 			if (std::ranges::find(requested, JsonCommand::WfpEvents) == requested.end())
 			{
 				requested.push_back(JsonCommand::WfpEvents);
 			}
 		}
-		else if (_wcsicmp(arg, L"-tcpip-events") == 0)
+		else if (_wcsicmp(arg, L"-tcpip") == 0)
 		{
 			if (std::ranges::find(requested, JsonCommand::TcpipEvents) == requested.end())
 			{
@@ -2329,7 +2329,7 @@ EventJsonLinesWriter::WriteCaptureStarted(
 		line.SetNamedValue(L"recordType", String(L"capture_started"));
 		line.SetNamedValue(L"sequence", JsonCount(seq));
 		line.SetNamedValue(L"timestamp", String(Timestamp()));
-		line.SetNamedValue(L"tool", String(L"FwDiagnose"));
+		line.SetNamedValue(L"tool", String(L"NetDrop"));
 		line.SetNamedValue(L"runId", String(runId));
 		line.SetNamedValue(
 		    L"requestedCommands",
@@ -2531,8 +2531,7 @@ EventJsonLinesWriter::WriteAdminAccessDeniedDiagnostic(
 		line.SetNamedValue(L"sequence", JsonCount(seq));
 		line.SetNamedValue(L"timestamp", String(Timestamp()));
 		line.SetNamedValue(L"source", String(normalizedSource));
-		const auto diagObj =
-		    EventJsonDetail::MakeFirewallAdminAccessDeniedDiagnostic(error, operation, message).ToJson();
+		const auto diagObj = EventJsonDetail::MakeWfpAdminAccessDeniedDiagnostic(error, operation, message).ToJson();
 		line.SetNamedValue(L"diagnostic", diagObj);
 
 		const std::string utf8 = winrt::to_string(SerializeCompactJson(line));
@@ -2933,7 +2932,7 @@ EventJsonSpoolSession::PrintSpoolPreservedMessage() const noexcept
 	if (!m_spoolPath.empty())
 	{
 		std::printf(
-		    "[FwDiagnose] Final JSON report was not written; raw JSONL event spool preserved at: %ls\n",
+		    "[NetDrop] Final JSON report was not written; raw JSONL event spool preserved at: %ls\n",
 		    m_spoolPath.c_str());
 	}
 }
@@ -3200,7 +3199,7 @@ EventJsonSpoolSession::AssembleFinalReport(const EventCaptureFinishedSummary& su
 		std::wstring header = L"{\n";
 		header += L"  \"schemaVersion\": \"1.0\",\n";
 		header += L"  \"run\": " + PrettifyJson(runObj, 1) + L",\n";
-		header += L"  \"tool\": \"FwDiagnose\",\n";
+		header += L"  \"tool\": \"NetDrop\",\n";
 		header += L"  \"results\": [\n";
 		HRESULT writeHr = EventJsonDetail::WriteWideAsUtf8(tmpFile.get(), header, m_ops);
 		if (FAILED(writeHr))
@@ -3396,7 +3395,7 @@ EventJsonSpoolSession::AssembleFinalReport(const EventCaptureFinishedSummary& su
 			{
 				std::fprintf(
 				    stderr,
-				    "[FwDiagnose] Warning: final JSON report was written, but stale spool file could not be deleted "
+				    "[NetDrop] Warning: final JSON report was written, but stale spool file could not be deleted "
 				    "(0x%08X): %ls\n",
 				    static_cast<uint32_t>(HRESULT_FROM_WIN32(deleteErr)),
 				    m_spoolPath.c_str());

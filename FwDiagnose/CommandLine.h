@@ -41,12 +41,8 @@ struct CommandLineOptions
 {
 	// -json <path>, or nullptr
 	PCWSTR jsonPath = nullptr;
-	// argv[1..] without -json <path>: what InitializeProfileJsonReport or EventJsonSpoolSession gets
+	// argv[1..] without -json <path>: what InitializeProfileJsonReport gets
 	std::vector<PCWSTR> jsonArguments;
-	// -jsonl <path>, or nullptr
-	PCWSTR jsonlPath = nullptr;
-	// argv[1..] without -jsonl <path>: what EventJsonLinesWriter gets
-	std::vector<PCWSTR> jsonlArguments;
 	// empty when -driver was not given
 	std::wstring removeCalloutDriverName;
 
@@ -54,8 +50,6 @@ struct CommandLineOptions
 	bool analyzeRules = false;
 	bool cleanRules = false;
 	bool analyzeWfp = false;
-	bool wfpEvents = false;
-	bool tcpipEvents = false;
 	bool enableShieldsUp = false;
 	bool disableShieldsUp = false;
 	bool shieldsUpPublic = false;

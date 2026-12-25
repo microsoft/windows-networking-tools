@@ -50,19 +50,6 @@
     },
     "S-M1": {
       "forbidPromptDecisions": ["a", "s"]
-    },
-    "S-EV1": {
-      "expectedEventType": "classify_drop"
-    },
-    "S-EV2": {
-      "expectedEventKind": "transport_drop",
-      "expectedProtocol": "UDP"
-    },
-    "S-EV3": {
-      "expectedStopReason": "ctrl_c"
-    },
-    "S-EV4": {
-      "expectedStopReason": "console_close"
     }
   }
 }

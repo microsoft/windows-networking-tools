@@ -59,3 +59,10 @@
 /ValidateLineEndings/Release
 /ValidateLineEndings/x64
 /ValidateLineEndings/Validate.*
+
+/NetDrop/.vs
+/NetDrop/packages
+/NetDrop/ARM64
+/NetDrop/Debug
+/NetDrop/Release
+/NetDrop/x64

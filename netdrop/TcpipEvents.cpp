@@ -1014,7 +1014,7 @@ QueryTcpipSessionEventsLost(PCWSTR sessionName) noexcept
 }
 
 void
-EmitTcpipEventsLostDiagnosticIfAny(EventSink& sink, PCWSTR sessionName, const TcpipEventsLostQueryFn& queryFn) noexcept
+EmitTcpipEventsLostDiagnosticIfAny(const EventSink& sink, PCWSTR sessionName, const TcpipEventsLostQueryFn& queryFn) noexcept
 {
 	if (!queryFn)
 	{
@@ -1051,6 +1051,8 @@ EmitTcpipEventsLostDiagnosticIfAny(EventSink& sink, PCWSTR sessionName, const Tc
 	{
 	}
 }
+
+TcpipEventSubscription::TcpipEventSubscription() = default;
 
 TcpipEventSubscription::~TcpipEventSubscription() noexcept
 {

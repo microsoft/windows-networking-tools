@@ -21,17 +21,17 @@ Purpose:
       (d) Compare-ConsoleJson passes on matching synthetic console+JSON fixtures and fails on mismatched counts.
       (e) Get-Help parses the top banner (Purpose, Preconditions, Post-conditions) of every E2E .ps1/.psm1 file.
       (f) pwsh -NoProfile -File parameter-binding checks against FwDiagnoseE2E.Guest.ps1 with
-          -EventArgumentsBase64, -EventArgumentsJson, and switch parameters pass binding and fail on the
+          -Mode Core and switch parameters pass binding and fail on the
           REFUSED: Guest computer isolation guard.
       (g) Test-IsInboxAppxAutoProvisionedDiff and Compare-FirewallBaselineState accept => installed-PFN inbox
           Appx auto-provisioned rules while rejecting <= deletions, FwDiagnoseE2E/FwdE2E names, and uninstalled PFN rules.
       (h) New-E2EManifestApprovals populates A2..A8 while preserving user-supplied dates, and Invoke-FwDiagnoseE2E.ps1
-          passes static AST checks for compressed coreFlagsJson, AllowA7 Core forwarding, approvals,
-          guestCoreArgList, and DadTransmits restore.
-      (i) Merge-E2EResultsAndSummary orders F-AC before S-R1/S-M1 and S-EV1..S-EV4 after S-M2 while preserving
+          passes static AST checks for compressed coreFlagsJson, AllowA6 Core forwarding, approvals, and
+          guestCoreArgList.
+      (i) Merge-E2EResultsAndSummary orders F-AC before S-R1/S-M1 while preserving
           NOT RUN rows and regenerating summary.md including cleanup.json status.
       (j) FwDiagnoseE2E.Guest.ps1 scopes temporary ACL grants via Grant-AccountModifyAcl (-AccountSid) with no
-          S-1-5-32-545 grant, and includes F-AC and S-EV1..S-EV4 NOT RUN paths.
+          S-1-5-32-545 grant, and includes F-AC NOT RUN paths.
 
 Preconditions:
     - PowerShell 7.4 or later on Windows.
@@ -403,39 +403,18 @@ Private profile only inbound allow rules: 1
     # (f) pwsh -NoProfile -File parameter-binding checks for FwDiagnoseE2E.Guest.ps1
     $guestScript = Join-Path $PSScriptRoot 'FwDiagnoseE2E.Guest.ps1'
     $guestBindGuid = ([guid]::NewGuid()).ToString('D')
-    $evArgsExpected = @('-wfp-events', '-tcpip-events', '-json', 'C:\fwd-e2e\artifacts\out file.json')
-    $evArgsJson = ConvertTo-Json -InputObject @($evArgsExpected) -Compress
-    $evArgsB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($evArgsJson))
 
     $guestBindArgList = @(
         '-NoProfile', '-File', $guestScript,
         '-RunGuid', $guestBindGuid,
         '-ApprovedVmName', '__SELFTEST_NONMATCHING_VM__',
-        '-Mode', 'StartEventCapture',
-        '-EventArgumentsBase64', $evArgsB64,
-        '-AllowA3', '-AllowA4', '-AllowA5', '-AllowA6', '-AllowA7', '-EventIsJsonLines'
+        '-Mode', 'Core',
+        '-AllowA3', '-AllowA4', '-AllowA5', '-AllowA6'
     )
     $guestBindOut = (& pwsh @guestBindArgList 2>&1 | ForEach-Object { "$_" }) -join "`n"
     $guestBindExit = $LASTEXITCODE
     $guestBindOk = ($guestBindExit -ne 0) -and ($guestBindOut -match 'REFUSED: Guest computer') -and ($guestBindOut -notmatch 'ParameterBindingException')
     Assert-Case -Name 'guest-pwsh-file-parameter-binding' -Condition $guestBindOk -Detail "exit=$guestBindExit out=$guestBindOut"
-
-    # Also verify -EventArgumentsJson binding and Base64 UTF-8 JSON roundtrip decoding
-    $guestBindJsonArgList = @(
-        '-NoProfile', '-File', $guestScript,
-        '-RunGuid', $guestBindGuid,
-        '-ApprovedVmName', '__SELFTEST_NONMATCHING_VM__',
-        '-Mode', 'FinishEventCapture',
-        '-EventArgumentsJson', '["-wfp-events","-jsonl","out.jsonl"]',
-        '-AllowA7', '-EventIsJsonLines'
-    )
-    $guestBindJsonOut = (& pwsh @guestBindJsonArgList 2>&1 | ForEach-Object { "$_" }) -join "`n"
-    $guestBindJsonExit = $LASTEXITCODE
-    $decodedJsonText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($evArgsB64))
-    $decodedArgs = @($decodedJsonText | ConvertFrom-Json | ForEach-Object { [string]$_ })
-    $roundtripOk = ($decodedArgs.Count -eq $evArgsExpected.Count) -and (($decodedArgs -join '|') -ceq ($evArgsExpected -join '|'))
-    $guestBindJsonOk = ($guestBindJsonExit -ne 0) -and ($guestBindJsonOut -match 'REFUSED: Guest computer') -and ($guestBindJsonOut -notmatch 'ParameterBindingException') -and $roundtripOk
-    Assert-Case -Name 'guest-pwsh-file-event-args-base64-roundtrip' -Condition $guestBindJsonOk -Detail "exit=$guestBindJsonExit roundtrip=$roundtripOk out=$guestBindJsonOut"
 
     # (g) Test-IsInboxAppxAutoProvisionedDiff & Compare-FirewallBaselineState unit tests
     $installedPfns = @('Clipchamp.Clipchamp_yxz26nhyzhsrt', 'Microsoft.WindowsStore_8wekyb3d8bbwe')
@@ -489,16 +468,15 @@ Private profile only inbound allow rules: 1
     $invokeAstOk = ($null -ne $invokeAst) -and
                    ($invokeErrors.Count -eq 0) -and
                    ($invokeRaw -match '\$coreFlagsJson') -and
-                   ($invokeRaw -match 'AllowA7\s*=\s*\$AllowA7\.IsPresent') -and
-                   ($invokeRaw -match '\$flags\.AllowA7') -and
+                   ($invokeRaw -match 'AllowA6\s*=\s*\$AllowA6\.IsPresent') -and
+                   ($invokeRaw -match '\$flags\.AllowA6') -and
                    ($invokeRaw -match 'ConvertTo-Json -Compress') -and
                    ($invokeRaw -match 'Debug\\FwDiagnose\.exe') -and
                    ($invokeRaw -match 'guestCoreArgList') -and
-                   ($invokeRaw -match 'New-E2EManifestApprovals') -and
-                   ($invokeRaw -match '\$originalHostDadTransmits')
-    Assert-Case -Name 'invoke-e2e-ast-and-manifest-dad-checks' -Condition $invokeAstOk
+                   ($invokeRaw -match 'New-E2EManifestApprovals')
+    Assert-Case -Name 'invoke-e2e-ast-and-manifest-checks' -Condition $invokeAstOk
 
-    # (i) Merge-E2EResultsAndSummary check (Core ordering + F-AC + NOT RUN + S-EV1..S-EV4 + cleanup.json)
+    # (i) Merge-E2EResultsAndSummary check (Core ordering + F-AC + NOT RUN + cleanup.json)
     $mergeDir = Join-Path $tempDir 'merge-summary'
     $mergeGuid = ([guid]::NewGuid()).ToString('D')
     $null = New-Item -ItemType Directory -Path $mergeDir -Force
@@ -512,22 +490,18 @@ Private profile only inbound allow rules: 1
     )
     $null = Merge-E2EResultsAndSummary -ArtifactDir $mergeDir -RunGuid $mergeGuid -UpsertRecords $coreRecs
     $null = Merge-E2EResultsAndSummary -ArtifactDir $mergeDir -RunGuid $mergeGuid -UpsertRecords @([ordered]@{ id = 'F-AC'; commandLine = 'New-FwRuleAtSchemaVersion.exe appcontainer -probe'; status = 'NOT RUN'; exitCode = 0; validationResult = 'Not run'; agreementResult = 'Not run'; notes = 'A4 not granted' })
-    $null = Merge-E2EResultsAndSummary -ArtifactDir $mergeDir -RunGuid $mergeGuid -UpsertRecords @([ordered]@{ id = 'S-EV2'; commandLine = 'FwDiagnose.exe -tcpip-events'; status = 'NOT RUN'; exitCode = 0; validationResult = 'Not run'; agreementResult = 'Not run'; notes = 'A7 not granted' })
-    $null = Merge-E2EResultsAndSummary -ArtifactDir $mergeDir -RunGuid $mergeGuid -UpsertRecords @([ordered]@{ id = 'S-EV1'; commandLine = 'FwDiagnose.exe -wfp-events'; status = 'PASS'; exitCode = 0; validationResult = 'PASS'; agreementResult = 'PASS'; notes = '' })
     $mergedJson = @(Get-Content -LiteralPath (Join-Path $mergeDir 'results.json') -Raw | ConvertFrom-Json)
     $mergedSummary = Get-Content -LiteralPath (Join-Path $mergeDir 'summary.md') -Raw
     $mergedIds = ($mergedJson | ForEach-Object { $_.id }) -join ','
     $notRunCount = @($mergedJson | Where-Object { $_.status -eq 'NOT RUN' }).Count
-    $mergeOk = ($mergedIds -ceq 'S-H1,S-P1,F-AC,S-R1-normal,S-M1,S-M2,S-EV1,S-EV2') -and
-               ($notRunCount -eq 5) -and
+    $mergeOk = ($mergedIds -ceq 'S-H1,S-P1,F-AC,S-R1-normal,S-M1,S-M2') -and
+               ($notRunCount -eq 4) -and
                ($mergedSummary -match '\| F-AC \| NOT RUN \|') -and
                ($mergedSummary -match '\| S-H1 \|') -and
-               ($mergedSummary -match '\| S-EV1 \|') -and
-               ($mergedSummary -match '\| S-EV2 \| NOT RUN \|') -and
                ($mergedSummary -match 'Cleanup passed: True')
-    Assert-Case -Name 'merge-results-and-summary-includes-sev-and-not-run' -Condition $mergeOk -Detail "ids=$mergedIds notRun=$notRunCount"
+    Assert-Case -Name 'merge-results-and-summary-includes-fac-and-not-run' -Condition $mergeOk -Detail "ids=$mergedIds notRun=$notRunCount"
 
-    # (j) Guest.ps1 ACL scoping (no S-1-5-32-545) and F-AC / S-EV1..S-EV4 NOT RUN paths
+    # (j) Guest.ps1 ACL scoping (no S-1-5-32-545) and F-AC NOT RUN paths
     $guestRaw = Get-Content -LiteralPath $guestScript -Raw
     $guestNoUsersAcl = ($guestRaw -notmatch 'S-1-5-32-545') -and
                        ($guestRaw -notmatch 'Grant-UsersModifyAcl') -and
@@ -540,9 +514,8 @@ Private profile only inbound allow rules: 1
     $guestNotRunPathsOk = ($guestRaw -match "Record-Scenario -Id 'F-AC'.*-Status 'PASS'") -and
                           ($guestRaw -match "Record-Scenario -Id 'F-AC'.*-Status 'NOT RUN'") -and
                           ($guestRaw -match "Record-Scenario -Id 'WOW64-AnalyzeRulesParity'.*-Status 'NOT RUN'") -and
-                          ($guestRaw -match 'elseif \(-not \$AllowA4\)[\s\S]*?Record-Scenario -Id ''S-M1''.*-Status ''NOT RUN''') -and
-                          ($guestRaw -match 'if \(-not \$AllowA7\)[\s\S]*?Record-Scenario -Id ''S-EV1''.*-Status ''NOT RUN''[\s\S]*?Record-Scenario -Id ''S-EV4''.*-Status ''NOT RUN''')
-    Assert-Case -Name 'guest-fac-and-sev-not-run-paths-present' -Condition $guestNotRunPathsOk
+                          ($guestRaw -match 'elseif \(-not \$AllowA4\)[\s\S]*?Record-Scenario -Id ''S-M1''.*-Status ''NOT RUN''')
+    Assert-Case -Name 'guest-fac-not-run-paths-present' -Condition $guestNotRunPathsOk
 
     $guestWow64PolicyOk = ($guestRaw -match '\$x86CleanSentinel\s*=\s*Join-Path\s+\$jsonDir\s+''sm1-x86-should-not-exist\.json''') -and
                           ($guestRaw -match '\$fwX86Exe\s+-Arguments\s+@\(''-clean-rules'',\s*''-json'',\s*\$x86CleanSentinel\)') -and

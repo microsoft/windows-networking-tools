@@ -10,16 +10,14 @@ Purpose:
     against the disposable Hyper-V VM FwDiagnose-E2E. Verifies host/VM/switch/IP identity guards and guest
     $env:COMPUTERNAME via PowerShell Direct before any file copy, network change, or snapshot restore; optionally
     builds the Gate 5 base commit (49fb247) in a temporary git worktree; deploys binaries/schemas/scripts via
-    Copy-VMFile; drives Core and S-EV1..S-EV4 scenarios over PowerShell Direct with real UdpClient traffic on
-    the isolated Internal switch subnet (192.168.251.1 -> 192.168.251.2); collects artifacts via
+    Copy-VMFile; drives Core scenarios over PowerShell Direct; collects artifacts via
     Copy-Item -FromSession in finally even on failure; and unconditionally restores the baseline snapshot in
     finally whenever the verified guest was touched.
 
 Preconditions:
     - PowerShell 7.4 or later on Windows; elevated Administrator on the Hyper-V host.
     - -VmName must be 'FwDiagnose-E2E', -ApprovedGuestName must be 'DESKTOP-JROJQ1U', and -SwitchName must be
-      an Internal switch not matching ^ctsRel|^Wesp|^Default, with valid IPv4 addresses for -HostTrafficIP
-      and -GuestTrafficIP.
+      an Internal switch not matching ^ctsRel|^Wesp|^Default.
     - Isolated Hyper-V VM -VmName exists with switch -SwitchName and checkpoint -BaselineSnapshotName.
     - DPAPI-protected guest Administrator credential XML exists at -CredentialPath
       (default: %LOCALAPPDATA%\FwDiagnoseE2E\admin.cred.xml; never stored in repo or logs).
@@ -32,8 +30,7 @@ Post-conditions:
     - Writes manifest.json (including A2..A8 approvals with UTC timestamps and guestCoreArgList) and collects guest
       artifacts under <ArtifactsRoot>\<RunGuid>\ on the host in finally before restoring the VM snapshot.
     - Removes any temporary git worktree (deleting the packages junction non-recursively and verifying its
-      removal before git worktree remove), removes any temporary host Internal switch IP (192.168.251.1), and
-      restores the original host IPv4 DadTransmits value on vEthernet (<SwitchName>) in finally.
+      removal before git worktree remove).
     - Closes the PowerShell Direct session and unconditionally restores -BaselineSnapshotName on -VmName in
       finally whenever the verified guest received files or executed guest actions.
     - Exits 0 when all enabled scenarios and cleanup pass; exits 1 on any guard, scenario, validation, or cleanup
@@ -50,15 +47,12 @@ param(
     [string]$ArtifactsRoot = (Join-Path $PSScriptRoot 'artifacts'),
     [string]$BaseCommit = '49fb247',
     [switch]$SkipBaseBuild,
-    [string]$HostTrafficIP = '192.168.251.1',
-    [string]$GuestTrafficIP = '192.168.251.2',
     [hashtable]$Approvals = @{},
     [switch]$AllowA2,
     [switch]$AllowA3,
     [switch]$AllowA4,
     [switch]$AllowA5,
     [switch]$AllowA6,
-    [switch]$AllowA7,
     [switch]$AllowA8
 )
 
@@ -106,17 +100,6 @@ if (-not $vmSwitch -or $vmSwitch.SwitchType -ne 'Internal')
     exit 1
 }
 
-$parsedHostIp = $null
-$parsedGuestIp = $null
-if (-not [System.Net.IPAddress]::TryParse($HostTrafficIP, [ref]$parsedHostIp) -or
-    $parsedHostIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or
-    -not [System.Net.IPAddress]::TryParse($GuestTrafficIP, [ref]$parsedGuestIp) -or
-    $parsedGuestIp.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork)
-{
-    Write-Error "REFUSED: HostTrafficIP ('$HostTrafficIP') and GuestTrafficIP ('$GuestTrafficIP') must be valid IPv4 addresses."
-    exit 1
-}
-
 $snap = Get-VMSnapshot -VMName $VmName -Name $BaselineSnapshotName -ErrorAction SilentlyContinue
 if (-not $snap)
 {
@@ -131,10 +114,6 @@ $null = New-Item -ItemType Directory -Path $hostArtifactDir -Force
 $headCommit = (& git -C $RepoRoot rev-parse HEAD).Trim()
 $tempWorktree = $null
 $session = $null
-$addedHostIp = $false
-$hostIfAlias = "vEthernet ($SwitchName)"
-$originalHostDadTransmits = $null
-$modifiedHostDad = $false
 $verifiedTargetVm = $false
 $guestMutated = $false
 $overallPassed = $true
@@ -299,7 +278,6 @@ try
         AllowA4 = $AllowA4.IsPresent
         AllowA5 = $AllowA5.IsPresent
         AllowA6 = $AllowA6.IsPresent
-        AllowA7 = $AllowA7.IsPresent
     }
     $coreFlagsJson = $coreFlags | ConvertTo-Json -Compress
     $guestScriptPath = "$guestRoot\tests\e2e\FwDiagnoseE2E.Guest.ps1"
@@ -310,7 +288,7 @@ try
         '-RootDir', $guestRoot,
         '-Mode', 'Core'
     )
-    foreach ($flagName in @('AllowA3', 'AllowA4', 'AllowA5', 'AllowA6', 'AllowA7'))
+    foreach ($flagName in @('AllowA3', 'AllowA4', 'AllowA5', 'AllowA6'))
     {
         if ($coreFlags[$flagName])
         {
@@ -324,7 +302,6 @@ try
         A4 = $AllowA4.IsPresent
         A5 = $AllowA5.IsPresent
         A6 = $AllowA6.IsPresent
-        A7 = $AllowA7.IsPresent
         A8 = $AllowA8.IsPresent
     }
 
@@ -359,228 +336,11 @@ try
         if ($flags.AllowA4) { $argList += '-AllowA4' }
         if ($flags.AllowA5) { $argList += '-AllowA5' }
         if ($flags.AllowA6) { $argList += '-AllowA6' }
-        if ($flags.AllowA7) { $argList += '-AllowA7' }
         & pwsh @argList 2>&1 | ForEach-Object { Write-Host "$_" }
         return [int]$LASTEXITCODE
     } -ArgumentList $guestScriptPath, $runGuid, $ApprovedGuestName, $guestRoot, $coreFlagsJson
     if ($null -eq $coreExit -or [int]$coreExit -ne 0) { $overallPassed = $false }
 
-    # Run S-EV1..S-EV4 if A7 approved
-    if ($AllowA7)
-    {
-        $hostIfObj = Get-NetIPInterface -InterfaceAlias $hostIfAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue
-        if ($null -ne $hostIfObj)
-        {
-            $originalHostDadTransmits = $hostIfObj.DadTransmits
-            Set-NetIPInterface -InterfaceAlias $hostIfAlias -AddressFamily IPv4 -DadTransmits 0 -ErrorAction SilentlyContinue
-            $modifiedHostDad = $true
-        }
-        $existingHostIp = Get-NetIPAddress -InterfaceAlias $hostIfAlias -IPAddress $HostTrafficIP -ErrorAction SilentlyContinue
-        if (-not $existingHostIp)
-        {
-            New-NetIPAddress -InterfaceAlias $hostIfAlias -IPAddress $HostTrafficIP -PrefixLength 24 -ErrorAction Stop | Out-Null
-            $addedHostIp = $true
-        }
-        $hostIpReady = $false
-        $hostIpDeadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $hostIpDeadline)
-        {
-            $hostIpObj = Get-NetIPAddress -InterfaceAlias $hostIfAlias -IPAddress $HostTrafficIP -ErrorAction SilentlyContinue
-            if ($hostIpObj -and $hostIpObj.AddressState -eq 'Preferred') { $hostIpReady = $true; break }
-            Start-Sleep -Milliseconds 200
-        }
-        if (-not $hostIpReady) { throw "Host IP '$HostTrafficIP' on '$hostIfAlias' did not reach Preferred state." }
-
-        Invoke-Command -Session $session -ScriptBlock {
-            param($GuestIp)
-            $nic = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
-            if (-not $nic) { throw 'No active guest network adapter found.' }
-            Set-NetIPInterface -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -DadTransmits 0 -Dhcp Disabled -ErrorAction Stop
-            $hasIp = Get-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $GuestIp -ErrorAction SilentlyContinue
-            if (-not $hasIp)
-            {
-                New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $GuestIp -PrefixLength 24 -ErrorAction Stop | Out-Null
-            }
-            $guestIpReady = $false
-            $guestIpDeadline = (Get-Date).AddSeconds(5)
-            while ((Get-Date) -lt $guestIpDeadline)
-            {
-                $guestIpObj = Get-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $GuestIp -ErrorAction SilentlyContinue
-                if ($guestIpObj -and $guestIpObj.AddressState -eq 'Preferred') { $guestIpReady = $true; break }
-                Start-Sleep -Milliseconds 200
-            }
-            if (-not $guestIpReady) { throw "Guest IP '$GuestIp' did not reach Preferred state." }
-        } -ArgumentList $GuestTrafficIP
-
-        try
-        {
-            $setupExit = Invoke-Command -Session $session -ScriptBlock {
-                param($GuestScript, $RunGuid, $VmComputer, $Root)
-                $argList = @(
-                    '-NoProfile', '-File', $GuestScript,
-                    '-RunGuid', $RunGuid,
-                    '-ApprovedVmName', $VmComputer,
-                    '-RootDir', $Root,
-                    '-Mode', 'EventSetup',
-                    '-AllowA7'
-                )
-                & pwsh @argList 2>&1 | ForEach-Object { Write-Host "$_" }
-                return [int]$LASTEXITCODE
-            } -ArgumentList "$guestRoot\tests\e2e\FwDiagnoseE2E.Guest.ps1", $runGuid, $ApprovedGuestName, $guestRoot
-            if ($null -eq $setupExit -or [int]$setupExit -ne 0) { throw 'EventSetup failed.' }
-
-            $evScenarios = @(
-                @{
-                    Id         = 'S-EV1'
-                    Args       = @('-wfp-events', '-jsonl', "$guestRoot\artifacts\$runGuid\jsonl\S-EV1.jsonl")
-                    Signal     = 'ctrl-c'
-                    ReadyFile  = "$guestRoot\artifacts\$runGuid\jsonl\S-EV1.jsonl"
-                    Cmd        = 'wfp_events'
-                    OutPath    = "$guestRoot\artifacts\$runGuid\jsonl\S-EV1.jsonl"
-                    IsJsonl    = $true
-                    Ports      = @(45678)
-                    StopReason = 'ctrl_c'
-                },
-                @{
-                    Id         = 'S-EV2'
-                    Args       = @('-tcpip-events', '-jsonl', "$guestRoot\artifacts\$runGuid\jsonl\S-EV2.jsonl")
-                    Signal     = 'ctrl-c'
-                    ReadyFile  = "$guestRoot\artifacts\$runGuid\jsonl\S-EV2.jsonl"
-                    Cmd        = 'tcpip_events'
-                    OutPath    = "$guestRoot\artifacts\$runGuid\jsonl\S-EV2.jsonl"
-                    IsJsonl    = $true
-                    Ports      = @(45679)
-                    StopReason = 'ctrl_c'
-                },
-                @{
-                    Id         = 'S-EV3'
-                    Args       = @('-wfp-events', '-tcpip-events', '-json', "$guestRoot\artifacts\$runGuid\json\S-EV3.json")
-                    Signal     = 'ctrl-break'
-                    ReadyFile  = "$guestRoot\artifacts\$runGuid\json\S-EV3.json.spool.jsonl"
-                    Cmd        = 'wfp_events'
-                    OutPath    = "$guestRoot\artifacts\$runGuid\json\S-EV3.json"
-                    IsJsonl    = $false
-                    Ports      = @(45678, 45679)
-                    StopReason = 'ctrl_break'
-                },
-                @{
-                    Id         = 'S-EV4'
-                    Args       = @('-tcpip-events', '-jsonl', "$guestRoot\artifacts\$runGuid\jsonl\S-EV4.jsonl")
-                    Signal     = 'wm-close'
-                    ReadyFile  = "$guestRoot\artifacts\$runGuid\jsonl\S-EV4.jsonl"
-                    Cmd        = 'tcpip_events'
-                    OutPath    = "$guestRoot\artifacts\$runGuid\jsonl\S-EV4.jsonl"
-                    IsJsonl    = $true
-                    Ports      = @(45679)
-                    StopReason = 'console_close'
-                }
-            )
-
-            foreach ($ev in $evScenarios)
-            {
-                $startExit = Invoke-Command -Session $session -ScriptBlock {
-                    param($GuestScript, $RunGuid, $VmComputer, $Root, $Id, $EvArgs, $Signal, $ReadyFile, $OutPath)
-                    $evArgsJson = ConvertTo-Json -InputObject @($EvArgs) -Compress
-                    $evB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($evArgsJson))
-                    $argList = @(
-                        '-NoProfile', '-File', $GuestScript,
-                        '-RunGuid', $RunGuid,
-                        '-ApprovedVmName', $VmComputer,
-                        '-RootDir', $Root,
-                        '-Mode', 'StartEventCapture',
-                        '-EventScenarioId', $Id,
-                        '-EventArgumentsBase64', $evB64,
-                        '-EventSignal', $Signal,
-                        '-EventReadyFile', $ReadyFile,
-                        '-EventOutputPath', $OutPath,
-                        '-AllowA7'
-                    )
-                    & pwsh @argList 2>&1 | ForEach-Object { Write-Host "$_" }
-                    return [int]$LASTEXITCODE
-                } -ArgumentList "$guestRoot\tests\e2e\FwDiagnoseE2E.Guest.ps1", $runGuid, $ApprovedGuestName, $guestRoot, $ev.Id, $ev.Args, $ev.Signal, $ev.ReadyFile, $ev.OutPath
-                if ($null -eq $startExit -or [int]$startExit -ne 0) { throw "StartEventCapture failed for $($ev.Id)." }
-
-                # Poll for ready marker inside guest
-                $readyDeadline = (Get-Date).AddSeconds(30)
-                $readySeen = $false
-                while ((Get-Date) -lt $readyDeadline)
-                {
-                    $readySeen = Invoke-Command -Session $session -ScriptBlock {
-                        param($Path)
-                        Test-Path -LiteralPath $Path -PathType Leaf
-                    } -ArgumentList "$guestRoot\artifacts\$runGuid\$($ev.Id).ready"
-                    if ($readySeen) { break }
-                    Start-Sleep -Milliseconds 250
-                }
-                if (-not $readySeen) { throw "$($ev.Id) did not become ready within 30s." }
-
-                foreach ($targetPort in @($ev.Ports))
-                {
-                    Send-UdpStimulus -SourceAddress $HostTrafficIP -TargetAddress $GuestTrafficIP -TargetPort $targetPort -Count 5
-                }
-                Start-Sleep -Milliseconds 2500
-                $evFlushDeadline = (Get-Date).AddSeconds(3)
-                while ((Get-Date) -lt $evFlushDeadline)
-                {
-                    $hasEv = Invoke-Command -Session $session -ScriptBlock {
-                        param($Path)
-                        if (Test-Path -LiteralPath $Path -PathType Leaf)
-                        {
-                            return [bool](Select-String -LiteralPath $Path -SimpleMatch '"recordType":"event"' -Quiet)
-                        }
-                        return $false
-                    } -ArgumentList $ev.ReadyFile
-                    if ($hasEv) { break }
-                    Start-Sleep -Milliseconds 250
-                }
-
-                $finishExit = Invoke-Command -Session $session -ScriptBlock {
-                    param($GuestScript, $RunGuid, $VmComputer, $Root, $Id, $EvArgs, $Signal, $Cmd, $OutPath, $IsJsonl, $ExpectedStop, $GuestIp)
-                    $evArgsJson = ConvertTo-Json -InputObject @($EvArgs) -Compress
-                    $evB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($evArgsJson))
-                    $argList = @(
-                        '-NoProfile', '-File', $GuestScript,
-                        '-RunGuid', $RunGuid,
-                        '-ApprovedVmName', $VmComputer,
-                        '-RootDir', $Root,
-                        '-Mode', 'FinishEventCapture',
-                        '-EventScenarioId', $Id,
-                        '-EventArgumentsBase64', $evB64,
-                        '-EventSignal', $Signal,
-                        '-EventCommand', $Cmd,
-                        '-EventOutputPath', $OutPath,
-                        '-ExpectedStopReason', $ExpectedStop,
-                        '-GuestTrafficIP', $GuestIp,
-                        '-AllowA7'
-                    )
-                    if ($IsJsonl) { $argList += '-EventIsJsonLines' }
-                    & pwsh @argList 2>&1 | ForEach-Object { Write-Host "$_" }
-                    return [int]$LASTEXITCODE
-                } -ArgumentList "$guestRoot\tests\e2e\FwDiagnoseE2E.Guest.ps1", $runGuid, $ApprovedGuestName, $guestRoot, $ev.Id, $ev.Args, $ev.Signal, $ev.Cmd, $ev.OutPath, $ev.IsJsonl, $ev.StopReason, $GuestTrafficIP
-                if ($null -eq $finishExit -or [int]$finishExit -ne 0) { $overallPassed = $false }
-            }
-        }
-        finally
-        {
-            $teardownExit = Invoke-Command -Session $session -ScriptBlock {
-                param($GuestScript, $RunGuid, $VmComputer, $Root)
-                $argList = @(
-                    '-NoProfile', '-File', $GuestScript,
-                    '-RunGuid', $RunGuid,
-                    '-ApprovedVmName', $VmComputer,
-                    '-RootDir', $Root,
-                    '-Mode', 'EventTeardown',
-                    '-AllowA7'
-                )
-                & pwsh @argList 2>&1 | ForEach-Object { Write-Host "$_" }
-                return [int]$LASTEXITCODE
-            } -ArgumentList "$guestRoot\tests\e2e\FwDiagnoseE2E.Guest.ps1", $runGuid, $ApprovedGuestName, $guestRoot -ErrorAction SilentlyContinue
-            if ($null -ne $teardownExit -and [int]$teardownExit -ne 0)
-            {
-                Write-Warning "EventTeardown returned exit code $teardownExit."
-            }
-        }
-    }
 }
 finally
 {
@@ -601,14 +361,6 @@ finally
         {
             Write-Warning "Failed collecting guest artifacts in finally: $_"
         }
-    }
-    if ($addedHostIp)
-    {
-        Remove-NetIPAddress -InterfaceAlias "vEthernet ($SwitchName)" -IPAddress $HostTrafficIP -Confirm:$false -ErrorAction SilentlyContinue
-    }
-    if ($modifiedHostDad -and $null -ne $originalHostDadTransmits)
-    {
-        Set-NetIPInterface -InterfaceAlias $hostIfAlias -AddressFamily IPv4 -DadTransmits $originalHostDadTransmits -ErrorAction SilentlyContinue
     }
     if ($session)
     {

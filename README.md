@@ -5,8 +5,12 @@ Binaries for latest sources are now available: https://github.com/microsoft/wind
 
 
 * **FwDiagnose**
-  * This tool diagnoses Windows Firewall rules across all 10 policy stores, inspects installed app packages and AppContainers, analyzes Windows Filtering Platform (WFP) filters/callouts/sublayers/providers, captures live WFP and TCP/IP drop events, and supports structured JSON/JSONL output and interactive rule cleanup.
+  * This tool diagnoses Windows Firewall rules across all 10 policy stores, inspects installed app packages and AppContainers, analyzes Windows Filtering Platform (WFP) filters/callouts/sublayers/providers, and supports structured JSON output and interactive rule cleanup.
   * See [FwDiagnose/README.md](FwDiagnose/README.md) for usage, command-line options, JSON schemas, and architecture.
+
+* **NetDrop**
+  * This tool captures live Windows Filtering Platform (WFP) net events (`-wfp`) and TCP/IP ETW drop/security events (`-tcpip`) with structured JSON (`-json`) and JSON Lines (`-jsonl`) output.
+  * See [NetDrop/README.md](NetDrop/README.md) for usage, command-line options, and JSON schemas.
 
 * **MigrateIpProperties**
   * This tool migrates IPv4 and IPv6 interface properties, static IP addresses, and routes across `PersistentStore` and `ActiveStore` from one network interface to another using WMI/CIM (`MSFT_NetIP*` classes).

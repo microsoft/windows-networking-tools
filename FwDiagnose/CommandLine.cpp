@@ -171,26 +171,8 @@ ParseCommandLine(const int argc, const wchar_t* const argv[], const bool running
 			    arguments.begin() + static_cast<ptrdiff_t>(index + 2));
 			continue;
 		}
-		if (Matches(arguments[index], L"-jsonl"))
-		{
-			THROW_HR_IF_MSG(E_INVALIDARG, options.jsonlPath != nullptr, "-jsonl cannot be specified more than once.");
-			THROW_HR_IF_MSG(
-			    E_INVALIDARG,
-			    index + 1 == arguments.size() || arguments[index + 1][0] == L'\0' || arguments[index + 1][0] == L'-',
-			    "-jsonl requires an output path.");
-			options.jsonlPath = arguments[index + 1];
-			arguments.erase(
-			    arguments.begin() + static_cast<ptrdiff_t>(index),
-			    arguments.begin() + static_cast<ptrdiff_t>(index + 2));
-			continue;
-		}
 		++index;
 	}
-
-	THROW_HR_IF_MSG(
-	    E_INVALIDARG,
-	    options.jsonPath != nullptr && options.jsonlPath != nullptr,
-	    "-json and -jsonl cannot be specified together.");
 
 	std::vector<PCWSTR> args;
 	if (arguments.size() > 1)
@@ -201,12 +183,8 @@ ParseCommandLine(const int argc, const wchar_t* const argv[], const bool running
 	{
 		options.jsonArguments = args;
 	}
-	if (options.jsonlPath)
-	{
-		options.jsonlArguments = args;
-	}
 
-	if (!options.jsonPath && !options.jsonlPath && args.empty())
+	if (!options.jsonPath && args.empty())
 	{
 		result.action = CommandLineAction::ShowUsage;
 		result.exitCode = static_cast<int>(E_INVALIDARG);
@@ -215,7 +193,7 @@ ParseCommandLine(const int argc, const wchar_t* const argv[], const bool running
 
 	options.verbose = TakeFlag(args, L"-verbose");
 
-	if (!options.jsonPath && !options.jsonlPath && Contains(args, L"-signal-restore-callouts"))
+	if (!options.jsonPath && Contains(args, L"-signal-restore-callouts"))
 	{
 		if (args.size() != 1)
 		{
@@ -252,16 +230,10 @@ ParseCommandLine(const int argc, const wchar_t* const argv[], const bool running
 	{
 		ValidateProfileJsonArguments(options.jsonArguments);
 	}
-	if (options.jsonlPath)
-	{
-		ValidateEventJsonLinesArguments(options.jsonlArguments);
-	}
 
 	options.analyzeRules = TakeFlag(args, L"-analyze-rules");
 	options.cleanRules = TakeFlag(args, L"-clean-rules");
 	options.analyzeWfp = TakeFlag(args, L"-analyze-wfp");
-	options.wfpEvents = TakeFlag(args, L"-wfp-events");
-	options.tcpipEvents = TakeFlag(args, L"-tcpip-events");
 
 	static const ShieldsUpProfileForm c_profileForms[] = {
 	    {.disableName = L"-disable-shields-up:private",

@@ -2,12 +2,13 @@
 
 This repository is a Windows-only native C++ solution containing independent console tools. The projects do not link to a shared repository library; each executable owns its command-line flow and Windows API integration.
 
-- `FwDiagnose` is the largest tool. `CommandLine.cpp` parses and validates options; `FwDiagnose.cpp` coordinates firewall-rule analysis, app-container/IP inspection, and Windows Filtering Platform (WFP) enumeration implemented across the `FirewallRules`, `Wfp*`, `AppContainers`, and `IpProperties` modules.
+- `FwDiagnose` is the largest tool. `CommandLine.cpp` parses and validates options; `FwDiagnose.cpp` coordinates firewall-rule analysis, app-container inspection, and Windows Filtering Platform (WFP) enumeration implemented across the `FirewallRules`, `Wfp*`, and `AppContainers` modules.
+- `NetDrop` captures live WFP NetEvents (`-wfp`) and `Microsoft-Windows-TCPIP` ETW packet-drop/security events (`-tcpip`), annotating local addresses via `IpProperties.*` and writing console, `-json` (spooled), or `-jsonl` output.
 - Firewall-rule analysis builds `NormalizedFirewallRule` records and uses `RuleDetailsComparison` for sorting and matching. Comparison policies can ignore profiles, the active flag, or local-subnet keywords; preserve these distinctions when changing duplicate detection or inbound-profile grouping. `NormalizedString` provides case-insensitive comparisons with an ASCII fast path and `CompareStringOrdinal` for non-ASCII text.
 - `MigrateIpProperties` reads IP interface, address, and route state from one interface and writes it to another. Most implementation is header-based and uses WMI/CIM helpers from `ctl/`.
 - `MultipathLatencyAnalyzer` is an asynchronous UDP echo client/server. The client sends measured datagrams over a primary socket and, when available, a DualSTA secondary Wi-Fi interface; `adapters.*` manages interface discovery, `measuredSocket.*` owns overlapped socket I/O, and `latencyStatistics.*` produces the results.
 - `PrintConnectionProfiles` and `SetNetworkCategory` are focused examples over WinRT network-profile APIs and the COM Network List Manager API.
-- `ctl/` contains reusable header-only wrappers for WMI, ETW, performance counters, and Windows thread-pool operations. It is currently consumed directly by projects through include paths rather than built as a separate target.
+- `ctl/` contains reusable header-only wrappers for WMI, ETW, performance counters, Windows thread-pool operations, and built-in WFP GUID-to-name tables (`ctWfpLayerNames.hpp`, `ctWfpCalloutNames.hpp`, `ctWfpSublayerNames.hpp` in `namespace ctl::wfp`). It is currently consumed directly by projects through include paths rather than built as a separate target.
 
 ## Build and validation
 
@@ -28,17 +29,18 @@ The solution configurations are `Debug`/`Release` for `x86`, `x64`, and `ARM64`.
 
 `LatestBuilds` contains published executables and symbols linked from `README.md`. Use freshly built output (such as `.\x64\Debug`) to validate source changes rather than those published binaries.
 
-There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, `FirewallRulePrintTests`, and `EventPrintTests`: run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, `.\x64\Debug\FirewallRulePrintTests.exe`, and `.\x64\Debug\EventPrintTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
+There is no test runner. The solution's test projects are `NormalizedStringTests`, `ProfileJsonReportTests`, `FirewallRulePrintTests` (under `FwDiagnose\tests\`), `EventPrintTests`, and `NetDropJsonReportTests` (under `NetDrop\tests\`): run `.\x64\Debug\NormalizedStringTests.exe` (about a minute in Debug), `.\x64\Debug\ProfileJsonReportTests.exe`, `.\x64\Debug\FirewallRulePrintTests.exe`, `.\x64\Debug\EventPrintTests.exe`, and `.\x64\Debug\NetDropJsonReportTests.exe`, which return a nonzero exit code on failure. Otherwise, use the smallest affected executable as the single-test equivalent; non-mutating command-line smoke checks include:
 
 ```powershell
 .\x64\Debug\FwDiagnose.exe -?
+.\x64\Debug\NetDrop.exe -?
 .\x64\Debug\MultipathLatencyAnalyzer.exe -?
 .\x64\Debug\PrintConnectionProfiles.exe
 ```
 
-`SetNetworkCategory` changes system network configuration, `MigrateIpProperties` writes interface configuration, and several `FwDiagnose` modes require elevation or modify firewall/WFP state. Do not use those as routine smoke tests without an appropriate test machine.
+`SetNetworkCategory` changes system network configuration, `MigrateIpProperties` writes interface configuration, `NetDrop` requires elevation to subscribe to live WFP/ETW events, and several `FwDiagnose` modes require elevation or modify firewall/WFP state. Do not use those as routine smoke tests without an appropriate test machine.
 
-The root `.clang-format` covers repository C++ files. `FwDiagnose` and `MigrateIpProperties` inherit it with tab indentation; `MultipathLatencyAnalyzer` keeps its own configuration. Check one file with:
+The root `.clang-format` covers repository C++ files. `FwDiagnose`, `NetDrop`, and `MigrateIpProperties` inherit it with tab indentation; `MultipathLatencyAnalyzer` keeps its own configuration. Check one file with:
 
 ```powershell
 clang-format --dry-run --Werror .\MultipathLatencyAnalyzer\main.cpp
@@ -65,7 +67,7 @@ Apply it to changed C++ files with `clang-format -i <files>`. Exclude restored p
 - Put every lambda-body opening brace on its own line (`BraceWrapping.BeforeLambdaBody: true`, `AllowShortLambdasOnASingleLine: None`).
 - Choose lambda captures by lifetime. Use `[]` when the lambda uses nothing from the enclosing scope. Capture by reference (`[&]` or named `&x`), not `[=]`, when the lambda runs synchronously while the enclosing scope is alive. Capture by value or move, never by reference to locals, when the lambda can outlive the scope (threads, thread-pool or Windows callbacks, stored callbacks).
 - Always brace control-statement bodies, including single-statement `if`, `else`, `for`, `while`, and `do` bodies (`InsertBraces: true`). Inspect macro bodies separately because clang-format does not insert braces inside macro definitions.
-- In `FwDiagnose`, `MigrateIpProperties`, `PrintConnectionProfiles`, and `ctl`, put function return types and their leading keywords/attributes on the line before the function name (`BreakAfterReturnType: All`, `BreakAfterAttributes: Never`). Trailing qualifiers such as `noexcept` remain with the declaration; these options are not repository-wide.
+- In `FwDiagnose`, `NetDrop`, `MigrateIpProperties`, `PrintConnectionProfiles`, and `ctl`, put function return types and their leading keywords/attributes on the line before the function name (`BreakAfterReturnType: All`, `BreakAfterAttributes: Never`). Trailing qualifiers such as `noexcept` remain with the declaration; these options are not repository-wide.
 
 - Use WIL for Windows error propagation and resource ownership: `THROW_IF_FAILED`, `THROW_LAST_ERROR_IF`, `FAIL_FAST_*`, `wil::com_ptr`, and `wil::unique_*` are preferred over manual cleanup. Initialize COM/WinRT explicitly at executable entry points.
 - Print all error codes as base-16 with a `0x` prefix. Convert Win32 (`DWORD`) error codes with `HRESULT_FROM_WIN32` before printing, and print `NTSTATUS` codes unconverted. Convert every error from `Fwpm*` and `Fwps*` functions the same way: those APIs can return either kind of code, and `HRESULT_FROM_WIN32` leaves an existing `HRESULT` unchanged.
@@ -73,7 +75,7 @@ Apply it to changed C++ files with `clang-format -i <files>`. Exclude restored p
 - Use wide strings and `wmain` for command lines that interact with Unicode Windows APIs. Keep API-specific types (`GUID`, `HANDLE`, `HRESULT`, interface indices) visible rather than converting them to generic abstractions.
 - Every project defines `WIN32_LEAN_AND_MEAN` and `NOMINMAX`. Include `<wil/network.h>` for Winsock and IP definitions (such as `IPPROTO_*`) instead of `winsock2.h` or `ws2def.h`, and call `std::min`/`std::max` directly.
 - Projects compile as the latest C++ language mode with level-4 warnings, warnings as errors, SDL checks, and the static MSVC runtime. New code must remain warning-clean for all supported architectures.
-- Follow the applicable `.clang-format` (4-column indentation, 120 columns, Allman-style braces, no include sorting). `FwDiagnose` and `MigrateIpProperties` use tabs; other projects use spaces. Prefer formatting changed files rather than unrelated repository-wide reformatting.
+- Follow the applicable `.clang-format` (4-column indentation, 120 columns, Allman-style braces, no include sorting). `FwDiagnose`, `NetDrop`, and `MigrateIpProperties` use tabs; other projects use spaces. Prefer formatting changed files rather than unrelated repository-wide reformatting.
 - Keep platform-dependent behavior behind existing RAII wrappers. In DualSTA code, the WLAN handle must remain open for the lifetime of the secondary connection, network-status subscriptions must be revoked during shutdown, and sockets bound to a secondary interface must be rebuilt when connectivity changes.
 - Follow the `ctThreadIocp` overlapped-I/O contract: obtain a fresh `OVERLAPPED` with `new_request` for every operation, call `cancel_request` only when the API fails before queuing completion, and keep buffers/state alive until the callback runs.
 - The UDP protocol in `MultipathLatencyAnalyzer\datagram.h` has a 24-byte header containing three 8-byte `long long` fields: sequence number, send timestamp, and echo timestamp. Timestamps are QPC-derived microseconds; the server updates the echo timestamp before returning the datagram. Keep client/server layout and timing units aligned.

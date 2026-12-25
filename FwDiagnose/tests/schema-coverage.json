@@ -4,13 +4,11 @@
     "clean_rules",
     "analyze_wfp",
     "list_app_packages",
-    "shields_up_change",
-    "wfp_events",
-    "tcpip_events"
+    "shields_up_change"
   ],
   "envelopeOnly": [],
   "captureFloors": {
-    "conformance": 159,
+    "conformance": 149,
     "helper": 27
   },
   "requiredConformance": [
@@ -49,22 +47,6 @@
     {
       "command": "shields_up_change",
       "verbose": false
-    },
-    {
-      "command": "wfp_events",
-      "verbose": false
-    },
-    {
-      "command": "wfp_events",
-      "verbose": true
-    },
-    {
-      "command": "tcpip_events",
-      "verbose": false
-    },
-    {
-      "command": "tcpip_events",
-      "verbose": true
     }
   ],
   "verboseOnly": [
@@ -3927,22 +3909,22 @@
       "present": true
     },
     {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.7.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/7/then",
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.5.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/5/then",
       "command": "list_app_packages",
       "instancePath": "/results/*",
       "present": true
     },
     {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.8.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/8/then",
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.6.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/6/then",
       "command": "analyze_wfp",
       "instancePath": "/results/*",
       "present": true
     },
     {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.9.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/9/then",
+      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.7.then",
+      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/7/then",
       "command": "shields_up_change",
       "instancePath": "/results/*",
       "present": true
@@ -4291,971 +4273,6 @@
       ]
     },
     {
-      "id": "fwdiagnose-report:commandName=wfp_events",
-      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
-      "command": "*",
-      "instancePath": "/run/requestedCommands/*",
-      "equals": "wfp_events"
-    },
-    {
-      "id": "fwdiagnose-report:commandName=tcpip_events",
-      "schemaLocation": "fwdiagnose-report.schema.json#/$defs/commandName",
-      "command": "*",
-      "instancePath": "/run/requestedCommands/*",
-      "equals": "tcpip_events"
-    },
-    {
-      "id": "common:diagnosticCode=events_dropped",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/code",
-      "equals": "events_dropped"
-    },
-    {
-      "id": "common:diagnosticCode=etw_events_lost",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/code",
-      "equals": "etw_events_lost"
-    },
-    {
-      "id": "common:diagnosticCode=event_capture_callback_failed",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/code",
-      "equals": "event_capture_callback_failed"
-    },
-    {
-      "id": "common:diagnosticCode=event_writer_failed",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "*",
-      "instancePath": "/diagnostics/*/code",
-      "equals": "event_writer_failed"
-    },
-    {
-      "id": "common:diagnosticCode=event_timestamp_invalid",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "event_timestamp_invalid"
-    },
-    {
-      "id": "common:diagnosticCode=wfp_event_user_not_resolved",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "wfp_event_user_not_resolved"
-    },
-    {
-      "id": "common:diagnosticCode=wfp_event_filter_not_found",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "wfp_event_filter_not_found"
-    },
-    {
-      "id": "common:diagnosticCode=wfp_event_sublayer_not_found",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "wfp_event_sublayer_not_found"
-    },
-    {
-      "id": "common:diagnosticCode=etw_property_read_failed",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "etw_property_read_failed"
-    },
-    {
-      "id": "common:diagnosticCode=etw_property_parse_failed",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "etw_property_parse_failed"
-    },
-    {
-      "id": "common:diagnosticCode=etw_property_not_set",
-      "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/code",
-      "equals": "etw_property_not_set"
-    },
-    {
-      "id": "common:diagnostic.allOf.29.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "events_dropped"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.30.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/30/then",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "etw_events_lost"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.31.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.31.then.operation=subscribe_wfp_events",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/operation",
-      "equals": "subscribe_wfp_events",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.31.then.operation=subscribe_tcpip_events",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/operation",
-      "equals": "subscribe_tcpip_events",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.31.then.operation=capture_wfp_event",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
-      "equals": "capture_wfp_event",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.31.then.operation=capture_tcpip_event",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/31/then/properties/operation",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/operation",
-      "equals": "capture_tcpip_event",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:eventCaptureSubject.source=wfp_events",
-      "schemaLocation": "common.schema.json#/$defs/eventCaptureSubject/properties/source",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/subject/source",
-      "equals": "wfp_events",
-      "where": [
-        {
-          "path": "../../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:eventCaptureSubject.source=tcpip_events",
-      "schemaLocation": "common.schema.json#/$defs/eventCaptureSubject/properties/source",
-      "command": "*",
-      "instancePath": "/results/*/diagnostics/*/subject/source",
-      "equals": "tcpip_events",
-      "where": [
-        {
-          "path": "../../code",
-          "equals": "event_capture_callback_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.32.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then",
-      "command": "*",
-      "instancePath": "/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "event_writer_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.32.then.operation=write_event_spool",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
-      "command": "*",
-      "instancePath": "/diagnostics/*/operation",
-      "equals": "write_event_spool",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "event_writer_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.33.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/33/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "event_timestamp_invalid"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.34.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "wfp_event_user_not_resolved"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.34.then.operation=ConvertSidToStringSidW",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then/properties/operation",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
-      "equals": "ConvertSidToStringSidW",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "wfp_event_user_not_resolved"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.34.then.operation=LookupAccountSidW",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/34/then/properties/operation",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
-      "equals": "LookupAccountSidW",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "wfp_event_user_not_resolved"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.35.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/35/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "wfp_event_filter_not_found"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.36.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/36/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "wfp_event_sublayer_not_found"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.37.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/37/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "etw_property_read_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.38.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "etw_property_parse_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.38.then.operation=parse_etw_property",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then/properties/operation",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
-      "equals": "parse_etw_property",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "etw_property_parse_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.38.then.operation=parse_socket_address",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/38/then/properties/operation",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*/operation",
-      "equals": "parse_socket_address",
-      "where": [
-        {
-          "path": "../code",
-          "equals": "etw_property_parse_failed"
-        }
-      ]
-    },
-    {
-      "id": "common:diagnostic.allOf.39.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/39/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/diagnostics/*",
-      "present": true,
-      "where": [
-        {
-          "path": "code",
-          "equals": "etw_property_not_set"
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.5.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/5/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "common:eventStopReason=ctrl_c",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "ctrl_c"
-    },
-    {
-      "id": "common:eventStopReason=ctrl_break",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "ctrl_break"
-    },
-    {
-      "id": "common:eventStopReason=logoff",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "logoff"
-    },
-    {
-      "id": "common:eventStopReason=shutdown",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "shutdown"
-    },
-    {
-      "id": "common:eventStopReason=error",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "error"
-    },
-    {
-      "id": "common:eventStopReason=api_stop",
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/capture/stopReason",
-      "equals": "api_stop"
-    },
-    {
-      "id": "wfp-events:eventType=ike_mm_failure",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "ike_mm_failure"
-    },
-    {
-      "id": "wfp-events:eventType=ike_qm_failure",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "ike_qm_failure"
-    },
-    {
-      "id": "wfp-events:eventType=ike_em_failure",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "ike_em_failure"
-    },
-    {
-      "id": "wfp-events:eventType=classify_drop",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "classify_drop"
-    },
-    {
-      "id": "wfp-events:eventType=ipsec_kernel_drop",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "ipsec_kernel_drop"
-    },
-    {
-      "id": "wfp-events:eventType=ipsec_dosp_drop",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "ipsec_dosp_drop"
-    },
-    {
-      "id": "wfp-events:eventType=classify_allow",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "classify_allow"
-    },
-    {
-      "id": "wfp-events:eventType=capability_drop",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "capability_drop"
-    },
-    {
-      "id": "wfp-events:eventType=capability_allow",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "capability_allow"
-    },
-    {
-      "id": "wfp-events:eventType=classify_drop_mac",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "classify_drop_mac"
-    },
-    {
-      "id": "wfp-events:eventType=lpm_packet_arrival",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "lpm_packet_arrival"
-    },
-    {
-      "id": "wfp-events:eventType=unknown",
-      "schemaLocation": "wfp-events.schema.json#/$defs/eventType",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/eventType",
-      "equals": "unknown"
-    },
-    {
-      "id": "wfp-events:ipVersion=none",
-      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/ipVersion",
-      "equals": "none"
-    },
-    {
-      "id": "wfp-events:ipVersion=v4",
-      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/ipVersion",
-      "equals": "v4"
-    },
-    {
-      "id": "wfp-events:ipVersion=v6",
-      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/ipVersion",
-      "equals": "v6"
-    },
-    {
-      "id": "wfp-events:ipVersion=unknown",
-      "schemaLocation": "wfp-events.schema.json#/$defs/ipVersion",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/ipVersion",
-      "equals": "unknown"
-    },
-    {
-      "id": "wfp-events:addressFamily=inet",
-      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/addressFamily",
-      "equals": "inet"
-    },
-    {
-      "id": "wfp-events:addressFamily=inet6",
-      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/addressFamily",
-      "equals": "inet6"
-    },
-    {
-      "id": "wfp-events:addressFamily=ether",
-      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/addressFamily",
-      "equals": "ether"
-    },
-    {
-      "id": "wfp-events:addressFamily=unknown",
-      "schemaLocation": "wfp-events.schema.json#/$defs/addressFamily",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/addressFamily",
-      "equals": "unknown"
-    },
-    {
-      "id": "wfp-events:interfaceAnnotation.kind=l2",
-      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
-      "equals": "l2"
-    },
-    {
-      "id": "wfp-events:interfaceAnnotation.kind=l3",
-      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
-      "equals": "l3"
-    },
-    {
-      "id": "wfp-events:interfaceAnnotation.kind=not_local",
-      "schemaLocation": "wfp-events.schema.json#/$defs/interfaceAnnotation/properties/kind",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*/header/localInterface/kind",
-      "equals": "not_local"
-    },
-    {
-      "id": "wfp-events:event.allOf.0.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/0/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "ike_mm_failure"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.1.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/1/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "ike_qm_failure"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.2.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/2/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "ike_em_failure"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.3.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/3/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "classify_drop"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.4.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/4/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "ipsec_kernel_drop"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.5.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/5/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "ipsec_dosp_drop"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.6.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/6/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "classify_allow"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.7.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/7/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "in": [
-            "capability_drop",
-            "capability_allow"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.8.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/8/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "classify_drop_mac"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.9.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/9/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "lpm_packet_arrival"
-        }
-      ]
-    },
-    {
-      "id": "wfp-events:event.allOf.10.then",
-      "schemaLocation": "wfp-events.schema.json#/$defs/event/allOf/10/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventType",
-          "equals": "unknown"
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.0.results.items.allOf.6.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/0/properties/results/items/allOf/6/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*",
-      "present": true
-    },
-    {
-      "id": "tcpip-events:eventKind=transport_drop",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/eventKind",
-      "equals": "transport_drop"
-    },
-    {
-      "id": "tcpip-events:eventKind=network_drop",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/eventKind",
-      "equals": "network_drop"
-    },
-    {
-      "id": "tcpip-events:eventKind=framing_drop",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/eventKind",
-      "equals": "framing_drop"
-    },
-    {
-      "id": "tcpip-events:eventKind=security_event",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/eventKind",
-      "equals": "security_event"
-    },
-    {
-      "id": "tcpip-events:eventKind=unknown",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/eventKind",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/eventKind",
-      "equals": "unknown"
-    },
-    {
-      "id": "tcpip-events:clockType=qpc",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/clockType",
-      "equals": "qpc"
-    },
-    {
-      "id": "tcpip-events:clockType=system_time",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/clockType",
-      "equals": "system_time"
-    },
-    {
-      "id": "tcpip-events:clockType=unknown",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/clockType",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/clockType",
-      "equals": "unknown"
-    },
-    {
-      "id": "tcpip-events:event.allOf.0.then",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/0/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventKind",
-          "equals": "transport_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:fieldState=present",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/fields/protocol/state",
-      "equals": "present",
-      "where": [
-        {
-          "path": "../../../eventKind",
-          "equals": "transport_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:fieldState=not_set",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/fields/remoteAddress/state",
-      "equals": "not_set",
-      "where": [
-        {
-          "path": "../../../eventKind",
-          "equals": "transport_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:fieldState=read_failed",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/fields/protocol/state",
-      "equals": "read_failed",
-      "where": [
-        {
-          "path": "../../../eventKind",
-          "equals": "transport_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:fieldState=parse_failed",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/fieldState",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*/fields/localAddress/state",
-      "equals": "parse_failed",
-      "where": [
-        {
-          "path": "../../../eventKind",
-          "equals": "transport_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:event.allOf.1.then",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/1/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventKind",
-          "equals": "network_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:event.allOf.2.then",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/2/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventKind",
-          "equals": "framing_drop"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:event.allOf.3.then",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/3/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventKind",
-          "equals": "security_event"
-        }
-      ]
-    },
-    {
-      "id": "tcpip-events:event.allOf.4.then",
-      "schemaLocation": "tcpip-events.schema.json#/$defs/event/allOf/4/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*/data/events/*",
-      "present": true,
-      "where": [
-        {
-          "path": "eventKind",
-          "equals": "unknown"
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.5.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/5/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "equals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.then.results.items.allOf.6.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/then/properties/results/items/allOf/6/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "equals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.5.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/5/then",
-      "command": "wfp_events",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "notEquals": true
-        }
-      ]
-    },
-    {
-      "id": "fwdiagnose-report:.allOf.1.else.results.items.allOf.6.then",
-      "schemaLocation": "fwdiagnose-report.schema.json#/allOf/1/else/properties/results/items/allOf/6/then",
-      "command": "tcpip_events",
-      "instancePath": "/results/*",
-      "present": true,
-      "where": [
-        {
-          "path": "/run/verbose",
-          "notEquals": true
-        }
-      ]
-    },
-    {
       "id": "common:diagnosticCode=app_container_enumeration_failed",
       "schemaLocation": "common.schema.json#/$defs/diagnosticCode",
       "command": "analyze_rules",
@@ -5263,8 +4280,8 @@
       "equals": "app_container_enumeration_failed"
     },
     {
-      "id": "common:diagnostic.allOf.40.then",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then",
+      "id": "common:diagnostic.allOf.29.then",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*",
       "present": true,
@@ -5276,8 +4293,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.operation=LoadLibraryExW",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "id": "common:diagnostic.allOf.29.then.operation=LoadLibraryExW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/operation",
       "command": "list_app_packages",
       "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
       "equals": "LoadLibraryExW",
@@ -5289,8 +4306,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.operation=GetProcAddress",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "id": "common:diagnostic.allOf.29.then.operation=GetProcAddress",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/operation",
       "command": "list_app_packages",
       "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
       "equals": "GetProcAddress",
@@ -5302,8 +4319,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.operation=NetworkIsolationEnumAppContainers",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "id": "common:diagnostic.allOf.29.then.operation=NetworkIsolationEnumAppContainers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/operation",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
       "equals": "NetworkIsolationEnumAppContainers",
@@ -5315,8 +4332,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.operation=ConvertSidToStringSidW",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "id": "common:diagnostic.allOf.29.then.operation=ConvertSidToStringSidW",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/operation",
       "command": "list_app_packages",
       "instancePath": "/results/*/data/appContainers/diagnostics/*/operation",
       "equals": "ConvertSidToStringSidW",
@@ -5328,8 +4345,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.operation=load_app_containers",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/operation",
+      "id": "common:diagnostic.allOf.29.then.operation=load_app_containers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/operation",
       "command": "clean_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/operation",
       "equals": "load_app_containers",
@@ -5341,8 +4358,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.subject.property=installedAppContainers",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/subject/properties/property",
+      "id": "common:diagnostic.allOf.29.then.subject.property=installedAppContainers",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/subject/properties/property",
       "command": "list_app_packages",
       "instancePath": "/results/*/data/appContainers/diagnostics/*/subject/property",
       "equals": "installedAppContainers",
@@ -5354,8 +4371,8 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.40.then.subject.property=packageAnalysis",
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/40/then/properties/subject/properties/property",
+      "id": "common:diagnostic.allOf.29.then.subject.property=packageAnalysis",
+      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/29/then/properties/subject/properties/property",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/packageAnalysis/diagnostics/*/subject/property",
       "equals": "packageAnalysis",
@@ -5712,16 +4729,6 @@
       "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
     },
     {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "listen_wfp_events",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "listen_tcpip_events",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/7/then/properties/operation",
       "value": "derive_app_container_sid",
       "reason": "Written when an app-container SID derivation fails without an API error (for example std::bad_alloc); the captures name DeriveAppContainerSidFromAppContainerName or ConvertSidToStringSidW."
@@ -5804,26 +4811,6 @@
       "value": "failed",
       "reason": "Not reachable: the result is created on the first write, so a result without its first data section does not exist; a command that wrote nothing has no result, and the run is failed. The partial value is reached by the writer-exception scenario.",
       "schemaLocation": "shields-up-change.schema.json#/$defs/resultStatus/else/properties/status"
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/25/then/properties/operation",
-      "value": "listen_events",
-      "reason": "run_interrupted is written by RunFwDiagnose with the step g_runningStep names when an exception escapes; the captures produce it for analyze_rules, change_shields_up and analyze_wfp, and the other steps use the same path."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
-      "value": "write_event_jsonl",
-      "reason": "Emitted only in -jsonl streaming mode (EventJsonLinesWriter), never in -json assembled reports."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/32/then/properties/operation",
-      "value": "assemble_event_json",
-      "reason": "Emitted only when final -json report assembly fails (05-Q13), in which case no final report is written and the raw JSONL spool is preserved."
-    },
-    {
-      "schemaLocation": "common.schema.json#/$defs/eventStopReason",
-      "value": "console_close",
-      "reason": "Triggers urgent close (urgentClose=true) in -json mode (05-Q13), preserving the raw JSONL spool instead of assembling a final report; covered in -jsonl conformance captures and unit tests."
     }
   ]
 }

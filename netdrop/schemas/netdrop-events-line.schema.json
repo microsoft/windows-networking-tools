@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/fwdiagnose-events-line.schema.json",
-  "title": "FwDiagnose JSON Lines live event record",
-  "description": "One newline-delimited UTF-8 JSON record written by FwDiagnose with -jsonl <path> (and to <path>.spool.jsonl during -json live event capture), schemaVersion 1.0.",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/netdrop-events-line.schema.json",
+  "title": "NetDrop JSON Lines live event record",
+  "description": "One newline-delimited UTF-8 JSON record written by NetDrop with -jsonl <path> (and to <path>.spool.jsonl during -json live event capture), schemaVersion 1.0.",
   "oneOf": [
     {
       "$ref": "#/$defs/captureStartedLine"
@@ -51,7 +51,7 @@
           "$ref": "common.schema.json#/$defs/timestamp"
         },
         "tool": {
-          "const": "FwDiagnose"
+          "const": "NetDrop"
         },
         "runId": {
           "$ref": "common.schema.json#/$defs/guid"

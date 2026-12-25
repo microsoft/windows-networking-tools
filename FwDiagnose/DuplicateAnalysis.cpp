@@ -93,7 +93,7 @@ AnalyzeDuplicateRules(std::vector<NormalizedFirewallRule>& rules)
 			DuplicateRuleSet set{.duplicate_rule_begin = first, .duplicate_rule_end = last, .nameCount = 1};
 			for (auto rule = first + 1; rule != last; ++rule)
 			{
-				if (!(rule->rule_name == (rule - 1)->rule_name))
+				if (rule->rule_name != (rule - 1)->rule_name)
 				{
 					++set.nameCount;
 				}

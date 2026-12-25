@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/wfp-events.schema.json",
-  "title": "FwDiagnose JSON report: wfp_events data",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/wfp-events.schema.json",
+  "title": "NetDrop JSON report: wfp_events data",
   "description": "The data of a wfp_events result: capture metadata and captured WFP NetEvents (FWPM_NET_EVENT5). Referenced by fwdiagnose-report.schema.json for -json output and by fwdiagnose-events-line.schema.json for -jsonl output.",
   "$defs": {
     "verbose": {

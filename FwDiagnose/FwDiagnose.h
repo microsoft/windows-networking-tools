@@ -38,8 +38,6 @@ TurnOnShieldsUpSet() noexcept;
 bool
 WfpOutputEnabled() noexcept;
 bool
-WfpEventEnumerationEnabled() noexcept;
-bool
 RemoveWfpCalloutFiltersEnabled() noexcept;
 
 const std::wstring&

@@ -9,9 +9,8 @@ Purpose:
     Standalone guest-side E2E runner invoked inside the disposable FwDiagnose-E2E VM by Invoke-FwDiagnoseE2E.ps1
     over PowerShell Direct. Executes approved scenarios across read-only (S-H1, S-P1, S-C1, S-R1..S-R3, S-W1,
     Gate 5 base/head comparison with diff summary, Wow64Probe x64/x86) and mutating phases (S-M1 with F-AC
-    probe using a temporary non-interactive Scheduled Task for fwde2e-ac2, S-M2 Shields Up, S-EV1..S-EV4 live
-    event capture coordination with Filtering Platform Packet Drop auditing enabled in EventSetup), validates
-    JSON/JSONL via Test-FwDiagnoseJsonSchemas.ps1, runs Compare-ConsoleJson agreement checks, and removes all
+    probe using a temporary non-interactive Scheduled Task for fwde2e-ac2, S-M2 Shields Up), validates
+    JSON via Test-FwDiagnoseJsonSchemas.ps1, runs Compare-ConsoleJson agreement checks, and removes all
     test fixtures in try/finally.
 
 Preconditions:
@@ -25,8 +24,8 @@ Preconditions:
 
 Post-conditions:
     - Writes per-scenario outputs, validation logs, validation\gate5-diff.txt, fixtures.json, cleanup.json
-      (including inboxAppxAutoProvisionedDiffs), results.json (recording activeSwitches per scenario and merging
-      S-EV1..S-EV4 after Core), and summary.md under <RootDir>\artifacts\<RunGuid>\, and logs Core switches to stdout.
+      (including inboxAppxAutoProvisionedDiffs), results.json (recording activeSwitches per scenario), and
+      summary.md under <RootDir>\artifacts\<RunGuid>\, and logs Core switches to stdout.
     - Removes test firewall rules (by group + rule-ID prefix), test WFP provider/sublayer/filters, temporary local
       users (fwde2e-<short>, fwde2e-ac2), temporary Scheduled Tasks, and AppContainers, and restores exact
       pre-test Shields Up state in finally.
@@ -39,27 +38,12 @@ param(
     [string]$RunGuid,
     [string]$ApprovedVmName = 'DESKTOP-JROJQ1U',
     [string]$RootDir = 'C:\fwd-e2e',
-    [ValidateSet('Core', 'EventSetup', 'StartEventCapture', 'FinishEventCapture', 'EventTeardown')]
+    [ValidateSet('Core')]
     [string]$Mode = 'Core',
-    [string]$EventScenarioId = '',
-    [string[]]$EventArguments = @(),
-    [string]$EventArgumentsJson = '',
-    [string]$EventArgumentsBase64 = '',
-    [ValidateSet('ctrl-c', 'ctrl-break', 'wm-close')]
-    [string]$EventSignal = 'ctrl-c',
-    [string]$EventReadyToken = 'capture_started',
-    [string]$EventReadyFile = '',
-    [ValidateSet('wfp_events', 'tcpip_events')]
-    [string]$EventCommand = 'wfp_events',
-    [string]$EventOutputPath = '',
-    [switch]$EventIsJsonLines,
-    [string]$ExpectedStopReason = '',
-    [string]$GuestTrafficIP = '192.168.251.2',
     [switch]$AllowA3,
     [switch]$AllowA4,
     [switch]$AllowA5,
-    [switch]$AllowA6,
-    [switch]$AllowA7
+    [switch]$AllowA6
 )
 
 Set-StrictMode -Version Latest
@@ -97,24 +81,6 @@ if (-not $guardResult.Passed)
     exit 1
 }
 
-if (-not [string]::IsNullOrWhiteSpace($EventArgumentsBase64))
-{
-    $EventArgumentsJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EventArgumentsBase64))
-}
-
-if (-not [string]::IsNullOrWhiteSpace($EventArgumentsJson))
-{
-    $decodedEventArgs = $EventArgumentsJson | ConvertFrom-Json
-    if ($null -eq $decodedEventArgs)
-    {
-        $EventArguments = @()
-    }
-    else
-    {
-        $EventArguments = @($decodedEventArgs | ForEach-Object { [string]$_ })
-    }
-}
-
 $binDebug = Join-Path $RootDir 'bin\Debug'
 $binRelease = Join-Path $RootDir 'bin\Release'
 $binX86Debug = Join-Path $RootDir 'bin\x86\Debug'
@@ -135,9 +101,8 @@ $probeX86Exe = Join-Path $binX86Debug 'Wow64Probe.exe'
 
 $artifactDir = Join-Path $RootDir "artifacts\$RunGuid"
 $jsonDir = Join-Path $artifactDir 'json'
-$jsonlDir = Join-Path $artifactDir 'jsonl'
 $valDir = Join-Path $artifactDir 'validation'
-$null = New-Item -ItemType Directory -Path $artifactDir, $jsonDir, $jsonlDir, $valDir -Force
+$null = New-Item -ItemType Directory -Path $artifactDir, $jsonDir, $valDir -Force
 
 $testGroup = "FwDiagnoseE2E-$RunGuid"
 $shortGuid = $RunGuid.Substring(0, 8)
@@ -188,16 +153,6 @@ function Invoke-SchemaValidateReport
 {
     param([string]$ReportFile)
     $out = & pwsh -NoProfile -File $schemaValidator -ReportsOnly -ReportPath $ReportFile -SchemaPath $schemasDir -ManifestPath $manifestPath 2>&1 | ForEach-Object { "$_" }
-    return [pscustomobject]@{
-        Passed = ($LASTEXITCODE -eq 0)
-        Output = ($out -join "`n")
-    }
-}
-
-function Invoke-SchemaValidateJsonl
-{
-    param([string]$JsonlFile)
-    $out = & pwsh -NoProfile -File $schemaValidator -JsonLinesPath $JsonlFile -SchemaPath $schemasDir -ManifestPath $manifestPath 2>&1 | ForEach-Object { "$_" }
     return [pscustomobject]@{
         Passed = ($LASTEXITCODE -eq 0)
         Output = ($out -join "`n")
@@ -489,7 +444,6 @@ $activeSwitches = @(
     if ($AllowA4) { 'AllowA4' }
     if ($AllowA5) { 'AllowA5' }
     if ($AllowA6) { 'AllowA6' }
-    if ($AllowA7) { 'AllowA7' }
 )
 
 function Update-E2EResultsAndSummary
@@ -501,417 +455,6 @@ function Update-E2EResultsAndSummary
     )
 
     return (Merge-E2EResultsAndSummary -ArtifactDir $artifactDir -RunGuid $RunGuid -UpsertRecords $UpsertRecords)
-}
-
-if ($Mode -eq 'EventSetup')
-{
-    if (-not $AllowA7) { throw 'EventSetup requires -AllowA7.' }
-    $auditOut = & auditpol /set /subcategory:"{0CCE9225-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "auditpol failed ($LASTEXITCODE): $($auditOut -join ' ')" }
-    $wfpOptOut = & netsh wfp set options netevents=on 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "netsh wfp set options failed ($LASTEXITCODE): $($wfpOptOut -join ' ')" }
-
-    $evRuleSpec = [ordered]@{
-        runGuid = $RunGuid
-        group   = $testGroup
-        rules   = @(
-            [ordered]@{
-                idSuffix      = 'ev-block-udp-only'
-                schemaVersion = '2.33'
-                name          = "FwdE2E-$RunGuid-EventBlockUdp45678"
-                profiles      = 'all'
-                direction     = 'in'
-                action        = 'block'
-                active        = $true
-                protocol      = 'udp'
-                localPorts    = @{ ranges = @(45678) }
-            },
-            [ordered]@{
-                idSuffix      = 'ev-allow-udp-45679'
-                schemaVersion = '2.33'
-                name          = "FwdE2E-$RunGuid-EventAllowUdp45679"
-                profiles      = 'all'
-                direction     = 'in'
-                action        = 'allow'
-                active        = $true
-                protocol      = 'udp'
-                localPorts    = @{ ranges = @(45679) }
-            }
-        )
-    }
-    $evRulePath = Join-Path $artifactDir 'ev-rules.spec.json'
-    $evRuleSpec | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $evRulePath -Encoding utf8NoBOM
-    $null = & $fixtureExe rules -add --run-guid $RunGuid --spec $evRulePath
-    if ($LASTEXITCODE -ne 0) { throw "EventSetup rules -add failed ($LASTEXITCODE)." }
-
-    $evWfpSpec = New-E2EWfpFixtureSpec -RunGuid $RunGuid -BlockUdpPort 45678 -PermitUdpPort 45679
-    $evWfpPath = Join-Path $artifactDir 'ev-wfp.spec.json'
-    $evWfpSpec | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $evWfpPath -Encoding utf8NoBOM
-    $null = & $fixtureExe wfp -add $evWfpPath
-    if ($LASTEXITCODE -ne 0) { throw "EventSetup wfp -add failed ($LASTEXITCODE)." }
-    $evWfpSpec.providerKey | Set-Content -LiteralPath (Join-Path $artifactDir 'ev-wfp.key') -Encoding utf8NoBOM
-
-    # Hold a UDP listener on port 45678 in a detached process so inbound packets reach ALE_AUTH_RECV_ACCEPT_V4
-    $listenerReady = Join-Path $artifactDir 'ev-listener.ready'
-    $listenerStop = Join-Path $artifactDir 'ev-listener.stop'
-    $listenerPidFile = Join-Path $artifactDir 'ev-listener.pid'
-    foreach ($lf in @($listenerReady, $listenerStop, $listenerPidFile))
-    {
-        if (Test-Path -LiteralPath $lf) { Remove-Item -LiteralPath $lf -Force }
-    }
-    $escapedReady = "'" + $listenerReady.Replace("'", "''") + "'"
-    $escapedStop = "'" + $listenerStop.Replace("'", "''") + "'"
-    $listenerScript = "`$u = [System.Net.Sockets.UdpClient]::new(45678); try { 'ready' | Set-Content -LiteralPath $escapedReady -Encoding ascii; `$dl = (Get-Date).AddSeconds(180); while ((Get-Date) -lt `$dl -and -not (Test-Path -LiteralPath $escapedStop)) { Start-Sleep -Milliseconds 150 } } finally { `$u.Dispose() }"
-    $listenerEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($listenerScript))
-    $pwshExe = Join-Path $PSHOME 'pwsh.exe'
-    $listenerCmd = Format-Win32CommandLine -Arguments @($pwshExe, '-NoProfile', '-NonInteractive', '-EncodedCommand', $listenerEnc)
-    $cimListener = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $listenerCmd }
-    if ($cimListener.ReturnValue -ne 0) { throw "EventSetup failed to launch UDP 45678 listener (ReturnValue=$($cimListener.ReturnValue))." }
-    [string]$cimListener.ProcessId | Set-Content -LiteralPath $listenerPidFile -Encoding ascii
-    $lDeadline = (Get-Date).AddSeconds(15)
-    $lReady = $false
-    while ((Get-Date) -lt $lDeadline)
-    {
-        if (Test-Path -LiteralPath $listenerReady -PathType Leaf) { $lReady = $true; break }
-        Start-Sleep -Milliseconds 100
-    }
-    if (-not $lReady) { throw 'UDP 45678 listener did not become ready within 15s.' }
-    exit 0
-}
-
-if ($Mode -eq 'EventTeardown')
-{
-    $listenerStop = Join-Path $artifactDir 'ev-listener.stop'
-    $listenerPidFile = Join-Path $artifactDir 'ev-listener.pid'
-    if (Test-Path -LiteralPath $listenerPidFile)
-    {
-        'stop' | Set-Content -LiteralPath $listenerStop -Encoding ascii
-        $rawPid = (Get-Content -LiteralPath $listenerPidFile -Raw -ErrorAction SilentlyContinue).Trim()
-        $lPid = 0
-        if ([int]::TryParse($rawPid, [ref]$lPid))
-        {
-            $lProc = Get-Process -Id $lPid -ErrorAction SilentlyContinue
-            if ($lProc)
-            {
-                if (-not $lProc.WaitForExit(5000))
-                {
-                    Stop-Process -Id $lPid -Force -ErrorAction SilentlyContinue
-                }
-            }
-        }
-    }
-    $evKeyFile = Join-Path $artifactDir 'ev-wfp.key'
-    if (Test-Path -LiteralPath $evKeyFile)
-    {
-        $provKey = (Get-Content -LiteralPath $evKeyFile -Raw).Trim()
-        if ($provKey) { $null = & $fixtureExe wfp -remove $provKey }
-    }
-    $null = & $fixtureExe rules -remove-group --run-guid $RunGuid
-    exit $LASTEXITCODE
-}
-
-if ($Mode -eq 'StartEventCapture')
-{
-    if (-not $AllowA7) { throw 'StartEventCapture requires -AllowA7.' }
-    $readyFile = Join-Path $artifactDir "$EventScenarioId.ready"
-    $stopFile = Join-Path $artifactDir "$EventScenarioId.stop"
-    $exitCodeFile = Join-Path $artifactDir "$EventScenarioId.exitcode.txt"
-    $stdoutFile = Join-Path $artifactDir "$EventScenarioId.stdout.txt"
-    $stderrFile = Join-Path $artifactDir "$EventScenarioId.stderr.txt"
-    foreach ($f in @($readyFile, $stopFile, $exitCodeFile))
-    {
-        if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force }
-    }
-
-    $readyStreamFile = $EventReadyFile
-    if ([string]::IsNullOrWhiteSpace($readyStreamFile) -and -not [string]::IsNullOrWhiteSpace($EventOutputPath))
-    {
-        $readyStreamFile = if ($EventOutputPath.EndsWith('.jsonl', [System.StringComparison]::OrdinalIgnoreCase))
-        {
-            $EventOutputPath
-        }
-        else
-        {
-            "$EventOutputPath.spool.jsonl"
-        }
-    }
-    if ([string]::IsNullOrWhiteSpace($readyStreamFile))
-    {
-        throw 'StartEventCapture requires -EventReadyFile or -EventOutputPath.'
-    }
-
-    $ctrlArgs = @(
-        'run-with-ctrl',
-        '--signal', $EventSignal,
-        '--ready-token', '"capture_started"',
-        '--ready-file', $readyStreamFile,
-        '--ready-marker', $readyFile,
-        '--ready-settle-ms', '1500',
-        '--stop-file', $stopFile,
-        '--exit-code-file', $exitCodeFile,
-        '--stdout', $stdoutFile,
-        '--stderr', $stderrFile,
-        '--timeout-ms', '45000',
-        '--exit-timeout-ms', '30000',
-        '--',
-        $fwExe
-    ) + $EventArguments
-
-    $cmdLine = Format-Win32CommandLine -Arguments (@($fixtureExe) + $ctrlArgs)
-    $cimRes = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine }
-    if ($cimRes.ReturnValue -ne 0)
-    {
-        throw "StartEventCapture Win32_Process.Create failed with ReturnValue=$($cimRes.ReturnValue)."
-    }
-    $childPid = [int]$cimRes.ProcessId
-    @{ Pid = $childPid; ScenarioId = $EventScenarioId; Signal = $EventSignal; ExitCodeFile = $exitCodeFile } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $artifactDir "$EventScenarioId.proc.json") -Encoding utf8NoBOM
-    exit 0
-}
-
-if ($Mode -eq 'FinishEventCapture')
-{
-    if (-not $AllowA7) { throw 'FinishEventCapture requires -AllowA7.' }
-    $procInfo = Get-Content -LiteralPath (Join-Path $artifactDir "$EventScenarioId.proc.json") -Raw | ConvertFrom-Json
-    $stopFile = Join-Path $artifactDir "$EventScenarioId.stop"
-    $exitCodeFile = if ($procInfo.PSObject.Properties['ExitCodeFile']) { [string]$procInfo.ExitCodeFile } else { Join-Path $artifactDir "$EventScenarioId.exitcode.txt" }
-    'stop' | Set-Content -LiteralPath $stopFile -Encoding utf8NoBOM
-
-    if (-not (Get-Variable -Name 'FwdE2EEventProcesses' -Scope Global -ErrorAction SilentlyContinue))
-    {
-        $global:FwdE2EEventProcesses = @{}
-    }
-    $proc = $null
-    if ($global:FwdE2EEventProcesses.ContainsKey($EventScenarioId))
-    {
-        $proc = $global:FwdE2EEventProcesses[$EventScenarioId]
-    }
-    if (-not $proc)
-    {
-        $proc = Get-Process -Id ([int]$procInfo.Pid) -ErrorAction SilentlyContinue
-    }
-
-    $exitCode = $null
-    if ($proc)
-    {
-        if (-not $proc.WaitForExit(35000))
-        {
-            try { $proc.Kill($true) } catch {}
-            throw "$EventScenarioId capture launcher did not exit within 35s."
-        }
-        try { $exitCode = [int]$proc.ExitCode } catch {}
-    }
-    if ($null -eq $exitCode)
-    {
-        $ecDeadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $ecDeadline -and -not (Test-Path -LiteralPath $exitCodeFile -PathType Leaf))
-        {
-            Start-Sleep -Milliseconds 100
-        }
-        if (Test-Path -LiteralPath $exitCodeFile -PathType Leaf)
-        {
-            $rawEc = (Get-Content -LiteralPath $exitCodeFile -Raw).Trim()
-            $parsedEc = 0
-            if ([int]::TryParse($rawEc, [ref]$parsedEc))
-            {
-                $exitCode = $parsedEc
-            }
-        }
-    }
-
-    $stdoutFile = Join-Path $artifactDir "$EventScenarioId.stdout.txt"
-    $stdoutText = if (Test-Path -LiteralPath $stdoutFile) { Get-Content -LiteralPath $stdoutFile -Raw } else { '' }
-    $valOk = $false
-    $valMsg = ''
-    $agrOk = $false
-    $agrMsg = ''
-    $stopReasonOk = $true
-    $evAssertOk = $true
-    $evNotes = [System.Collections.Generic.List[string]]::new()
-
-    $effectiveSignal = if ($PSBoundParameters.ContainsKey('EventSignal'))
-    {
-        $EventSignal
-    }
-    elseif ($procInfo.PSObject.Properties['Signal'])
-    {
-        [string]$procInfo.Signal
-    }
-    else
-    {
-        $EventSignal
-    }
-
-    if ($null -eq $exitCode)
-    {
-        $evAssertOk = $false
-        $evNotes.Add('Capture launcher exit code unavailable.')
-        $exitCode = -1
-    }
-    elseif ($effectiveSignal -eq 'wm-close')
-    {
-        if ($exitCode -notin @(0, -1073741510))
-        {
-            $evAssertOk = $false
-            $evNotes.Add("Unexpected wm-close launcher exitCode=$exitCode")
-        }
-    }
-    elseif ($exitCode -ne 0)
-    {
-        $evAssertOk = $false
-        $evNotes.Add("Non-zero launcher exitCode=$exitCode")
-    }
-
-    if ($EventOutputPath -and (Test-Path -LiteralPath $EventOutputPath -PathType Leaf))
-    {
-        $guestEpPattern = [regex]::Escape("${GuestTrafficIP}:45679")
-        if ($EventIsJsonLines)
-        {
-            $val = Invoke-SchemaValidateJsonl -JsonlFile $EventOutputPath
-            $valOk = $val.Passed
-            $valMsg = if ($valOk) { 'PASS' } else { "FAIL: $($val.Output)" }
-            $recs = @(Get-Content -LiteralPath $EventOutputPath | Where-Object { $_ } | ConvertFrom-Json)
-            $agr = Compare-ConsoleJson -ConsoleText $stdoutText -JsonLinesRecords $recs -Command $EventCommand
-            $agrOk = $agr.Passed
-            $agrMsg = if ($agrOk) { 'PASS' } else { 'FAIL: ' + ($agr.Mismatches -join '; ') }
-            $fin = @($recs | Where-Object { $_.recordType -eq 'capture_finished' }) | Select-Object -First 1
-            if ($ExpectedStopReason)
-            {
-                if (-not $fin -or $fin.stopReason -ne $ExpectedStopReason)
-                {
-                    $stopReasonOk = $false
-                    $evNotes.Add("stopReason=$($fin.stopReason) expected=$ExpectedStopReason")
-                }
-            }
-            if ($EventScenarioId -eq 'S-EV1')
-            {
-                $wfpDrops = @(
-                    $recs | Where-Object {
-                        $_.recordType -eq 'event' -and
-                        $_.source -eq 'wfp_events' -and
-                        $_.event.eventType -eq 'classify_drop' -and
-                        $_.event.header.ipProtocolNumber -eq 17
-                    }
-                )
-                if (-not $fin -or $fin.eventCount -lt 1 -or $wfpDrops.Count -eq 0)
-                {
-                    $evAssertOk = $false
-                    $evNotes.Add("S-EV1 missing wfp_events classify_drop UDP(17) event (eventCount=$($fin.eventCount)).")
-                }
-            }
-            if ($EventScenarioId -in @('S-EV2', 'S-EV4'))
-            {
-                $tcpipDrops = @(
-                    $recs | Where-Object {
-                        $_.recordType -eq 'event' -and
-                        $_.source -eq 'tcpip_events' -and
-                        $_.event.eventKind -eq 'transport_drop' -and
-                        $_.event.fields.protocol.code -eq 17 -and
-                        $_.event.fields.protocol.name -ceq 'UDP' -and
-                        (
-                            ($null -ne $_.event.fields.localAddress.value -and $_.event.fields.localAddress.value -match $guestEpPattern) -or
-                            ($null -ne $_.event.fields.remoteAddress.value -and $_.event.fields.remoteAddress.value -match $guestEpPattern)
-                        )
-                    }
-                )
-                if (-not $fin -or $fin.eventCount -lt 1 -or $tcpipDrops.Count -eq 0)
-                {
-                    $evAssertOk = $false
-                    $evNotes.Add("$EventScenarioId missing transport_drop event with protocol=UDP(17) and ${GuestTrafficIP}:45679 (eventCount=$($fin.eventCount)).")
-                }
-            }
-        }
-        else
-        {
-            $val = Invoke-SchemaValidateReport -ReportFile $EventOutputPath
-            $valOk = $val.Passed
-            $valMsg = if ($valOk) { 'PASS' } else { "FAIL: $($val.Output)" }
-            $rep = Get-Content -LiteralPath $EventOutputPath -Raw | ConvertFrom-Json
-            $agrMismatches = [System.Collections.Generic.List[string]]::new()
-            $agrCommands = @($rep.results | ForEach-Object { $_.command } | Where-Object { $_ -in @('wfp_events', 'tcpip_events') })
-            if ($agrCommands.Count -eq 0)
-            {
-                $agrCommands = @($EventCommand)
-            }
-            foreach ($cmdName in $agrCommands)
-            {
-                $agrOne = Compare-ConsoleJson -ConsoleText $stdoutText -ReportJson $rep -Command $cmdName
-                if (-not $agrOne.Passed)
-                {
-                    foreach ($mm in $agrOne.Mismatches) { $agrMismatches.Add($mm) }
-                }
-            }
-            $agrOk = ($agrMismatches.Count -eq 0)
-            $agrMsg = if ($agrOk) { 'PASS' } else { 'FAIL: ' + ($agrMismatches -join '; ') }
-            if ($ExpectedStopReason)
-            {
-                foreach ($resItem in $rep.results)
-                {
-                    $cap = $resItem.data.capture
-                    if (-not $cap -or $cap.stopReason -ne $ExpectedStopReason)
-                    {
-                        $stopReasonOk = $false
-                        $evNotes.Add("$($resItem.command).stopReason=$($cap.stopReason) expected=$ExpectedStopReason")
-                    }
-                }
-            }
-            if ($EventScenarioId -eq 'S-EV3')
-            {
-                $wfpRes = @($rep.results | Where-Object { $_.command -eq 'wfp_events' }) | Select-Object -First 1
-                $tcpipRes = @($rep.results | Where-Object { $_.command -eq 'tcpip_events' }) | Select-Object -First 1
-                $wfpDropsJson = if ($wfpRes) { @($wfpRes.data.events | Where-Object { $_.eventType -eq 'classify_drop' -and $_.header.ipProtocolNumber -eq 17 }) } else { @() }
-                $tcpipDropsJson = if ($tcpipRes)
-                {
-                    @(
-                        $tcpipRes.data.events | Where-Object {
-                            $_.eventKind -eq 'transport_drop' -and
-                            $_.fields.protocol.code -eq 17 -and
-                            $_.fields.protocol.name -ceq 'UDP' -and
-                            (
-                                ($null -ne $_.fields.localAddress.value -and $_.fields.localAddress.value -match $guestEpPattern) -or
-                                ($null -ne $_.fields.remoteAddress.value -and $_.fields.remoteAddress.value -match $guestEpPattern)
-                            )
-                        }
-                    )
-                }
-                else
-                {
-                    @()
-                }
-                if (-not $wfpRes -or $wfpRes.data.capture.eventCount -lt 1 -or $wfpDropsJson.Count -eq 0)
-                {
-                    $evAssertOk = $false
-                    $evNotes.Add("S-EV3 missing wfp_events classify_drop UDP(17) event (eventCount=$($wfpRes.data.capture.eventCount)).")
-                }
-                if (-not $tcpipRes -or $tcpipRes.data.capture.eventCount -lt 1 -or $tcpipDropsJson.Count -eq 0)
-                {
-                    $evAssertOk = $false
-                    $evNotes.Add("S-EV3 missing tcpip_events transport_drop UDP(17) event for ${GuestTrafficIP}:45679 (eventCount=$($tcpipRes.data.capture.eventCount)).")
-                }
-            }
-        }
-    }
-    else
-    {
-        $valMsg = "FAIL: Output file missing: $EventOutputPath"
-    }
-
-    $passed = $valOk -and $agrOk -and $stopReasonOk -and $evAssertOk
-    $rec = [ordered]@{
-        id               = $EventScenarioId
-        commandLine      = "FwDiagnose.exe $($EventArguments -join ' ')"
-        status           = if ($passed) { 'PASS' } else { 'FAIL' }
-        exitCode         = $exitCode
-        stdoutPath       = $stdoutFile
-        jsonPath         = $EventOutputPath
-        validationResult = $valMsg
-        agreementResult  = $agrMsg
-        activeSwitches   = @($activeSwitches)
-        notes            = ($evNotes -join '; ')
-    }
-    $rec | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $artifactDir "$EventScenarioId.result.json") -Encoding utf8NoBOM
-    $null = Update-E2EResultsAndSummary -UpsertRecords @($rec)
-    if (-not $passed) { exit 1 }
-    exit 0
 }
 
 # Core mode
@@ -1842,14 +1385,6 @@ try
     else
     {
         Record-Scenario -Id 'S-M2' -CommandLine 'FwDiagnose.exe -enable/disable-shields-up' -Status 'NOT RUN' -Notes 'A6 not granted'
-    }
-
-    if (-not $AllowA7)
-    {
-        Record-Scenario -Id 'S-EV1' -CommandLine 'FwDiagnose.exe -wfp-events -jsonl' -Status 'NOT RUN' -Notes 'A7 not granted'
-        Record-Scenario -Id 'S-EV2' -CommandLine 'FwDiagnose.exe -tcpip-events -jsonl' -Status 'NOT RUN' -Notes 'A7 not granted'
-        Record-Scenario -Id 'S-EV3' -CommandLine 'FwDiagnose.exe -wfp-events -tcpip-events -json' -Status 'NOT RUN' -Notes 'A7 not granted'
-        Record-Scenario -Id 'S-EV4' -CommandLine 'FwDiagnose.exe -tcpip-events -jsonl' -Status 'NOT RUN' -Notes 'A7 not granted'
     }
 }
 finally

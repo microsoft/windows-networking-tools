@@ -313,232 +313,6 @@ constexpr auto c_shieldsUpChangeOrder = std::to_array<std::wstring_view>(
 constexpr auto c_shieldsUpProfileOrder = std::to_array<std::wstring_view>(
     {L"profile", L"setOutcome", L"observedState", L"observedStateStatus", L"observedMatchesRequest"});
 
-// live event JSON and JSONL object orders
-constexpr auto c_eventCaptureMetadataOrder = std::to_array<std::wstring_view>(
-    {L"startedAt",
-     L"finishedAt",
-     L"stopReason",
-     L"eventCount",
-     L"droppedCount",
-     L"etwLostCount",
-     L"diagnosticCount",
-     L"abandonedOnCloseCount",
-     L"contextCollectedAt"});
-constexpr auto c_eventCommandDataOrder = std::to_array<std::wstring_view>({L"capture", L"events"});
-constexpr auto c_eventCaptureStartedLineOrder = std::to_array<std::wstring_view>(
-    {L"schemaVersion",
-     L"recordType",
-     L"sequence",
-     L"timestamp",
-     L"tool",
-     L"runId",
-     L"requestedCommands",
-     L"verbose",
-     L"contextCollectedAt"});
-constexpr auto c_eventRecordLineOrder =
-    std::to_array<std::wstring_view>({L"schemaVersion", L"recordType", L"sequence", L"timestamp", L"source", L"event"});
-constexpr auto c_eventDiagnosticLineOrder = std::to_array<std::wstring_view>(
-    {L"schemaVersion", L"recordType", L"sequence", L"timestamp", L"source", L"diagnostic"});
-constexpr auto c_eventCaptureFinishedLineOrder = std::to_array<std::wstring_view>(
-    {L"schemaVersion",
-     L"recordType",
-     L"sequence",
-     L"timestamp",
-     L"status",
-     L"stopReason",
-     L"exitCode",
-     L"eventCount",
-     L"droppedCount",
-     L"etwLostCount",
-     L"diagnosticCount",
-     L"abandonedOnCloseCount"});
-constexpr auto c_wfpEventOrder = std::to_array<std::wstring_view>(
-    {L"sequence",
-     L"eventType",
-     L"rawEventType",
-     L"timestamp",
-     L"header",
-     L"details",
-     L"classifyDropContext",
-     L"diagnostics"});
-constexpr auto c_wfpEventHeaderOrder = std::to_array<std::wstring_view>(
-    {L"flags",
-     L"ipVersion",
-     L"addressFamily",
-     L"ipProtocol",
-     L"ipProtocolNumber",
-     L"localAddress",
-     L"remoteAddress",
-     L"localPort",
-     L"remotePort",
-     L"scopeId",
-     L"appId",
-     L"userId",
-     L"packageSid",
-     L"enterpriseId",
-     L"policyFlags",
-     L"effectiveName",
-     L"localInterface"});
-constexpr auto c_wfpUserIdOrder = std::to_array<std::wstring_view>({L"sid", L"accountName", L"domain"});
-constexpr auto c_interfaceAnnotationOrder = std::to_array<std::wstring_view>(
-    {L"kind",
-     L"isIpv6",
-     L"luid",
-     L"index",
-     L"guid",
-     L"ifType",
-     L"ifTypeName",
-     L"tunnelType",
-     L"tunnelTypeName",
-     L"alias",
-     L"description"});
-constexpr auto c_wfpClassifyDropContextOrder = std::to_array<std::wstring_view>(
-    {L"filterId",
-     L"filterName",
-     L"filterDescription",
-     L"invokesCallout",
-     L"calloutKey",
-     L"calloutText",
-     L"layerKey",
-     L"layerName",
-     L"sublayerKey",
-     L"sublayerText",
-     L"contextCollectedAt"});
-constexpr auto c_wfpIkeMmFailureDetailOrder = std::to_array<std::wstring_view>(
-    {L"failureErrorCode",
-     L"failureErrorHex",
-     L"failurePoint",
-     L"flags",
-     L"keyingModuleType",
-     L"mmState",
-     L"saRole",
-     L"mmAuthMethod",
-     L"endCertHash",
-     L"mmId",
-     L"mmFilterId",
-     L"localPrincipalNameForAuth",
-     L"remotePrincipalNameForAuth",
-     L"localPrincipalGroupSids",
-     L"remotePrincipalGroupSids",
-     L"providerContextKey"});
-constexpr auto c_wfpIkeQmFailureDetailOrder = std::to_array<std::wstring_view>(
-    {L"failureErrorCode",
-     L"failureErrorHex",
-     L"failurePoint",
-     L"keyingModuleType",
-     L"qmState",
-     L"saRole",
-     L"saTrafficType",
-     L"qmFilterId",
-     L"mmSaLuid",
-     L"mmProviderContextKey"});
-constexpr auto c_wfpIkeEmFailureDetailOrder = std::to_array<std::wstring_view>(
-    {L"failureErrorCode",
-     L"failureErrorHex",
-     L"failurePoint",
-     L"flags",
-     L"emState",
-     L"saRole",
-     L"emAuthMethod",
-     L"endCertHash",
-     L"mmId",
-     L"qmFilterId",
-     L"localPrincipalNameForAuth",
-     L"remotePrincipalNameForAuth",
-     L"localPrincipalGroupSids",
-     L"remotePrincipalGroupSids",
-     L"saTrafficType"});
-constexpr auto c_wfpClassifyDropMacDetailOrder = std::to_array<std::wstring_view>(
-    {L"localMacAddress",
-     L"remoteMacAddress",
-     L"mediaType",
-     L"ifType",
-     L"etherType",
-     L"ndisPortNumber",
-     L"reserved",
-     L"vlanTag",
-     L"ifLuid",
-     L"filterId",
-     L"layerId",
-     L"reauthReason",
-     L"reauthReasonName",
-     L"originalProfile",
-     L"originalProfileName",
-     L"currentProfile",
-     L"currentProfileName",
-     L"direction",
-     L"isLoopback",
-     L"vSwitchId",
-     L"vSwitchSourcePort",
-     L"vSwitchDestinationPort"});
-constexpr auto c_wfpClassifyDropDetailOrder = std::to_array<std::wstring_view>(
-    {L"filterId",
-     L"layerId",
-     L"reauthReason",
-     L"reauthReasonName",
-     L"originalProfile",
-     L"originalProfileName",
-     L"currentProfile",
-     L"currentProfileName",
-     L"direction",
-     L"isLoopback",
-     L"vSwitchId",
-     L"vSwitchSourcePort",
-     L"vSwitchDestinationPort"});
-constexpr auto c_wfpClassifyAllowDetailOrder = std::to_array<std::wstring_view>(
-    {L"filterId",
-     L"layerId",
-     L"reauthReason",
-     L"reauthReasonName",
-     L"originalProfile",
-     L"originalProfileName",
-     L"currentProfile",
-     L"currentProfileName",
-     L"direction",
-     L"isLoopback"});
-constexpr auto c_wfpIpSecKernelDropDetailOrder = std::to_array<std::wstring_view>(
-    {L"failureStatus", L"failureStatusHex", L"direction", L"spi", L"filterId", L"layerId"});
-constexpr auto c_wfpIpSecDosDropDetailOrder = std::to_array<std::wstring_view>(
-    {L"ipVersion", L"publicHostAddress", L"internalHostAddress", L"failureStatus", L"failureStatusHex", L"direction"});
-constexpr auto c_wfpCapabilityDetailOrder =
-    std::to_array<std::wstring_view>({L"networkCapabilityId", L"networkCapabilityName", L"filterId", L"isLoopback"});
-constexpr auto c_wfpLpmPacketArrivalDetailOrder = std::to_array<std::wstring_view>({L"spi"});
-constexpr auto c_wfpUnknownDetailOrder = std::to_array<std::wstring_view>({L"rawType", L"unsupportedPayload"});
-constexpr auto c_tcpipEventOrder = std::to_array<std::wstring_view>(
-    {L"sequence",
-     L"eventKind",
-     L"providerGuid",
-     L"eventId",
-     L"eventVersion",
-     L"timestamp",
-     L"clockType",
-     L"processId",
-     L"threadId",
-     L"fields",
-     L"diagnostics"});
-constexpr auto c_tcpipCodedFieldOrder = std::to_array<std::wstring_view>({L"state", L"raw", L"code", L"name"});
-constexpr auto c_tcpipValueFieldOrder = std::to_array<std::wstring_view>({L"state", L"raw", L"value"});
-constexpr auto c_tcpipTransportDropFieldsOrder = std::to_array<std::wstring_view>(
-    {L"protocol", L"addressFamily", L"direction", L"localAddress", L"remoteAddress", L"reason"});
-constexpr auto c_tcpipNetworkDropFieldsOrder = std::to_array<std::wstring_view>(
-    {L"protocol",
-     L"addressFamily",
-     L"direction",
-     L"sourceAddress",
-     L"destinationAddress",
-     L"isNonIpPacket",
-     L"reason",
-     L"ifIndex"});
-constexpr auto c_tcpipFramingDropFieldsOrder =
-    std::to_array<std::wstring_view>({L"addressFamily", L"direction", L"interfaceName", L"reason"});
-constexpr auto c_tcpipSecurityEventFieldsOrder = std::to_array<std::wstring_view>(
-    {L"synAttacksDetected",
-     L"reassemblyLimitViolations",
-     L"connectionRateLimitBacklog",
-     L"connectionRateLimitViolations",
-     L"landAttackSegmentsDropped",
-     L"connectionRateLimitDepth"});
-
 constexpr auto c_reportOrder =
     std::to_array<std::wstring_view>({L"schemaVersion", L"run", L"tool", L"results", L"diagnostics"});
 constexpr auto c_runOrder = std::to_array<std::wstring_view>(
@@ -547,17 +321,19 @@ constexpr auto c_resultOrder = std::to_array<std::wstring_view>({L"command", L"s
 constexpr auto c_diagnosticKeys =
     std::to_array<std::wstring_view>({L"code", L"message", L"severity", L"operation", L"subject", L"error"});
 constexpr auto c_friendlyValueOrder = std::to_array<std::wstring_view>({L"friendlyName", L"value"});
-constexpr auto c_propertySubjectKeys = std::to_array<std::wstring_view>({L"store",           L"profile",
-                                                                         L"localProfileSid", L"localUserOwnerSid",
-                                                                         L"packageFullName", L"packageFamilyName",
-                                                                         L"property",        L"sourceProperty",
-                                                                         L"value",           L"ruleCount",
-                                                                         L"coverage",        L"ruleIds",
-                                                                         L"droppedCount",    L"firstDroppedSequenceGap",
-                                                                         L"sessionName",     L"lostCount",
-                                                                         L"source",          L"sid",
-                                                                         L"filterId",        L"sublayerKey",
-                                                                         L"eventId",         L"raw"});
+constexpr auto c_propertySubjectKeys = std::to_array<std::wstring_view>(
+    {L"store",
+     L"profile",
+     L"localProfileSid",
+     L"localUserOwnerSid",
+     L"packageFullName",
+     L"packageFamilyName",
+     L"property",
+     L"sourceProperty",
+     L"value",
+     L"ruleCount",
+     L"coverage",
+     L"ruleIds"});
 
 // how PrettifyJson writes an object kind's members
 enum class KeyLayout : uint8_t
@@ -603,53 +379,16 @@ constexpr JsonObjectKind c_jsonObjectKinds[]{
     {.keys = {L"ruleId", L"targetsLocalUser"}, .order = c_inboundRuleEntryOrder},
     {.keys = {L"ruleId", L"matchIgnoredLocalSubnet"}, .order = c_publicMatchOrder},
     {.keys = {L"icmpTypeCodeConstraints"}, .order = c_ruleContentsOrder},
-    // the -analyze-wfp and live event objects (classifyDropContext comes before unresolved-callout subject,
-    // which is narrowed to its exact 5 keys)
+    // the -analyze-wfp objects
     {.keys = {L"summary", L"collection"}, .order = c_wfpDataOrder},
     {.keys = {L"thirdPartyCalloutCount"}, .order = c_wfpSummaryOrder},
     {.keys = {L"filterId", L"filterKey", L"layerKey"}, .order = c_wfpFilterOrder},
-    {.keys = {L"filterId", L"filterName", L"invokesCallout"}, .order = c_wfpClassifyDropContextOrder},
     {.keys = {L"filterId", L"filterName"}, .order = c_wfpUnresolvedCalloutSubjectOrder, .size = 5},
     {.keys = {L"calloutKey", L"calloutId"}, .order = c_wfpCalloutOrder},
     {.keys = {L"driverName", L"calloutIds"}, .order = c_wfpCalloutDriverGroupOrder},
     {.keys = {L"sublayerKey", L"weight"}, .order = c_wfpSublayerOrder},
     {.keys = {L"providerKey", L"serviceName"}, .order = c_wfpProviderOrder},
     {.keys = {L"objectType"}, .order = c_wfpObjectSubjectOrder},
-    // live event JSON and JSONL objects
-    {.keys = {L"recordType", L"runId"}, .order = c_eventCaptureStartedLineOrder},
-    {.keys = {L"recordType", L"event"}, .order = c_eventRecordLineOrder},
-    {.keys = {L"recordType", L"diagnostic"}, .order = c_eventDiagnosticLineOrder},
-    {.keys = {L"recordType", L"stopReason"}, .order = c_eventCaptureFinishedLineOrder},
-    {.keys = {L"stopReason", L"eventCount"},
-     .order = c_eventCaptureMetadataOrder,
-     .size = 0,
-     .absentKey = L"recordType"},
-    {.keys = {L"capture", L"events"}, .order = c_eventCommandDataOrder, .size = 2},
-    {.keys = {L"eventType", L"rawEventType", L"header"}, .order = c_wfpEventOrder},
-    {.keys = {L"ipVersion", L"ipProtocolNumber", L"policyFlags"}, .order = c_wfpEventHeaderOrder},
-    {.keys = {L"sid", L"accountName", L"domain"}, .order = c_wfpUserIdOrder, .size = 3},
-    {.keys = {L"luid", L"ifTypeName", L"tunnelTypeName"}, .order = c_interfaceAnnotationOrder},
-    {.keys = {L"mmState", L"mmAuthMethod"}, .order = c_wfpIkeMmFailureDetailOrder},
-    {.keys = {L"qmState", L"mmSaLuid"}, .order = c_wfpIkeQmFailureDetailOrder},
-    {.keys = {L"emState", L"emAuthMethod"}, .order = c_wfpIkeEmFailureDetailOrder},
-    {.keys = {L"localMacAddress", L"etherType"}, .order = c_wfpClassifyDropMacDetailOrder},
-    {.keys = {L"filterId", L"reauthReason", L"vSwitchId"}, .order = c_wfpClassifyDropDetailOrder},
-    {.keys = {L"filterId", L"reauthReason", L"isLoopback"},
-     .order = c_wfpClassifyAllowDetailOrder,
-     .size = 0,
-     .absentKey = L"vSwitchId"},
-    {.keys = {L"failureStatus", L"spi", L"filterId"}, .order = c_wfpIpSecKernelDropDetailOrder},
-    {.keys = {L"publicHostAddress", L"internalHostAddress"}, .order = c_wfpIpSecDosDropDetailOrder},
-    {.keys = {L"networkCapabilityId", L"filterId"}, .order = c_wfpCapabilityDetailOrder},
-    {.keys = {L"spi"}, .order = c_wfpLpmPacketArrivalDetailOrder, .size = 1},
-    {.keys = {L"rawType", L"unsupportedPayload"}, .order = c_wfpUnknownDetailOrder, .size = 2},
-    {.keys = {L"eventKind", L"providerGuid", L"fields"}, .order = c_tcpipEventOrder},
-    {.keys = {L"state", L"raw", L"code"}, .order = c_tcpipCodedFieldOrder, .size = 4},
-    {.keys = {L"state", L"raw", L"value"}, .order = c_tcpipValueFieldOrder, .size = 3},
-    {.keys = {L"localAddress", L"remoteAddress", L"reason"}, .order = c_tcpipTransportDropFieldsOrder},
-    {.keys = {L"sourceAddress", L"destinationAddress", L"isNonIpPacket"}, .order = c_tcpipNetworkDropFieldsOrder},
-    {.keys = {L"addressFamily", L"interfaceName", L"reason"}, .order = c_tcpipFramingDropFieldsOrder},
-    {.keys = {L"synAttacksDetected", L"landAttackSegmentsDropped"}, .order = c_tcpipSecurityEventFieldsOrder},
     // the shields_up_change data, its change, and the change's profile entries
     {.keys = {L"firewallProfiles", L"change"}, .order = c_shieldsUpDataOrder},
     {.keys = {L"requestedState"}, .order = c_shieldsUpChangeOrder},
@@ -837,80 +576,6 @@ PrettifyJsonImpl(const IJsonValue& value, size_t depth)
 	return text;
 }
 
-std::wstring
-SerializeCompactJsonImpl(const IJsonValue& value)
-{
-	if (value.ValueType() == JsonValueType::Object)
-	{
-		const auto object = value.GetObject();
-		if (object.Size() == 0)
-		{
-			return L"{}";
-		}
-
-		const auto* kind = FindJsonObjectKind(object);
-		CheckJsonKeyOrder(object, kind);
-
-		std::wstring text = L"{";
-		uint32_t index = 0;
-		const auto append = [&](std::wstring_view key, const IJsonValue& member)
-		{
-			if (index > 0)
-			{
-				text += L',';
-			}
-			++index;
-			text += std::wstring(String(key).Stringify()) + L":" + SerializeCompactJsonImpl(member);
-		};
-
-		const auto fieldOrder = (kind && (kind->layout == KeyLayout::Lines || kind->layout == KeyLayout::Inline))
-		                            ? kind->order
-		                            : std::span<const std::wstring_view>{};
-
-		for (const auto key : fieldOrder)
-		{
-			if (object.HasKey(key))
-			{
-				append(key, object.GetNamedValue(key));
-			}
-		}
-
-		for (const auto& entry : object)
-		{
-			if (std::ranges::find(fieldOrder, std::wstring_view(entry.Key())) == fieldOrder.end())
-			{
-				append(entry.Key(), entry.Value());
-			}
-		}
-
-		text += L'}';
-		return text;
-	}
-
-	if (value.ValueType() == JsonValueType::Array)
-	{
-		const auto array = value.GetArray();
-		if (array.Size() == 0)
-		{
-			return L"[]";
-		}
-
-		std::wstring text = L"[";
-		for (uint32_t index = 0; index < array.Size(); ++index)
-		{
-			if (index > 0)
-			{
-				text += L',';
-			}
-			text += SerializeCompactJsonImpl(array.GetAt(index));
-		}
-		text += L']';
-		return text;
-	}
-
-	return std::wstring(value.Stringify());
-}
-
 std::optional<JsonCommand>
 ParseJsonCommand(PCWSTR argument)
 {
@@ -932,7 +597,6 @@ ParseJsonCommand(PCWSTR argument)
 struct JsonRequest
 {
 	std::vector<JsonCommand> requested;
-	JsonCommandFamily family = JsonCommandFamily::Report;
 	bool verbose = false;
 };
 
@@ -941,8 +605,6 @@ JsonRequest
 ParseJsonRequest(const std::vector<PCWSTR>& arguments)
 {
 	JsonRequest request;
-	bool sawReport = false;
-	bool sawEventCapture = false;
 	for (const auto* argument : arguments)
 	{
 		if (_wcsicmp(argument, L"-verbose") == 0)
@@ -955,33 +617,13 @@ ParseJsonRequest(const std::vector<PCWSTR>& arguments)
 		THROW_HR_IF_MSG(
 		    E_INVALIDARG,
 		    !command.has_value(),
-		    "-json supports -analyze-rules, -clean-rules, -list-app-packages, -analyze-wfp, Shields Up, -wfp-events, "
-		    "and -tcpip-events commands (plus -verbose).");
+		    "-json supports -analyze-rules, -clean-rules, -list-app-packages, -analyze-wfp, and Shields Up commands "
+		    "(plus -verbose).");
 
-		const auto family = Traits(*command).family;
-		if (family == JsonCommandFamily::EventCapture)
-		{
-			sawEventCapture = true;
-			// deduplicate repeated event-capture commands in first-seen order
-			if (std::ranges::find(request.requested, *command) == request.requested.end())
-			{
-				request.requested.push_back(*command);
-			}
-		}
-		else
-		{
-			sawReport = true;
-			request.requested.push_back(*command);
-		}
+		request.requested.push_back(*command);
 	}
 
 	THROW_HR_IF_MSG(E_INVALIDARG, request.requested.empty(), "-json requires a supported report command.");
-	THROW_HR_IF_MSG(
-	    E_INVALIDARG,
-	    sawReport && sawEventCapture,
-	    "-json cannot combine live event commands (-wfp-events, -tcpip-events) with report commands.");
-
-	request.family = sawEventCapture ? JsonCommandFamily::EventCapture : JsonCommandFamily::Report;
 
 	for (size_t index = 0; index < std::size(c_jsonCommands); ++index)
 	{
@@ -996,34 +638,6 @@ ParseJsonRequest(const std::vector<PCWSTR>& arguments)
 	return request;
 }
 
-JsonRequest
-ParseEventJsonLinesRequest(const std::vector<PCWSTR>& arguments)
-{
-	JsonRequest request;
-	request.family = JsonCommandFamily::EventCapture;
-	for (const auto* argument : arguments)
-	{
-		if (_wcsicmp(argument, L"-verbose") == 0)
-		{
-			request.verbose = true;
-			continue;
-		}
-
-		const auto command = ParseJsonCommand(argument);
-		THROW_HR_IF_MSG(
-		    E_INVALIDARG,
-		    !command.has_value() || Traits(*command).family != JsonCommandFamily::EventCapture,
-		    "-jsonl supports only -wfp-events and -tcpip-events (plus -verbose).");
-		if (std::ranges::find(request.requested, *command) == request.requested.end())
-		{
-			request.requested.push_back(*command);
-		}
-	}
-
-	THROW_HR_IF_MSG(E_INVALIDARG, request.requested.empty(), "-jsonl requires -wfp-events and/or -tcpip-events.");
-	return request;
-}
-
 } // namespace
 
 namespace ProfileJsonReportInternal
@@ -1034,20 +648,10 @@ PrettifyJson(const IJsonValue& value, size_t depth)
 	return PrettifyJsonImpl(value, depth);
 }
 
-std::wstring
-SerializeCompactJson(const IJsonValue& value)
-{
-	return SerializeCompactJsonImpl(value);
-}
-
 void
 JsonReport::Open(PCWSTR path, const std::vector<PCWSTR>& arguments)
 {
-	auto [requested, family, verbose] = ParseJsonRequest(arguments);
-	THROW_HR_IF_MSG(
-	    E_INVALIDARG,
-	    family != JsonCommandFamily::Report,
-	    "Live event commands must use EventJsonSpoolSession instead of JsonReport.");
+	auto [requested, verbose] = ParseJsonRequest(arguments);
 
 	// the report is built in locals and published only when complete, so a failure leaves no report open
 	wil::unique_hfile output{
@@ -1167,18 +771,6 @@ void
 ValidateProfileJsonArguments(const std::vector<PCWSTR>& arguments)
 {
 	static_cast<void>(ParseJsonRequest(arguments));
-}
-
-void
-ValidateEventJsonLinesArguments(const std::vector<PCWSTR>& arguments)
-{
-	static_cast<void>(ParseEventJsonLinesRequest(arguments));
-}
-
-bool
-IsEventCaptureJsonRequest(const std::vector<PCWSTR>& arguments)
-{
-	return ParseJsonRequest(arguments).family == JsonCommandFamily::EventCapture;
 }
 
 void

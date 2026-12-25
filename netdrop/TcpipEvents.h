@@ -32,7 +32,7 @@ inline constexpr uint16_t c_tcpipEventIdGlobalReassemblyLimitViolation = 1056;
 inline constexpr uint16_t c_tcpipEventIdGlobalConnectionRateLimitViolation = 1057;
 inline constexpr uint16_t c_tcpipEventIdGlobalLandAttackSegmentDrop = 1058;
 inline constexpr uint16_t c_tcpipEventIdGlobalSynAttackExit = 1063;
-inline constexpr PCWSTR c_tcpipTraceSessionName = L"FwDiagnose-TCPIP";
+inline constexpr PCWSTR c_tcpipTraceSessionName = L"NetDrop-TCPIP";
 
 struct TcpipEventMetadata
 {
@@ -75,14 +75,14 @@ using TcpipEventsLostQueryFn = std::function<std::optional<ULONG>(PCWSTR)>;
 
 void
 EmitTcpipEventsLostDiagnosticIfAny(
-    EventSink& sink, PCWSTR sessionName, const TcpipEventsLostQueryFn& queryFn = QueryTcpipSessionEventsLost) noexcept;
+    const EventSink& sink, PCWSTR sessionName, const TcpipEventsLostQueryFn& queryFn = QueryTcpipSessionEventsLost) noexcept;
 
 class TcpipEventSubscription
 {
   public:
 	using Callback = std::function<void(const EVENT_RECORD&, const EtwClockReference&)>;
 
-	TcpipEventSubscription() = default;
+	TcpipEventSubscription();
 	~TcpipEventSubscription() noexcept;
 
 	TcpipEventSubscription(const TcpipEventSubscription&) = delete;

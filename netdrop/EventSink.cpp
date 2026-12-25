@@ -11,8 +11,7 @@
 #include <wil/result.h>
 #include <wil/stl.h>
 
-#include "FirewallRules.h"
-#include "FwDiagnose.h"
+#include "NetDrop.h"
 #include "WfpEvents.h"
 
 namespace
@@ -49,25 +48,25 @@ RenderEventDiagnosticConsole(const EventDiagnostic& diagnostic)
 {
 	if (!diagnostic.message.empty())
 	{
-		return wil::str_printf<std::wstring>(L"[FwDiagnose] %ls\n", diagnostic.message.c_str());
+		return wil::str_printf<std::wstring>(L"[NetDrop] %ls\n", diagnostic.message.c_str());
 	}
 
 	switch (diagnostic.code)
 	{
 	case EventDiagnosticCode::EventsDropped:
 		return wil::str_printf<std::wstring>(
-		    L"[FwDiagnose] Dropped %llu event(s) because the event queue was full\n",
+		    L"[NetDrop] Dropped %llu event(s) because the event queue was full\n",
 		    diagnostic.count);
 	case EventDiagnosticCode::EtwEventsLost:
-		return wil::str_printf<std::wstring>(L"[FwDiagnose] ETW session lost %llu event(s)\n", diagnostic.count);
+		return wil::str_printf<std::wstring>(L"[NetDrop] ETW session lost %llu event(s)\n", diagnostic.count);
 	case EventDiagnosticCode::WriterFailed:
 		return wil::str_printf<std::wstring>(
-		    L"[FwDiagnose] Event writer failed (0x%08lx)\n",
+		    L"[NetDrop] Event writer failed (0x%08lx)\n",
 		    static_cast<unsigned long>(diagnostic.error));
 	case EventDiagnosticCode::CaptureCallbackError:
 	default:
 		return wil::str_printf<std::wstring>(
-		    L"[FwDiagnose] Capture callback error (0x%08lx)\n",
+		    L"[NetDrop] Capture callback error (0x%08lx)\n",
 		    static_cast<unsigned long>(diagnostic.error));
 	}
 }
@@ -799,12 +798,12 @@ void
 ListenForWfpNetEvents()
 {
 	// verify has admin access
-	if (!HasFirewallAdminAccess())
+	if (!HasWfpAdminAccess())
 	{
 		std::printf(
 		    "  %ls failed (0x%08X): administrative privileges required - try running from an elevated Administrator "
 		    "command prompt.\n",
-		    c_firewallAdminAccessOperation,
+		    c_wfpAdminAccessOperation,
 		    static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)));
 		THROW_WIN32(ERROR_ACCESS_DENIED);
 	}

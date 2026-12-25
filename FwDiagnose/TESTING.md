@@ -13,7 +13,6 @@ msbuild WindowsNetworkingTools.sln /m /p:Configuration=Debug /p:Platform=x64
 .\x64\Debug\NormalizedStringTests.exe
 .\x64\Debug\FirewallRulePrintTests.exe
 .\x64\Debug\ProfileJsonReportTests.exe
-.\x64\Debug\EventPrintTests.exe
 ```
 
 Each executable exits `0` when all checks pass (`NormalizedStringTests` takes about a minute in Debug).
@@ -29,7 +28,7 @@ pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1
 # Validate against another architecture's test executable
 pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -TestExe .\ARM64\Debug\ProfileJsonReportTests.exe
 
-# Validate real -json reports (and optional -jsonl streams) without running unit tests or mutations
+# Validate real -json reports without running unit tests or mutations
 pwsh -NoProfile -File FwDiagnose\tests\Test-FwDiagnoseJsonSchemas.ps1 -ReportsOnly -ReportPath <file-or-folder>
 
 # Black-box self-test for the validator itself
@@ -49,7 +48,7 @@ Do not run mutating commands (`-clean-rules`, `-enable-shields-up`, `-disable-sh
 
 ## End-to-end VM harness
 
-`tests\e2e\` contains the Hyper-V end-to-end harness for running live mutating and event-capture scenarios against a dedicated, disposable test VM with checkpoint restore:
+`tests\e2e\` contains the Hyper-V end-to-end harness for running live mutating scenarios against a dedicated, disposable test VM with checkpoint restore:
 
 - **Non-mutating host self-test** (safe on a dev machine after building `tests\e2e\FwRuleFixture\New-FwRuleAtSchemaVersion.vcxproj`):
   ```powershell

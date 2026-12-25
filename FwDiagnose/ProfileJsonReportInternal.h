@@ -188,19 +188,11 @@ enum class ResultStatusRule : uint8_t
 	Recorded
 };
 
-// the two command families supported under -json; they cannot be mixed in one run
-enum class JsonCommandFamily : uint8_t
-{
-	Report,
-	EventCapture
-};
-
 struct JsonCommandTraits
 {
 	PCWSTR name;
 	// the command-line argument; nullptr for Shields Up, whose arguments IsShieldsCommand matches
 	PCWSTR argument;
-	JsonCommandFamily family;
 	ResultData data;
 	ResultStatusRule statusRule;
 	// the data member that holds the command's app-package inventory, or nullptr
@@ -219,7 +211,6 @@ inline constexpr PCSTR c_packageCommandExclusive =
 inline constexpr JsonCommandTraits c_jsonCommands[]{
     {.name = L"analyze_rules",
      .argument = L"-analyze-rules",
-     .family = JsonCommandFamily::Report,
      .data = ResultData::ProfilesAndStores,
      .statusRule = ResultStatusRule::CollectedData,
      .inventoryKey = nullptr,
@@ -227,7 +218,6 @@ inline constexpr JsonCommandTraits c_jsonCommands[]{
      .exclusiveMessage = nullptr},
     {.name = L"clean_rules",
      .argument = L"-clean-rules",
-     .family = JsonCommandFamily::Report,
      .data = ResultData::ProfilesAndStores,
      .statusRule = ResultStatusRule::CollectedData,
      .inventoryKey = nullptr,
@@ -235,7 +225,6 @@ inline constexpr JsonCommandTraits c_jsonCommands[]{
      .exclusiveMessage = nullptr},
     {.name = L"list_app_packages",
      .argument = L"-list-app-packages",
-     .family = JsonCommandFamily::Report,
      .data = ResultData::None,
      .statusRule = ResultStatusRule::Recorded,
      .inventoryKey = L"inventory",
@@ -243,7 +232,6 @@ inline constexpr JsonCommandTraits c_jsonCommands[]{
      .exclusiveMessage = c_packageCommandExclusive},
     {.name = L"analyze_wfp",
      .argument = L"-analyze-wfp",
-     .family = JsonCommandFamily::Report,
      .data = ResultData::None,
      .statusRule = ResultStatusRule::Recorded,
      .inventoryKey = nullptr,
@@ -251,35 +239,15 @@ inline constexpr JsonCommandTraits c_jsonCommands[]{
      .exclusiveMessage = "-analyze-wfp JSON cannot be combined with another report command."},
     {.name = L"shields_up_change",
      .argument = nullptr,
-     .family = JsonCommandFamily::Report,
      .data = ResultData::Profiles,
      .statusRule = ResultStatusRule::Recorded,
      .inventoryKey = nullptr,
      .completingMember = L"change",
-     .exclusiveMessage = nullptr},
-    {.name = L"wfp_events",
-     .argument = L"-wfp-events",
-     .family = JsonCommandFamily::EventCapture,
-     .data = ResultData::None,
-     .statusRule = ResultStatusRule::Recorded,
-     .inventoryKey = nullptr,
-     .completingMember = L"capture",
-     .exclusiveMessage = nullptr},
-    {.name = L"tcpip_events",
-     .argument = L"-tcpip-events",
-     .family = JsonCommandFamily::EventCapture,
-     .data = ResultData::None,
-     .statusRule = ResultStatusRule::Recorded,
-     .inventoryKey = nullptr,
-     .completingMember = L"capture",
      .exclusiveMessage = nullptr}};
-static_assert(std::size(c_jsonCommands) == static_cast<size_t>(JsonCommand::TcpipEvents) + 1);
+static_assert(std::size(c_jsonCommands) == static_cast<size_t>(JsonCommand::ShieldsUpChange) + 1);
 
 std::wstring
 PrettifyJson(const IJsonValue& value, size_t depth = 0);
-
-std::wstring
-SerializeCompactJson(const IJsonValue& value);
 
 inline const JsonCommandTraits&
 Traits(JsonCommand command) noexcept

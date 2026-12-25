@@ -2378,8 +2378,7 @@ details::PrintHexBinary(_TDH_OUT_TYPE propertyOutType, const BYTE* propertyBuffe
         }
         else
         {
-            DebugBreak();
-            THROW_LAST_ERROR();
+            THROW_WIN32(::WSAGetLastError());
         }
     }
     else

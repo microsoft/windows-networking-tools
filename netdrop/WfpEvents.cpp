@@ -16,10 +16,12 @@
 
 #include <fwpmu.h>
 
-#include "FirewallRules.h"
+#include "ctWfpLayerNames.hpp"
+
 #include "IpProperties.h"
-#include "WfpCounters.h"
+#include "NetDrop.h"
 #include "WfpEvents.h"
+#include "WfpLookup.h"
 
 #include <wil/stl.h>
 #include <wil/network.h>
@@ -2308,8 +2310,8 @@ CaptureWfpClassifyDropContext(UINT64 filterId)
 
 	try
 	{
-		const auto& found_filter = FindFilterByFilterId(filterId);
-		context.filterName = found_filter.name.value;
+		const auto found_filter = FindFilterByFilterId(filterId);
+		context.filterName = found_filter.name;
 		context.filterDescription = found_filter.description;
 		context.invokesCallout = found_filter.InvokesCallout();
 		if (context.invokesCallout)
@@ -2318,12 +2320,12 @@ CaptureWfpClassifyDropContext(UINT64 filterId)
 			context.calloutText = PrintCallout(found_filter.action_type.calloutKey);
 		}
 		context.layerKey = found_filter.layerKey;
-		context.layerName = FwpmLayerToString(found_filter.layerKey);
+		context.layerName = ctl::wfp::LayerToString(found_filter.layerKey);
 		context.sublayerKey = found_filter.subLayerKey;
 
 		try
 		{
-			const auto& found_sublayer = FindSublayer(found_filter.subLayerKey);
+			const auto found_sublayer = FindSublayer(found_filter.subLayerKey);
 			context.sublayerText = SublayerToSimpleString(found_sublayer);
 		}
 		catch (const std::exception& ex)
@@ -2451,9 +2453,6 @@ WfpEventSubscription::Start(Callback callback) noexcept
 
 	try
 	{
-		// sort filters by filter id for fast lookup
-		SortFilterDetailsByFilterId();
-
 		FWPM_NET_EVENT_SUBSCRIPTION0 subscription_info{};
 		const HRESULT guidHr = CoCreateGuid(&subscription_info.sessionKey);
 		if (FAILED(guidHr))

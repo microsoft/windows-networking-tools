@@ -19,7 +19,7 @@ Purpose:
         the run's test group and classifying Windows 11 lazy AppXSVC per-user inbox additions separately.
       - Get-ShieldsUpBaseline & Restore-ShieldsUpBaseline: INetFwPolicy2 BlockAllInboundTraffic state capture and
         mutating restore.
-      - Merge-E2EResultsAndSummary: upserts scenario records into results.json (Core first, S-EV1..S-EV4 after)
+      - Merge-E2EResultsAndSummary: upserts scenario records into results.json in canonical Core order
         and regenerates summary.md with cleanup status when cleanup.json exists.
       - New-E2EManifestApprovals: builds the A2..A8 approvals manifest preserving any caller-supplied dates.
 
@@ -553,19 +553,6 @@ function New-E2ERuleFixtureSpec
         localPorts       = @{ ranges = @(45151) }
     })
 
-    # 9. Block rule for S-EV1 / S-EV2 traffic tests on isolated port 45678
-    $rules.Add([ordered]@{
-        idSuffix    = 'ev-block-udp'
-        schemaVersion = '2.33'
-        name        = "FwdE2E-$RunGuid-EventBlockUdp45678"
-        profiles    = 'all'
-        direction   = 'in'
-        action      = 'block'
-        active      = $true
-        protocol    = 'udp'
-        localPorts  = @{ ranges = @(45678) }
-    })
-
     return [ordered]@{
         runGuid = $RunGuid
         group   = "FwDiagnoseE2E-$RunGuid"
@@ -905,8 +892,7 @@ function Compare-ConsoleJson
         [AllowEmptyString()]
         [string]$ConsoleText,
         [object]$ReportJson,
-        [object[]]$JsonLinesRecords = @(),
-        [ValidateSet('analyze_rules', 'clean_rules', 'list_app_packages', 'analyze_wfp', 'shields_up_change', 'wfp_events', 'tcpip_events')]
+        [ValidateSet('analyze_rules', 'clean_rules', 'list_app_packages', 'analyze_wfp', 'shields_up_change')]
         [Parameter(Mandatory)]
         [string]$Command
     )
@@ -915,42 +901,6 @@ function Compare-ConsoleJson
     $addMismatch = {
         param([string]$Field, $Expected, $Actual)
         $mismatches.Add("$Field : console=$Actual json=$Expected")
-    }
-
-    if ($Command -eq 'wfp_events' -or $Command -eq 'tcpip_events')
-    {
-        $jsonCount = 0
-        if ($null -ne $ReportJson)
-        {
-            $res = @($ReportJson.results | Where-Object { $_.command -eq $Command }) | Select-Object -First 1
-            if ($null -eq $res)
-            {
-                $mismatches.Add("Missing $Command result in JSON report.")
-                return [pscustomobject]@{ Passed = $false; Mismatches = @($mismatches) }
-            }
-            $jsonCount = @($res.data.events).Count
-        }
-        elseif ($JsonLinesRecords.Count -gt 0)
-        {
-            $jsonCount = @($JsonLinesRecords | Where-Object { $_.recordType -eq 'event' -and $_.source -eq $Command }).Count
-        }
-        else
-        {
-            $mismatches.Add("Either ReportJson or JsonLinesRecords must be supplied for $Command.")
-            return [pscustomobject]@{ Passed = $false; Mismatches = @($mismatches) }
-        }
-
-        if ($Command -eq 'wfp_events')
-        {
-            $consoleCount = ([regex]::Matches($ConsoleText, '(?m)^\s+- Type:\s+\S+')).Count
-            if ($consoleCount -ne $jsonCount) { & $addMismatch 'wfp_events.eventCount' $jsonCount $consoleCount }
-        }
-        else
-        {
-            $consoleCount = ([regex]::Matches($ConsoleText, '(?m)^\*\* Tcpip(TransportPacketDrops|NetworkPacketDrops|FramingPacketDrops|SecurityEvent) \*\*')).Count
-            if ($consoleCount -ne $jsonCount) { & $addMismatch 'tcpip_events.eventCount' $jsonCount $consoleCount }
-        }
-        return [pscustomobject]@{ Passed = ($mismatches.Count -eq 0); Mismatches = @($mismatches) }
     }
 
     if ($null -eq $ReportJson)
@@ -1449,7 +1399,7 @@ function Merge-E2EResultsAndSummary
         }
     }
 
-    # Preserve Core scenarios in canonical order (F-AC before S-R1/S-M1) followed by S-EV1..S-EV4 in numeric order
+    # Preserve Core scenarios in canonical order (F-AC before S-R1/S-M1)
     $coreRankMap = @{
         'WOW64-x64'         = 10
         'WOW64-x86'         = 20
@@ -1471,25 +1421,16 @@ function Merge-E2EResultsAndSummary
         'S-M2'              = 150
     }
     $coreRecords = [System.Collections.Generic.List[object]]::new()
-    $evRecords = [System.Collections.Generic.List[object]]::new()
     $coreIndex = 0
     foreach ($item in $mergedList)
     {
-        if ([string]$item.id -match '^S-EV(\d+)$')
-        {
-            $evRecords.Add([pscustomobject]@{ Order = [int]$Matches[1]; Record = $item })
-        }
-        else
-        {
-            $idKey = [string]$item.id
-            $rank = if ($coreRankMap.ContainsKey($idKey)) { $coreRankMap[$idKey] } else { 1000 }
-            $coreRecords.Add([pscustomobject]@{ Rank = $rank; Index = $coreIndex; Record = $item })
-            $coreIndex++
-        }
+        $idKey = [string]$item.id
+        $rank = if ($coreRankMap.ContainsKey($idKey)) { $coreRankMap[$idKey] } else { 1000 }
+        $coreRecords.Add([pscustomobject]@{ Rank = $rank; Index = $coreIndex; Record = $item })
+        $coreIndex++
     }
     $ordered = [System.Collections.Generic.List[object]]::new()
     foreach ($c in ($coreRecords | Sort-Object Rank, Index)) { $ordered.Add($c.Record) }
-    foreach ($e in ($evRecords | Sort-Object Order)) { $ordered.Add($e.Record) }
 
     ConvertTo-Json -InputObject @($ordered) -Depth 10 | Set-Content -LiteralPath $resultsPath -Encoding utf8NoBOM
 

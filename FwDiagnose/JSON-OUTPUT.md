@@ -1,6 +1,6 @@
 # FwDiagnose JSON output
 
-This document describes the behavioral contract behind FwDiagnose's structured output (`-json` reports and `-jsonl` live event streams) that JSON Schema alone cannot express. For command-line options, combinations, and file lifecycle (including live-event spool-and-assemble), see [COMMAND-LINE.md](COMMAND-LINE.md#output-modifiers). For authoritative field-level shapes, see [`schemas\`](schemas).
+This document describes the behavioral contract behind FwDiagnose's structured `-json` report output that JSON Schema alone cannot express. For command-line options, combinations, and file lifecycle, see [COMMAND-LINE.md](COMMAND-LINE.md#output-modifiers). For authoritative field-level shapes, see [`schemas\`](schemas). (Live WFP and TCP/IP packet-drop event JSON/JSONL schemas live under [`..\NetDrop\schemas\`](../NetDrop/schemas).)
 
 ## Schemas
 
@@ -9,15 +9,12 @@ All schemas use JSON Schema Draft 2020-12 and `schemaVersion: "1.0"`. `schemaVer
 | Schema file | Scope |
 |---|---|
 | `schemas\fwdiagnose-report.schema.json` | Root `-json` report envelope (`run`, `results[]`, `diagnostics[]`) |
-| `schemas\fwdiagnose-events-line.schema.json` | Root `-jsonl` line envelope (`capture_started`, `event`, `diagnostic`, `capture_finished`) |
-| `schemas\common.schema.json` | Shared definitions (statuses, diagnostics, error codes, rule entries, profiles, event metadata) |
+| `schemas\common.schema.json` | Shared definitions (statuses, diagnostics, error codes, rule entries, profiles) |
 | `schemas\analyze-rules.schema.json` | `-analyze-rules` (`analyze_rules`) `data` |
 | `schemas\clean-rules.schema.json` | `-clean-rules` (`clean_rules`) `data` |
 | `schemas\list-app-packages.schema.json` | `-list-app-packages` (`list_app_packages`) `data` |
 | `schemas\analyze-wfp.schema.json` | `-analyze-wfp` (`analyze_wfp`) `data` |
 | `schemas\shields-up-change.schema.json` | `-enable-shields-up` / `-disable-shields-up` (`shields_up_change`) `data` |
-| `schemas\wfp-events.schema.json` | `-wfp-events` (`wfp_events`) `data` and event records |
-| `schemas\tcpip-events.schema.json` | `-tcpip-events` (`tcpip_events`) `data` and event records |
 
 `-remove-callouts` and `-signal-restore-callouts` do not produce JSON.
 
