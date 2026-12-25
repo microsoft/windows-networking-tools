@@ -1,0 +1,412 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/fwdiagnose-report.schema.json",
+  "title": "FwDiagnose JSON report",
+  "description": "The report FwDiagnose writes with -json <path>, schemaVersion 1.0. The envelope (run, results, diagnostics) is defined here; each command's data is defined in its command file. Not encoded, and checked by the tests instead: count-equals-length rules, how a result's status is derived, and key order. That each results[].command is one of run.requestedCommands is checked by tests\\Test-FwDiagnoseJsonSchemas.ps1.",
+  "$ref": "#/$defs/envelopeReport",
+  "allOf": [
+    {
+      "properties": {
+        "results": {
+          "items": {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "analyze_rules"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "analyze-rules.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "clean_rules"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "clean-rules.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "list_app_packages"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "list-app-packages.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "analyze_wfp"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "analyze-wfp.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "shields_up_change"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "shields-up-change.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "description": "A result that ended without its main data member is not completed; the rule is in each command file.",
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "list_app_packages"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "list-app-packages.schema.json#/$defs/resultStatus"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "analyze_wfp"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "analyze-wfp.schema.json#/$defs/resultStatus"
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "shields_up_change"
+                    }
+                  }
+                },
+                "then": {
+                  "$ref": "shields-up-change.schema.json#/$defs/resultStatus"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "description": "Verbosity: each command file's verbose overlay requires its verbose-only keys in a -verbose report, and its summary overlay forbids them otherwise.",
+      "if": {
+        "properties": {
+          "run": {
+            "properties": {
+              "verbose": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "results": {
+            "items": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-rules.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "clean_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "clean-rules.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_wfp"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-wfp.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "list_app_packages"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "list-app-packages.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "shields_up_change"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "shields-up-change.schema.json#/$defs/verbose"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "results": {
+            "items": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-rules.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "clean_rules"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "clean-rules.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "analyze_wfp"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "analyze-wfp.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "list_app_packages"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "list-app-packages.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "shields_up_change"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "shields-up-change.schema.json#/$defs/summary"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "commandName": {
+      "enum": [
+        "analyze_rules",
+        "clean_rules",
+        "list_app_packages",
+        "analyze_wfp",
+        "shields_up_change"
+      ]
+    },
+    "completionStatus": {
+      "description": "interrupted is not written by schemaVersion 1.0.",
+      "enum": [
+        "completed",
+        "partial",
+        "failed"
+      ]
+    },
+    "run": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "startedAt": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "finishedAt": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "requestedCommands": {
+          "description": "In command-line order; a command given twice is listed twice.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/commandName"
+          }
+        },
+        "verbose": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/completionStatus"
+        },
+        "exitCode": {
+          "$ref": "common.schema.json#/$defs/int32"
+        }
+      },
+      "required": [
+        "id",
+        "startedAt",
+        "finishedAt",
+        "requestedCommands",
+        "verbose",
+        "status",
+        "exitCode"
+      ],
+      "additionalProperties": false
+    },
+    "resultEnvelope": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/commandName"
+        },
+        "status": {
+          "$ref": "#/$defs/completionStatus"
+        },
+        "data": {
+          "type": "object"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "command",
+        "status",
+        "data",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    },
+    "envelopeReport": {
+      "description": "The envelope alone, without command data. Validates any report at the envelope level.",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "tool": {
+          "const": "FwDiagnose"
+        },
+        "run": {
+          "$ref": "#/$defs/run"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resultEnvelope"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "tool",
+        "run",
+        "results",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
