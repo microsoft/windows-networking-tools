@@ -593,11 +593,11 @@
       ]
     },
     {
-      "id": "common:diagnostic.allOf.3.then.operation=LoadLibraryW",
+      "id": "common:diagnostic.allOf.3.then.operation=LoadLibraryExW",
       "schemaLocation": "common.schema.json#/$defs/diagnostic/allOf/3/then/properties/operation",
       "command": "analyze_rules",
       "instancePath": "/results/*/data/stores/*/diagnostics/*/operation",
-      "equals": "LoadLibraryW",
+      "equals": "LoadLibraryExW",
       "where": [
         {
           "path": "../code",

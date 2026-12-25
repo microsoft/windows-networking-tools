@@ -788,6 +788,18 @@ FindAppContainer(PCWSTR package_sid, const NormalizedString& package_family_name
 }
 
 AppContainerCoverage
+ResolveAppContainerCoverageForMachine(
+    bool IsWow64Process2Succeeded, USHORT processMachine, USHORT nativeMachine) noexcept
+{
+	if (IsWow64Process2Succeeded && processMachine == IMAGE_FILE_MACHINE_UNKNOWN &&
+	    nativeMachine == IMAGE_FILE_MACHINE_AMD64)
+	{
+		return AppContainerCoverage::Complete;
+	}
+	return AppContainerCoverage::Unresolved;
+}
+
+AppContainerCoverage
 GetAppContainerCoverage(HRESULT& error) noexcept
 {
 	static bool probed = false;
@@ -796,9 +808,11 @@ GetAppContainerCoverage(HRESULT& error) noexcept
 	if (!probed)
 	{
 		probed = true;
-		// Per decision 03-3Q7, coverage remains Unresolved (report-only, no API error) until VM fixture F-AC
-		// proves NetworkIsolationEnumAppContainers enumerates AppContainers of logged-off users on each platform.
-		cachedCoverage = AppContainerCoverage::Unresolved;
+		USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		const bool IsWow64Process2Succeeded =
+		    IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) != FALSE;
+		cachedCoverage = ResolveAppContainerCoverageForMachine(IsWow64Process2Succeeded, processMachine, nativeMachine);
 		cachedError = S_OK;
 	}
 	error = cachedError;

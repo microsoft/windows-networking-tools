@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #include <cstdint>
+#include <format>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -918,8 +919,9 @@ CaptureWfpEventHeader(const FWPM_NET_EVENT5& net_event)
 				}
 				else
 				{
-					// should never happen
-					FAIL_FAST();
+					// unexpected first-call success with 0-byte buffers
+					header.userLookupError = E_UNEXPECTED;
+					header.userLookupFailedFirstCall = true;
 				}
 			}
 		}
@@ -973,14 +975,19 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 	std::wstring result;
 
 	// TimeStamp
-	SYSTEMTIME system_time;
-	FAIL_FAST_IF_WIN32_BOOL_FALSE(FileTimeToSystemTime(&header.timeStamp, &system_time));
-	SYSTEMTIME local_time;
-	FAIL_FAST_IF_WIN32_BOOL_FALSE(SystemTimeToTzSpecificLocalTime(nullptr, &system_time, &local_time));
-
-	result += L"  - TimeStamp: " + std::to_wstring(local_time.wMonth) + L"/" + std::to_wstring(local_time.wDay) + L"/" +
-	          std::to_wstring(local_time.wYear) + L"  " + std::to_wstring(local_time.wHour) + L":" +
-	          std::to_wstring(local_time.wMinute) + L":" + std::to_wstring(local_time.wSecond) + L"\n";
+	SYSTEMTIME system_time{};
+	SYSTEMTIME local_time{};
+	if (FileTimeToSystemTime(&header.timeStamp, &system_time) &&
+	    SystemTimeToTzSpecificLocalTime(nullptr, &system_time, &local_time))
+	{
+		result += L"  - TimeStamp: " + std::to_wstring(local_time.wMonth) + L"/" + std::to_wstring(local_time.wDay) +
+		          L"/" + std::to_wstring(local_time.wYear) + L"  " + std::to_wstring(local_time.wHour) + L":" +
+		          std::to_wstring(local_time.wMinute) + L":" + std::to_wstring(local_time.wSecond) + L"\n";
+	}
+	else
+	{
+		result += L"  - TimeStamp: (invalid timestamp)\n";
+	}
 
 	if (header.flags & FWPM_NET_EVENT_FLAG_REAUTH_REASON_SET)
 	{
@@ -1025,8 +1032,14 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 			memcpy(&local_inaddr, header.localAddrBytes.data(), sizeof(local_inaddr));
 
 			WCHAR result_buf[17]{}; // documented to be large enough for a IPv4 address string
-			FAIL_FAST_IF(nullptr == RtlIpv4AddressToStringW(&local_inaddr, result_buf));
-			result += result_buf;
+			if (RtlIpv4AddressToStringW(&local_inaddr, result_buf) != nullptr)
+			{
+				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
+			}
 		}
 		else if (header.ipVersion == FWP_IP_VERSION_V6)
 		{
@@ -1034,11 +1047,17 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 			memcpy(&local_in6addr.u.Byte, header.localAddrBytes.data(), sizeof(local_in6addr));
 
 			WCHAR result_buf[47]{}; // documented to be large enough for a IPv6 address string
-			FAIL_FAST_IF(nullptr == RtlIpv6AddressToStringW(&local_in6addr, result_buf));
-			result += result_buf;
-			if (header.scopeId != 0)
+			if (RtlIpv6AddressToStringW(&local_in6addr, result_buf) != nullptr)
 			{
-				result += L"%" + std::to_wstring(header.scopeId);
+				result += result_buf;
+				if (header.scopeId != 0)
+				{
+					result += L"%" + std::to_wstring(header.scopeId);
+				}
+			}
+			else
+			{
+				result += L"(invalid address)";
 			}
 		}
 		else
@@ -1085,8 +1104,14 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 			memcpy(&remote_inaddr, header.remoteAddrBytes.data(), sizeof(remote_inaddr));
 
 			WCHAR result_buf[17]{}; // documented to be large enough for a IPv4 address string
-			FAIL_FAST_IF(nullptr == RtlIpv4AddressToStringW(&remote_inaddr, result_buf));
-			result += result_buf;
+			if (RtlIpv4AddressToStringW(&remote_inaddr, result_buf) != nullptr)
+			{
+				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
+			}
 		}
 		else if (header.ipVersion == FWP_IP_VERSION_V6)
 		{
@@ -1094,8 +1119,14 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 			memcpy(&remote_in6addr.u.Byte, header.remoteAddrBytes.data(), sizeof(remote_in6addr));
 
 			WCHAR result_buf[47]{}; // documented to be large enough for a IPv6 address string
-			FAIL_FAST_IF(nullptr == RtlIpv6AddressToStringW(&remote_in6addr, result_buf));
-			result += result_buf;
+			if (RtlIpv6AddressToStringW(&remote_in6addr, result_buf) != nullptr)
+			{
+				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
+			}
 		}
 		else
 		{
@@ -1126,19 +1157,6 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 		if (header.flags & FWPM_NET_EVENT_FLAG_LOCAL_PORT_SET)
 		{
 			result += L"    ICMP Type: " + PrintIcmpType(header.ipProtocol, header.localPort);
-			result += L'\n';
-		}
-		else
-		{
-			if (header.localPort != 0)
-			{
-				result += L"    ICMP Type (event flag not set): " + PrintIcmpType(header.ipProtocol, header.localPort);
-				result += L'\n';
-			}
-		}
-		if (header.flags & FWPM_NET_EVENT_FLAG_REMOTE_PORT_SET)
-		{
-			result += L"    ICMP Code: " + PrintIcmpCode(header.ipProtocol, header.localPort, header.remotePort);
 			result += L'\n';
 		}
 		else
@@ -1202,20 +1220,10 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 			}
 			else if (FAILED(header.userLookupError))
 			{
-				if (header.userLookupFailedFirstCall)
-				{
-					result += wil::str_printf<std::wstring>(
-					    L"LookupAccountSidW(%ls) failed (0x%08X)",
-					    header.userIdSid.c_str(),
-					    static_cast<uint32_t>(header.userLookupError));
-				}
-				else
-				{
-					result += wil::str_printf<std::wstring>(
-					    L"[LookupAccountSidW(%ls) failed (0x%08X)]",
-					    header.userIdSid.c_str(),
-					    static_cast<uint32_t>(header.userLookupError));
-				}
+				result += wil::str_printf<std::wstring>(
+				    L"LookupAccountSidW(%ls) failed (0x%08X)",
+				    header.userIdSid.c_str(),
+				    static_cast<uint32_t>(header.userLookupError));
 			}
 			else if (header.userName.has_value())
 			{
@@ -1285,7 +1293,7 @@ RenderWfpEventHeaderConsole(const WfpEventHeaderRecord& header)
 
 	if (header.flags & FWPM_NET_EVENT_FLAG_POLICY_FLAGS_SET)
 	{
-		result += L"    PolicyFlags: 0x" + std::to_wstring(header.policyFlags) + L"\n";
+		result += std::format(L"    PolicyFlags: 0x{:x}\n", header.policyFlags);
 	}
 
 	if (header.flags & FWPM_NET_EVENT_FLAG_EFFECTIVE_NAME_SET)
@@ -1393,7 +1401,7 @@ RenderWfpIkeMmFailureConsole(const WfpIkeMmFailureDetail& event)
 	result += L"    FailureErrorCode: " +
 	          wil::str_printf<std::wstring>(L"0x%lx", HRESULT_FROM_WIN32(event.failureErrorCode)) + L"\n";
 	result += L"    FailurePoint: " + std::to_wstring(event.failurePoint) + L"\n";
-	result += L"    Flags: 0x" + std::to_wstring(event.flags) + L"\n";
+	result += std::format(L"    Flags: 0x{:x}\n", event.flags);
 	result += L"    KeyingModuleType: " + std::to_wstring(event.keyingModuleType) + L"\n";
 	result += L"    MmState: " + std::to_wstring(event.mmState) + L"\n";
 	result += L"    SaRole: " + std::to_wstring(event.saRole) + L"\n";
@@ -1573,7 +1581,7 @@ RenderWfpIkeEmFailureConsole(const WfpIkeEmFailureDetail& event)
 	result += L"    FailureErrorCode: " +
 	          wil::str_printf<std::wstring>(L"0x%lx", HRESULT_FROM_WIN32(event.failureErrorCode)) + L"\n";
 	result += L"    FailurePoint: " + std::to_wstring(event.failurePoint) + L"\n";
-	result += L"    Flags: 0x" + std::to_wstring(event.flags) + L"\n";
+	result += std::format(L"    Flags: 0x{:x}\n", event.flags);
 	result += L"    EmState: " + std::to_wstring(event.emState) + L"\n";
 	result += L"    SaRole: " + std::to_wstring(event.saRole) + L"\n";
 	result += L"    EmAuthMethod: " + std::to_wstring(event.emAuthMethod) + L"\n";
@@ -1778,19 +1786,31 @@ RenderWfpIpSecDosDropConsole(const WfpIpSecDosDropDetail& event)
 		result += L"IPv4\n";
 		result += L"    PublicHostV4Addr: ";
 		{
+			in_addr public_addr{};
+			public_addr.s_addr = ntohl(event.publicHostV4Addr);
 			WCHAR result_buf[17]{};
-			if (RtlIpv4AddressToStringW(reinterpret_cast<const in_addr*>(&event.publicHostV4Addr), result_buf))
+			if (RtlIpv4AddressToStringW(&public_addr, result_buf) != nullptr)
 			{
 				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
 			}
 		}
 		result += L'\n';
 		result += L"    InternalHostV4Addr: ";
 		{
+			in_addr internal_addr{};
+			internal_addr.s_addr = ntohl(event.internalHostV4Addr);
 			WCHAR result_buf[17]{};
-			if (RtlIpv4AddressToStringW(reinterpret_cast<const in_addr*>(&event.internalHostV4Addr), result_buf))
+			if (RtlIpv4AddressToStringW(&internal_addr, result_buf) != nullptr)
 			{
 				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
 			}
 		}
 		result += L'\n';
@@ -1800,18 +1820,29 @@ RenderWfpIpSecDosDropConsole(const WfpIpSecDosDropDetail& event)
 		result += L"    PublicHostV6Addr: ";
 		{
 			WCHAR result_buf[47]{};
-			if (RtlIpv6AddressToStringW(reinterpret_cast<const in6_addr*>(event.publicHostV6Addr.data()), result_buf))
+			if (RtlIpv6AddressToStringW(reinterpret_cast<const in6_addr*>(event.publicHostV6Addr.data()), result_buf) !=
+			    nullptr)
 			{
 				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
 			}
 		}
 		result += L'\n';
 		result += L"    InternalHostV6Addr: ";
 		{
 			WCHAR result_buf[47]{};
-			if (RtlIpv6AddressToStringW(reinterpret_cast<const in6_addr*>(event.internalHostV6Addr.data()), result_buf))
+			if (RtlIpv6AddressToStringW(
+			        reinterpret_cast<const in6_addr*>(event.internalHostV6Addr.data()),
+			        result_buf) != nullptr)
 			{
 				result += result_buf;
+			}
+			else
+			{
+				result += L"(invalid address)";
 			}
 		}
 		result += L'\n';
@@ -2048,7 +2079,7 @@ RenderWfpClassifyDropMacConsole(const WfpClassifyDropMacDetail& event)
 	result += L"    MediaType: " + std::to_wstring(event.mediaType) + L"\n";
 	result += L"    IfType: " + std::to_wstring(event.ifType);
 	result += wil::str_printf<std::wstring>(L" (%hs)\n", IfTypeToString(event.ifType).c_str());
-	result += L"    EtherType: 0x" + std::to_wstring(event.etherType) + L"\n";
+	result += std::format(L"    EtherType: 0x{:x}\n", event.etherType);
 	result += L"    NdisPortNumber: " + std::to_wstring(event.ndisPortNumber) + L"\n";
 	result += L"    Reserved: " + std::to_wstring(event.reserved) + L"\n";
 	result += L"    VlanTag: " + std::to_wstring(event.vlanTag) + L"\n";

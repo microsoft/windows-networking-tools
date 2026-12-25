@@ -42,6 +42,7 @@
 #include "..\ShieldsUpChange.h"
 #include "..\RuleStatusAnalysis.h"
 #include "..\FirewallRules.h"
+#include "..\AppContainers.h"
 
 bool
 VerboseOutputEnabled() noexcept
@@ -702,9 +703,9 @@ TestApplicationAnalysisWithEveryKindOfApplicationRule()
 		rules.emplace_back(&fw_rule, FW_BINARY_VERSION_33);
 	}
 
-	if (RunningUnderWow64())
+	if (RunningUnderWow64OnArm64())
 	{
-		std::printf("SKIP: file lookups are not performed by a 32-bit build on 64-bit Windows\n");
+		std::printf("SKIP: file lookups are not performed under WOW64 on ARM64\n");
 		return;
 	}
 
@@ -807,12 +808,14 @@ PackageLookups
 InstalledPackageLookups(size_t& lookupCount)
 {
 	return {
-	    [&lookupCount](PCWSTR package_sid)
+	    .packageIdExists =
+	        [&lookupCount](PCWSTR package_sid)
 	    {
 		    ++lookupCount;
 		    return std::wstring_view{package_sid} == g_installed_package_id;
 	    },
-	    [&lookupCount](const NormalizedString& package_family_name)
+	    .packageFamilyNameExists =
+	        [&lookupCount](const NormalizedString& package_family_name)
 	    {
 		    ++lookupCount;
 		    return package_family_name == NormalizedString::Create(std::wstring{g_package_family_name});
@@ -3803,7 +3806,7 @@ TestFindingsKeepPackageIdentity()
 	const auto record1 = GetRuleDeletionRecord(rules[1]);
 	std::ranges::reverse(rules);
 
-	if (!RunningUnderWow64())
+	if (!RunningUnderWow64OnArm64())
 	{
 		Check(
 		    applications.missingApplicationRules.size() == 2 &&
@@ -4042,9 +4045,9 @@ TestApplicationAnalysisOperationalLookupError()
 void
 TestNormalizedRuleMissingApplicationIsMissing()
 {
-	if (RunningUnderWow64())
+	if (RunningUnderWow64OnArm64())
 	{
-		// the constructor does not look up files under WOW64 (NormalizedFirewallRule.cpp CheckIfLocalApplicationExists)
+		// the constructor does not look up files under WOW64 on ARM64 (NormalizedFirewallRule.cpp)
 		return;
 	}
 	wchar_t system_directory[MAX_PATH + 1]{};
@@ -11064,6 +11067,250 @@ TestMixedReferenceMatchedAppContainerSkipsDeletion()
 		    "DeleteMissingPackageRules deletes only the truly missing rule and skips the mixed-reference rule");
 	}
 }
+
+void
+TestResolveAppContainerCoverageForMachine()
+{
+	Check(
+	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_AMD64) ==
+	        AppContainerCoverage::Complete,
+	    "native AMD64 process resolves AppContainerCoverage::Complete");
+	Check(
+	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64) ==
+	        AppContainerCoverage::Unresolved,
+	    "emulated x64-on-ARM64 process resolves AppContainerCoverage::Unresolved");
+	Check(
+	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_ARM64) ==
+	        AppContainerCoverage::Unresolved,
+	    "native ARM64 process resolves AppContainerCoverage::Unresolved");
+	Check(
+	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_AMD64) ==
+	        AppContainerCoverage::Unresolved,
+	    "x86 WOW64 on AMD64 process resolves AppContainerCoverage::Unresolved");
+	Check(
+	    ResolveAppContainerCoverageForMachine(true, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_ARM64) ==
+	        AppContainerCoverage::Unresolved,
+	    "x86 WOW64 on ARM64 process resolves AppContainerCoverage::Unresolved");
+	Check(
+	    ResolveAppContainerCoverageForMachine(false, IMAGE_FILE_MACHINE_UNKNOWN, IMAGE_FILE_MACHINE_AMD64) ==
+	        AppContainerCoverage::Unresolved,
+	    "failed IsWow64Process2 call resolves AppContainerCoverage::Unresolved");
+
+	HRESULT coverageError = E_FAIL;
+	const auto coverage = GetAppContainerCoverage(coverageError);
+	Check(coverageError == S_OK, "GetAppContainerCoverage returns S_OK");
+#if defined(_M_IX86)
+	Check(coverage == AppContainerCoverage::Unresolved, "x86 GetAppContainerCoverage resolves Unresolved");
+#elif defined(_M_AMD64)
+	USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+	USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+	const bool ok = IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) != FALSE;
+	const auto expected =
+	    (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_AMD64)
+	        ? AppContainerCoverage::Complete
+	        : AppContainerCoverage::Unresolved;
+	Check(coverage == expected, "x64 GetAppContainerCoverage matches host machine");
+#endif
+}
+
+void
+TestExpandStringAsNativeAndSysnative()
+{
+	std::vector<std::wstring> queriedVars;
+	const details::EnvVarLookupFn fakeLookup = [&queriedVars](PCWSTR name) -> std::optional<std::wstring>
+	{
+		queriedVars.emplace_back(name);
+		const std::wstring_view key{name};
+		if (key == L"ProgramW6432")
+		{
+			return std::wstring{L"C:\\Program Files"};
+		}
+		if (key == L"CommonProgramW6432")
+		{
+			return std::wstring{L"C:\\Program Files\\Common Files"};
+		}
+		if (key == L"PROCESSOR_ARCHITEW6432")
+		{
+			return std::wstring{L"AMD64"};
+		}
+		return std::nullopt;
+	};
+
+	// 1. All 3 mapped variables + case-insensitivity
+	{
+		HRESULT error = E_FAIL;
+		queriedVars.clear();
+		const auto expanded = details::ExpandStringAsNative(
+		    L"%ProgramFiles%\\App|%CommonProgramFiles%\\Shared|%PROCESSOR_ARCHITECTURE%\\bin",
+		    error,
+		    fakeLookup);
+		Check(
+		    SUCCEEDED(error) &&
+		        expanded == L"C:\\Program Files\\App|C:\\Program Files\\Common Files\\Shared|AMD64\\bin" &&
+		        queriedVars ==
+		            std::vector<std::wstring>{L"ProgramW6432", L"CommonProgramW6432", L"PROCESSOR_ARCHITEW6432"},
+		    "ExpandStringAsNative maps ProgramFiles, CommonProgramFiles, and PROCESSOR_ARCHITECTURE to native names");
+
+		queriedVars.clear();
+		const auto lowerExpanded = details::ExpandStringAsNative(
+		    L"%programfiles%\\a|%commonprogramfiles%\\b|%processor_architecture%\\c",
+		    error,
+		    fakeLookup);
+		Check(
+		    SUCCEEDED(error) && lowerExpanded == L"C:\\Program Files\\a|C:\\Program Files\\Common Files\\b|AMD64\\c" &&
+		        queriedVars ==
+		            std::vector<std::wstring>{L"ProgramW6432", L"CommonProgramW6432", L"PROCESSOR_ARCHITEW6432"},
+		    "ExpandStringAsNative matches mapped WOW64 variable names case-insensitively");
+	}
+
+	// 2. Missing or empty native variable -> ERROR_ENVVAR_NOT_FOUND
+	{
+		HRESULT error = S_OK;
+		const auto missingExpanded = details::ExpandStringAsNative(
+		    L"%ProgramFiles%\\app.exe",
+		    error,
+		    [](PCWSTR) -> std::optional<std::wstring>
+		    {
+			    return std::nullopt;
+		    });
+		Check(
+		    missingExpanded.empty() && error == HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND),
+		    "ExpandStringAsNative returns ERROR_ENVVAR_NOT_FOUND when mapped native variable is missing");
+
+		error = S_OK;
+		const auto emptyExpanded = details::ExpandStringAsNative(
+		    L"%CommonProgramFiles%\\app.exe",
+		    error,
+		    [](PCWSTR) -> std::optional<std::wstring>
+		    {
+			    return std::wstring{};
+		    });
+		Check(
+		    emptyExpanded.empty() && error == HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND),
+		    "ExpandStringAsNative returns ERROR_ENVVAR_NOT_FOUND when mapped native variable is empty");
+	}
+
+	// 3. Mapped value containing %TEMP% is NOT re-expanded
+	{
+		HRESULT error = E_FAIL;
+		const auto expanded = details::ExpandStringAsNative(
+		    L"%ProgramFiles%\\app.exe",
+		    error,
+		    [](PCWSTR) -> std::optional<std::wstring>
+		    {
+			    return std::wstring{L"C:\\Program Files\\%TEMP%"};
+		    });
+		Check(
+		    SUCCEEDED(error) && expanded == L"C:\\Program Files\\%TEMP%\\app.exe",
+		    "ExpandStringAsNative does not re-expand percent sequences inside mapped native values");
+	}
+
+	// 4. Unmapped variable expansion + %% + unterminated %
+	{
+		wchar_t sysRoot[MAX_PATH + 1]{};
+		const DWORD sysRootLen = GetEnvironmentVariableW(L"SystemRoot", sysRoot, ARRAYSIZE(sysRoot));
+		Check(sysRootLen > 0 && sysRootLen < ARRAYSIZE(sysRoot), "SystemRoot environment variable is present");
+
+		HRESULT error = E_FAIL;
+		queriedVars.clear();
+		const auto mixed = details::ExpandStringAsNative(
+		    L"%ProgramFiles%\\%SystemRoot%\\%%\\100%%\\tail%unterminated",
+		    error,
+		    fakeLookup);
+		Check(
+		    SUCCEEDED(error) && queriedVars == std::vector<std::wstring>{L"ProgramW6432"} &&
+		        mixed == std::wstring{L"C:\\Program Files\\"} + sysRoot + L"\\%%\\100%%\\tail%unterminated",
+		    "ExpandStringAsNative expands unmapped variables, preserves %%, and leaves unterminated % literal");
+	}
+
+	// 5. PathReferencesSysnative and FindFileAsNative(\Sysnative\)
+	{
+		Check(
+		    details::PathReferencesSysnative(L"C:\\Windows\\Sysnative\\svchost.exe"),
+		    "PathReferencesSysnative detects \\Sysnative\\ segment");
+		Check(
+		    details::PathReferencesSysnative(L"C:/Windows/sysnative/svchost.exe"),
+		    "PathReferencesSysnative detects /sysnative/ case-insensitively");
+		Check(
+		    details::PathReferencesSysnative(L"C:\\Windows\\Sysnative"),
+		    "PathReferencesSysnative detects trailing \\Sysnative");
+		Check(
+		    !details::PathReferencesSysnative(L"C:\\Windows\\SysnativeApp\\svchost.exe"),
+		    "PathReferencesSysnative ignores \\SysnativeApp\\ prefix");
+		Check(
+		    !details::PathReferencesSysnative(L"Sysnative\\svchost.exe"),
+		    "PathReferencesSysnative requires a leading separator before Sysnative");
+		Check(
+		    !details::PathReferencesSysnative(L"C:\\Windows\\System32\\svchost.exe"),
+		    "PathReferencesSysnative returns false for System32");
+
+		WIN32_FIND_DATAW findData{};
+		HRESULT findError = S_OK;
+		HANDLE found = details::FindFileAsNative(L"C:\\Windows\\Sysnative\\svchost.exe", findData, findError);
+		Check(
+		    found == INVALID_HANDLE_VALUE && findError == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
+		    "FindFileAsNative rejects \\Sysnative\\ with ERROR_PATH_NOT_FOUND");
+		if (found != INVALID_HANDLE_VALUE)
+		{
+			FindClose(found);
+		}
+
+		findError = S_OK;
+		found = details::FindFileAsNative(L"", findData, findError);
+		Check(
+		    found == INVALID_HANDLE_VALUE && findError == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND),
+		    "FindFileAsNative rejects empty path with ERROR_PATH_NOT_FOUND");
+		if (found != INVALID_HANDLE_VALUE)
+		{
+			FindClose(found);
+		}
+	}
+}
+
+void
+TestSystem32OnlyApplicationLookup()
+{
+	if (RunningUnderWow64OnArm64())
+	{
+		return;
+	}
+
+	wchar_t agentPath[] = L"%SystemRoot%\\System32\\agentservice.exe";
+	auto fwRule = MakeRule(FW_BINARY_VERSION_33, IPPROTO_TCP);
+	fwRule.wszLocalApplication = agentPath;
+	std::vector<NormalizedFirewallRule> rules;
+	rules.emplace_back(&fwRule, FW_BINARY_VERSION_33);
+
+	Check(
+	    rules[0].local_application_exists == true && SUCCEEDED(rules[0].local_application_lookup_error) &&
+	        SUCCEEDED(rules[0].local_application_expand_error),
+	    "NormalizedFirewallRule finds System32-only agentservice.exe on both x64 and x86 WOW64 on x64");
+
+	const auto analysis = AnalyzeApplicationRules(rules, ApplicationFileCheck::Completed);
+	Check(
+	    analysis.applicationRuleCount == 1 && analysis.missingApplicationRules.empty() &&
+	        analysis.uncheckedApplicationRules.empty(),
+	    "AnalyzeApplicationRules reports System32-only agentservice.exe as present");
+
+	if (RunningUnderWow64())
+	{
+		wchar_t sysRoot[MAX_PATH + 1]{};
+		const DWORD sysRootLen = GetEnvironmentVariableW(L"SystemRoot", sysRoot, ARRAYSIZE(sysRoot));
+		if (sysRootLen > 0 && sysRootLen < ARRAYSIZE(sysRoot))
+		{
+			const std::wstring wow64Path = std::wstring{sysRoot} + L"\\SysWOW64\\agentservice.exe";
+			WIN32_FIND_DATAW fd{};
+			HANDLE h = FindFirstFileExW(wow64Path.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+			Check(
+			    h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND,
+			    "agentservice.exe is absent from SysWOW64, confirming WOW64 redirection was disabled during lookup");
+			if (h != INVALID_HANDLE_VALUE)
+			{
+				FindClose(h);
+			}
+		}
+	}
+}
 } // namespace
 int
 wmain()
@@ -11198,6 +11445,9 @@ wmain()
 	TestMixedReferenceMatchedAppContainerSkipsDeletion();
 	TestAppContainerInventoryAndDisplayOrder();
 	TestFormatAllAppPackagesOutputAndEscaping();
+	TestResolveAppContainerCoverageForMachine();
+	TestExpandStringAsNativeAndSysnative();
+	TestSystem32OnlyApplicationLookup();
 
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

@@ -408,7 +408,7 @@
               },
               "operation": {
                 "enum": [
-                  "LoadLibraryW",
+                  "LoadLibraryExW",
                   "GetProcAddress",
                   "FWOpenPolicyStore",
                   "FWEnumFirewallRules",

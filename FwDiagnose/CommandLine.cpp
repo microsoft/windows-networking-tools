@@ -12,6 +12,7 @@
 
 #include <wil/result_macros.h>
 
+#include "NormalizedFirewallRule.h"
 #include "ProfileJsonReport.h"
 
 namespace
@@ -104,6 +105,7 @@ GetCommandLineRejectionMessage(const CommandLineRejection rejection) noexcept
 	}
 	case CommandLineRejection::None:
 	case CommandLineRejection::RemovedCommand:
+	case CommandLineRejection::UnsupportedOnWow64:
 	case CommandLineRejection::UnrecognizedArguments:
 	{
 		break;
@@ -114,6 +116,12 @@ GetCommandLineRejectionMessage(const CommandLineRejection rejection) noexcept
 
 ParsedCommandLine
 ParseCommandLine(const int argc, const wchar_t* const argv[])
+{
+	return ParseCommandLine(argc, argv, RunningUnderWow64());
+}
+
+ParsedCommandLine
+ParseCommandLine(const int argc, const wchar_t* const argv[], const bool runningUnderWow64)
 {
 	ParsedCommandLine result;
 	auto& options = result.options;
@@ -192,15 +200,13 @@ ParseCommandLine(const int argc, const wchar_t* const argv[])
 	if (options.jsonPath)
 	{
 		options.jsonArguments = args;
-		ValidateProfileJsonArguments(options.jsonArguments);
 	}
 	if (options.jsonlPath)
 	{
 		options.jsonlArguments = args;
-		ValidateEventJsonLinesArguments(options.jsonlArguments);
 	}
 
-	if (args.empty())
+	if (!options.jsonPath && !options.jsonlPath && args.empty())
 	{
 		result.action = CommandLineAction::ShowUsage;
 		result.exitCode = static_cast<int>(E_INVALIDARG);
@@ -209,7 +215,7 @@ ParseCommandLine(const int argc, const wchar_t* const argv[])
 
 	options.verbose = TakeFlag(args, L"-verbose");
 
-	if (Contains(args, L"-signal-restore-callouts"))
+	if (!options.jsonPath && !options.jsonlPath && Contains(args, L"-signal-restore-callouts"))
 	{
 		if (args.size() != 1)
 		{
@@ -218,6 +224,37 @@ ParseCommandLine(const int argc, const wchar_t* const argv[])
 		result.action = CommandLineAction::SignalRestoreCallouts;
 		result.exitCode = 0;
 		return result;
+	}
+
+	if (runningUnderWow64)
+	{
+		constexpr std::array<PCWSTR, 2> c_unsupportedWow64Commands{
+		    L"-clean-rules",
+		    L"-remove-callouts",
+		};
+		for (const auto* argument : args)
+		{
+			for (const auto* unsupported : c_unsupportedWow64Commands)
+			{
+				if (Matches(argument, unsupported))
+				{
+					result.unsupportedWow64Command = unsupported;
+					return Rejected(
+					    result,
+					    CommandLineRejection::UnsupportedOnWow64,
+					    static_cast<int>(ERROR_NOT_SUPPORTED));
+				}
+			}
+		}
+	}
+
+	if (options.jsonPath)
+	{
+		ValidateProfileJsonArguments(options.jsonArguments);
+	}
+	if (options.jsonlPath)
+	{
+		ValidateEventJsonLinesArguments(options.jsonlArguments);
 	}
 
 	options.analyzeRules = TakeFlag(args, L"-analyze-rules");

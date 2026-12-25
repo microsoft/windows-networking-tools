@@ -101,6 +101,7 @@
   <ItemGroup>
     <ClCompile Include="FirewallRulePrintTests.cpp" />
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
+    <ClCompile Include="..\AppContainers.cpp" />
     <ClCompile Include="..\ApplicationAnalysis.cpp" />
     <ClCompile Include="..\PackageAnalysis.cpp" />
     <ClCompile Include="..\UserOwnerAnalysis.cpp" />
@@ -114,6 +115,7 @@
     <ClCompile Include="..\RuleStatusAnalysis.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\AppContainers.h" />
     <ClInclude Include="..\ApplicationAnalysis.h" />
     <ClInclude Include="..\AnalysisOutput.h" />
     <ClInclude Include="..\PackageAnalysis.h" />

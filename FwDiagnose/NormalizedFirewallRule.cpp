@@ -710,6 +710,225 @@ RunningUnderWow64() noexcept
 	return running_under_wow64;
 }
 
+bool
+RunningUnderWow64OnArm64() noexcept
+{
+	static const bool running_under_wow64_on_arm64 = []() noexcept
+	{
+		if (!RunningUnderWow64())
+		{
+			return false;
+		}
+		USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		if (!IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine))
+		{
+			// Conservatively treat unverified WOW64 hosts as ARM64 so application file checks remain skipped.
+			return true;
+		}
+		return processMachine != IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_ARM64;
+	}();
+	return running_under_wow64_on_arm64;
+}
+
+namespace details
+{
+namespace
+{
+struct NativeEnvVarMapping
+{
+	std::wstring_view wow64Name;
+	PCWSTR nativeName;
+};
+
+constexpr NativeEnvVarMapping c_nativeEnvVarMappings[]{
+    {L"ProgramFiles", L"ProgramW6432"},
+    {L"CommonProgramFiles", L"CommonProgramW6432"},
+    {L"PROCESSOR_ARCHITECTURE", L"PROCESSOR_ARCHITEW6432"}};
+
+bool
+EqualsOrdinalIgnoreCase(std::wstring_view lhs, std::wstring_view rhs) noexcept
+{
+	if (lhs.size() != rhs.size())
+	{
+		return false;
+	}
+	if (lhs.empty())
+	{
+		return true;
+	}
+	return CompareStringOrdinal(
+	           lhs.data(),
+	           static_cast<int>(lhs.size()),
+	           rhs.data(),
+	           static_cast<int>(rhs.size()),
+	           TRUE) == CSTR_EQUAL;
+}
+
+PCWSTR
+FindMappedNativeEnvVar(std::wstring_view name) noexcept
+{
+	for (const auto& mapping : c_nativeEnvVarMappings)
+	{
+		if (EqualsOrdinalIgnoreCase(name, mapping.wow64Name))
+		{
+			return mapping.nativeName;
+		}
+	}
+	return nullptr;
+}
+
+std::optional<std::wstring>
+DefaultLookupEnvVar(PCWSTR name)
+{
+	const DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+	if (needed == 0)
+	{
+		return std::nullopt;
+	}
+	std::wstring value(needed, L'\0');
+	const DWORD copied = GetEnvironmentVariableW(name, value.data(), needed);
+	if (copied == 0 || copied >= needed)
+	{
+		return std::nullopt;
+	}
+	value.resize(copied);
+	return value;
+}
+} // namespace
+
+std::wstring
+ExpandStringAsNative(const std::wstring& original_filename, HRESULT& error, const EnvVarLookupFn& lookupEnv)
+{
+	error = S_OK;
+	std::wstring result;
+	result.reserve(original_filename.size());
+
+	for (size_t i = 0; i < original_filename.size();)
+	{
+		if (original_filename[i] != L'%')
+		{
+			const size_t nextPercent = original_filename.find(L'%', i);
+			if (nextPercent == std::wstring::npos)
+			{
+				result.append(original_filename, i, std::wstring::npos);
+				break;
+			}
+			result.append(original_filename, i, nextPercent - i);
+			i = nextPercent;
+			continue;
+		}
+
+		const size_t j = original_filename.find(L'%', i + 1);
+		if (j == std::wstring::npos)
+		{
+			result.append(original_filename, i, std::wstring::npos);
+			break;
+		}
+
+		if (j == i + 1)
+		{
+			result.append(L"%%");
+			i = j + 1;
+			continue;
+		}
+
+		const std::wstring_view name{original_filename.data() + i + 1, j - i - 1};
+		if (const PCWSTR mappedNativeName = FindMappedNativeEnvVar(name); mappedNativeName != nullptr)
+		{
+			const auto value = lookupEnv ? lookupEnv(mappedNativeName) : DefaultLookupEnvVar(mappedNativeName);
+			if (!value.has_value() || value->empty())
+			{
+				error = HRESULT_FROM_WIN32(ERROR_ENVVAR_NOT_FOUND);
+				return {};
+			}
+			// Append mapped native values directly without re-expanding embedded '%' sequences.
+			result.append(*value);
+			i = j + 1;
+			continue;
+		}
+
+		HRESULT tokenError{S_OK};
+		const std::wstring expandedToken = ExpandString(original_filename.substr(i, j - i + 1), tokenError);
+		if (FAILED(tokenError))
+		{
+			error = tokenError;
+			return {};
+		}
+		result.append(expandedToken);
+		i = j + 1;
+	}
+
+	return result;
+}
+
+bool
+PathReferencesSysnative(std::wstring_view path) noexcept
+{
+	constexpr std::wstring_view segment = L"Sysnative";
+	for (size_t pos = 0; pos < path.size(); ++pos)
+	{
+		if (path[pos] != L'\\' && path[pos] != L'/')
+		{
+			continue;
+		}
+		const size_t start = pos + 1;
+		if (path.size() - start < segment.size())
+		{
+			continue;
+		}
+		if (!EqualsOrdinalIgnoreCase(path.substr(start, segment.size()), segment))
+		{
+			continue;
+		}
+		const size_t after = start + segment.size();
+		if (after == path.size() || path[after] == L'\\' || path[after] == L'/')
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+HANDLE
+FindFileAsNative(PCWSTR path, WIN32_FIND_DATAW& findData, HRESULT& error) noexcept
+{
+	error = S_OK;
+	findData = {};
+	if (!path || path[0] == L'\0' || PathReferencesSysnative(path))
+	{
+		error = HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+		return INVALID_HANDLE_VALUE;
+	}
+
+	PVOID oldValue = nullptr;
+	if (!Wow64DisableWow64FsRedirection(&oldValue))
+	{
+		const auto gle = GetLastError();
+		error = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+		return INVALID_HANDLE_VALUE;
+	}
+
+	HANDLE foundFile = INVALID_HANDLE_VALUE;
+	DWORD gle = ERROR_SUCCESS;
+	{
+		const auto revertRedirection = wil::scope_exit(
+		    [oldValue]() noexcept
+		    {
+			    FAIL_FAST_IF_WIN32_BOOL_FALSE(Wow64RevertWow64FsRedirection(oldValue));
+		    });
+		foundFile = FindFirstFileExW(path, FindExInfoBasic, &findData, FindExSearchNameMatch, nullptr, 0);
+		gle = foundFile == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+	}
+
+	if (foundFile == INVALID_HANDLE_VALUE)
+	{
+		error = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+	}
+	return foundFile;
+}
+} // namespace details
+
 NormalizedFirewallRule::NormalizedFirewallRule(const FW_RULE* fwRule, WORD requestedRuleVersion)
     : NormalizedFirewallRule(fwRule, requestedRuleVersion, GetDefaultRuleTextResolver())
 {
@@ -1562,14 +1781,16 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 		local_application_uses_service_profile_variable = true;
 		return;
 	}
-	if (RunningUnderWow64())
+	if (RunningUnderWow64OnArm64())
 	{
-		// file system and environment redirection would make existing files look like they do not exist
+		// file system and environment redirection on ARM64 x86 emulation is not yet verified
 		return;
 	}
 
+	const bool useWow64Native = RunningUnderWow64();
 	HRESULT expand_error{S_OK};
-	const auto expanded_string = details::ExpandString(original_filename, expand_error);
+	const auto expanded_string = useWow64Native ? details::ExpandStringAsNative(original_filename, expand_error)
+	                                            : details::ExpandString(original_filename, expand_error);
 	if (FAILED(expand_error))
 	{
 		// the file could not be checked, which does not mean it is missing
@@ -1586,20 +1807,34 @@ NormalizedFirewallRule::CheckIfLocalApplicationExists()
 
 	// now check if the file exists
 	WIN32_FIND_DATA find_data{};
-	HANDLE found_file =
-	    FindFirstFileExW(expanded_string.c_str(), FindExInfoBasic, &find_data, FindExSearchNameMatch, nullptr, 0);
+	HRESULT lookup_error{S_OK};
+	HANDLE found_file = INVALID_HANDLE_VALUE;
+	if (useWow64Native)
+	{
+		found_file = details::FindFileAsNative(expanded_string.c_str(), find_data, lookup_error);
+	}
+	else
+	{
+		found_file =
+		    FindFirstFileExW(expanded_string.c_str(), FindExInfoBasic, &find_data, FindExSearchNameMatch, nullptr, 0);
+		if (found_file == INVALID_HANDLE_VALUE)
+		{
+			const auto gle = GetLastError();
+			lookup_error = gle == ERROR_SUCCESS ? E_FAIL : HRESULT_FROM_WIN32(gle);
+		}
+	}
+
 	if (found_file == INVALID_HANDLE_VALUE)
 	{
-		const auto gle = GetLastError();
 		if (DebugOutputEnabled())
 		{
 			std::printf(
 			    "Failed to FindFirstFileExW(%ls) (0x%lx)\n",
 			    GetEscapedConsoleText(expanded_string).c_str(),
-			    HRESULT_FROM_WIN32(gle));
+			    static_cast<uint32_t>(lookup_error));
 		}
 
-		RecordFileLookupFailure(*this, HRESULT_FROM_WIN32(gle));
+		RecordFileLookupFailure(*this, lookup_error);
 	}
 
 	else

@@ -108,21 +108,33 @@ BuildAppContainerInventoryJson(const AppContainerInventoryResult& appContainers)
 		containers.Append(entry);
 	}
 	appContainersObject.SetNamedValue(L"appContainers", containers);
-	appContainersObject.SetNamedValue(
-	    L"diagnostics",
-	    ToJsonArray(
-	        appContainers.diagnostics,
-	        [](const AppContainerInventoryDiagnostic& entry)
-	        {
-		        return JsonDiagnostic{
-		            .severity = DiagnosticSeverity::Error,
-		            .code = entry.code,
-		            .message = entry.message,
-		            .operation = entry.operation,
-		            .subject = JsonSubject({{L"property", String(entry.subjectProperty)}}),
-		            .error = DiagnosticError::Of(entry.error)}
-		            .ToJson();
-	        }));
+	auto diagnostics = ToJsonArray(
+	    appContainers.diagnostics,
+	    [](const AppContainerInventoryDiagnostic& entry)
+	    {
+		    return JsonDiagnostic{
+		        .severity = DiagnosticSeverity::Error,
+		        .code = entry.code,
+		        .message = entry.message,
+		        .operation = entry.operation,
+		        .subject = JsonSubject({{L"property", String(entry.subjectProperty)}}),
+		        .error = DiagnosticError::Of(entry.error)}
+		        .ToJson();
+	    });
+	if (appContainers.status == AppContainerEnumerationStatus::Failed && appContainers.diagnostics.empty())
+	{
+		const HRESULT error = FAILED(appContainers.enumerationError) ? appContainers.enumerationError : E_OUTOFMEMORY;
+		diagnostics.Append(
+		    JsonDiagnostic{
+		        .severity = DiagnosticSeverity::Error,
+		        .code = L"app_container_enumeration_failed",
+		        .message = L"AppContainers could not be enumerated.",
+		        .operation = GetAppContainerEnumerationOperation(appContainers.enumerationOperation),
+		        .subject = JsonSubject({{L"property", String(L"installedAppContainers")}}),
+		        .error = DiagnosticError::Of(error)}
+		        .ToJson());
+	}
+	appContainersObject.SetNamedValue(L"diagnostics", diagnostics);
 	return appContainersObject;
 }
 } // namespace
@@ -146,9 +158,10 @@ WriteListAppPackagesJson(
 	THROW_HR_IF_MSG(E_UNEXPECTED, !inventoryKey, "The command has no app-package inventory.");
 	auto inventoryJson = BuildAppPackageInventoryJson(inventory);
 	auto appContainersJson = BuildAppContainerInventoryJson(appContainers);
-	auto data = JsonReport::Active().Result(command).GetNamedObject(L"data");
+	JsonObject data;
 	data.SetNamedValue(inventoryKey, inventoryJson);
 	data.SetNamedValue(L"appContainers", appContainersJson);
+	JsonReport::Active().Result(command).SetNamedValue(L"data", data);
 	if (command == JsonCommand::ListAppPackages && inventory.status == AppPackageInventoryStatus::Failed &&
 	    appContainers.status == AppContainerEnumerationStatus::Failed)
 	{

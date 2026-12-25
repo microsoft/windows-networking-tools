@@ -13,11 +13,11 @@ Option names are case-insensitive and use a single leading `-`. With no argument
 | Option | Effect |
 |---|---|
 | `-analyze-rules` | Prints the active configuration of each firewall profile, then analyzes each of the 10 policy stores: rule status (partially ignored, ignored, parsing, semantic, runtime, and unknown errors), missing application files, missing app packages and package-reference counts (package family name, package ID without family name, and package-like `@` names), user/target analysis across all rules (application, System, NT Service, neither, and individual-user authorization), unresolved SID owners, the top rule names by WFP filter count and by filter-condition count (3, or 10 with `-verbose`), duplicates, and inbound allow-rule exposure by profile. Read-only stores with rules (Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM) print a note explaining that `-clean-rules` cannot modify them locally. |
-| `-clean-rules` | Runs the same analysis (except filter rankings) and prompts to delete problem rules. Opens stores read/write, except Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM, which cannot be modified locally: those are opened read-only and skipped entirely, including their analysis (including user/target, package-reference, and inbound analyses). |
+| `-clean-rules` | Runs the same analysis (except filter rankings) and prompts to delete problem rules. Opens stores read/write, except Group Policy, RSOP, static and configurable Windows Service Hardening, and MDM, which cannot be modified locally: those are opened read-only and skipped entirely, including their analysis (including user/target, package-reference, and inbound analyses). Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-clean-rules` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` or `-jsonl` file is created. |
 
-`-clean-rules` deletes in this order within each store: rules with missing applications, rules with a package family name confirmed as a package that is not installed, rules with unresolved SIDs or no local profile, then duplicates. Rules that reference a package only by package ID (SID) are never offered for deletion. A package-family-name rule is offered only when its name has the MSIX `<Name>_<PublisherId>` shape, the run has verified complete system-wide AppContainer coverage, and targeted checks against installed packages (all users and package types), provisioned packages, and live AppContainers confirm it is not installed before both the prompt and the deletion; any flagged rules that cannot be confirmed are withheld and summarized once per store. Currently, `GetAppContainerCoverage` returns `Unresolved` (report-only: flagged package-family-name rules are withheld with `missing_package_not_confirmed` and not offered for deletion) until VM fixture `F-AC` proves all-users AppContainer enumeration coverage on x64, ARM64, and WOW64.
+`-clean-rules` deletes in this order within each store: rules with missing applications, rules with a package family name confirmed as a package that is not installed, rules with unresolved SIDs or no local profile, then duplicates. Rules that reference a package only by package ID (SID) are never offered for deletion. A package-family-name rule is offered only when its name has the MSIX `<Name>_<PublisherId>` shape, the run has verified complete system-wide AppContainer coverage, and targeted checks against installed packages (all users and package types), provisioned packages, and live AppContainers confirm it is not installed before both the prompt and the deletion; any flagged rules that cannot be confirmed are withheld and summarized once per store. On native `x64` (`AMD64`) systems, `GetAppContainerCoverage` returns `Complete` after VM fixture `F-AC` proved logged-off user AppContainer enumeration; on `ARM64` (including emulated `x64`), `GetAppContainerCoverage` remains `Unresolved` (report-only: flagged package-family-name rules are withheld with `missing_package_not_confirmed` and not offered for deletion) until probed there. In 32-bit WOW64 processes, `-clean-rules` is rejected before any store is opened, so `GetAppContainerCoverage` is not reached on WOW64 in production and `x86` `F-AC` probing is not needed.
 
-On 64-bit Windows, the 32-bit build skips the check for missing application files and says so, because redirection would make existing files look missing. Use the 64-bit build for that check.
+For `-analyze-rules` on `x64` Windows, a 32-bit (`x86`) build resolves `%ProgramFiles%`, `%CommonProgramFiles%`, and `%PROCESSOR_ARCHITECTURE%` to their native 64-bit equivalents and temporarily disables WOW64 filesystem redirection per lookup so application-file checks match the 64-bit build. On `ARM64` Windows, a 32-bit build still skips the check for missing application files and says so until probed there.
 
 Prompts accept `y` (delete this one), `n` (keep it), `s` (skip the rest of this category in this store), and `a` (delete the rest of this category in this store without asking). For duplicates, `y` deletes all but one. If the duplicates have different names, a second prompt asks which name to keep; rules without a name are listed by the rule ID of the first of them. Each choice is followed by `[rule id: <ID>]`, the rule ID of the rule that choice keeps, so names that print alike on the console can be told apart. Every prompt asks again until it gets a valid answer. At the console that includes the end of input (Ctrl+Z): it is not an answer, so the question is asked again. When input is redirected from a file, a pipe, or `NUL` and runs out, no answer can come, so nothing further is deleted: that prompt counts as `s`, or leaves that group of duplicates alone. `-remove-callouts` prompts the same way, and redirected input that runs out answers `n`.
 
@@ -49,6 +49,7 @@ Per-store analysis details in `-analyze-rules` and `-clean-rules`:
 
 After attempting the change, the tool prints each profile's configuration, whether or not the change succeeded.
 
+- Shields Up (`-enable-shields-up`, `-disable-shields-up`) remains supported in 32-bit WOW64 processes as an explicit safe exception alongside `-signal-restore-callouts` and the read-only commands (`-analyze-rules`, `-analyze-wfp`, `-list-app-packages`, `-wfp-events`, `-tcpip-events`).
 - Only one form of each option is allowed per run. You cannot pass two profiles, as in `-enable-shields-up:public -enable-shields-up:private`; run the tool twice.
 - Enable and disable cannot be combined in one run, even for different profiles. The combination is an error and nothing is changed. Run the tool twice.
 - A failed change is printed for that profile, and the process exits with that error.
@@ -83,9 +84,9 @@ With `-json`, `-list-app-packages` can be used alone, optionally with `-verbose`
 
 | Option | Effect |
 |---|---|
-| `-remove-callouts` | Lists third-party callout drivers, prompts `y`/`n` per driver, and deletes the filters that invoke the approved drivers' callouts. Waits, then restores them. |
+| `-remove-callouts` | Lists third-party callout drivers, prompts `y`/`n` per driver, and deletes the filters that invoke the approved drivers' callouts. Waits, then restores them. Requires the native 64-bit build on 64-bit Windows: a 32-bit WOW64 process rejects `-remove-callouts` with `ERROR_NOT_SUPPORTED` (`50`), naming the native 64-bit build, before any `-json` or `-jsonl` file is created. |
 | `-driver <name>` | Requires `-remove-callouts`. Selects drivers by case-insensitive **substring** and **skips the confirmation prompt**, so a short name can match several drivers. |
-| `-signal-restore-callouts` | Tells a waiting `-remove-callouts` instance to restore its filters. Must be the only option besides `-verbose`. |
+| `-signal-restore-callouts` | Tells a waiting `-remove-callouts` instance to restore its filters. Must be the only option besides `-verbose`. Supported in 32-bit WOW64 processes. |
 
 The usage text says `-driver` must follow `-remove-callouts`, but the parser accepts either order.
 
@@ -137,14 +138,15 @@ Most commands can be combined and run in this fixed order, regardless of the ord
 3. `-analyze-wfp`
 4. `-wfp-events` and/or `-tcpip-events` (when both are passed, they run concurrently through one shared event capture session until a console control event such as Ctrl-C)
 
-These exceptions take over the run. Removed commands are rejected right after `-?` and before `-json` checks. With `-json`, the `-json` checks (path, once, supported commands, combinations) run after removed-command checks and before the remaining rows below. `-signal-restore-callouts` signals only after the whole command line is validated. Options are checked in this order:
+These exceptions take over the run. Removed commands are rejected right after `-?` and before `-json`/`-jsonl` argument checks. `-signal-restore-callouts` without `-json`/`-jsonl` runs next (requiring only optional `-verbose`). In a 32-bit WOW64 process, `-clean-rules` and `-remove-callouts` are rejected next with `ERROR_NOT_SUPPORTED` (`50`), before `-json`/`-jsonl` command-combination validation and before any output file is created. `-signal-restore-callouts` signals only after the whole command line is validated. Options are checked in this order:
 
 | Condition | Result |
 |---|---|
 | `-?` present | Prints usage and exits `0`. |
 | `-analyze-inbound-rules` or `-analyze-app-package-rules` present | Prints the removed-command message naming `-analyze-rules`, prints usage, and exits with `ERROR_BAD_ARGUMENTS` (160). |
-| `-signal-restore-callouts` present | Signals and exits. Any other option except `-verbose` is an error. |
-| `-list-app-packages` present | Lists packages and exits. Other commands **and unrecognized arguments are ignored** (except `-?` and removed commands, which are checked earlier). |
+| `-signal-restore-callouts` present (without `-json` or `-jsonl`) | Signals and exits. Any other option except `-verbose` is an error (`E_INVALIDARG`). |
+| `-clean-rules` or `-remove-callouts` present in a 32-bit WOW64 process | Prints that the flag is not supported in a 32-bit WOW64 process (naming the native 64-bit build), prints usage, and exits with `ERROR_NOT_SUPPORTED` (`50`) before any `-json` or `-jsonl` file is created. |
+| `-list-app-packages` present | Lists packages and exits. Other commands **and unrecognized arguments are ignored** (except `-?`, removed commands, WOW64-rejected commands, and `-json` combinations, which are checked earlier). |
 | Any argument left unrecognized | Error, `ERROR_BAD_ARGUMENTS`. |
 | `-remove-callouts` present | Runs only callout removal. Other commands are ignored. |
 
@@ -172,7 +174,8 @@ Every run other than the early-exit commands also starts an ETW session to get c
 | Code | Meaning |
 |---|---|
 | `0` | Ran to the end with no recorded failures. WFP and IP load failures and unreadable firewall profile properties are printed but do not change the exit code. |
-| `E_INVALIDARG` (`0x80070057`) | No arguments, conflicting shields options, a missing `-driver` value, or an invalid `-json` usage. |
+| `E_INVALIDARG` (`0x80070057`) | No arguments, conflicting shields options, a missing `-driver` value, or an invalid `-json` / `-jsonl` usage. |
+| `ERROR_NOT_SUPPORTED` (`50`) | `-clean-rules` or `-remove-callouts` invoked in a 32-bit WOW64 process. |
 | `ERROR_BAD_ARGUMENTS` (160) | Unrecognized argument or removed command (`-analyze-inbound-rules`, `-analyze-app-package-rules`). |
 | `ERROR_INTERNAL_ERROR` (1359) | The restore event could not be opened, or an unexpected `std::exception`. |
 | Other | The `HRESULT` from an uncaught WIL error, or the first failure recorded during the run: a Shields Up change, a rule deletion, a filter restoration, or a firewall store, app-package, or AppContainer load that an analysis depended on. The run continues after a recorded failure. |

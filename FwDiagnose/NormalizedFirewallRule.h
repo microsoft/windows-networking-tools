@@ -22,6 +22,28 @@
 bool
 RunningUnderWow64() noexcept;
 
+// true for a 32-bit WOW64 process running on ARM64 Windows (or when host architecture cannot be verified)
+bool
+RunningUnderWow64OnArm64() noexcept;
+
+namespace details
+{
+using EnvVarLookupFn = std::function<std::optional<std::wstring>(PCWSTR name)>;
+
+// expands environment variables in original_filename as a native 64-bit process sees them, mapping WOW64
+// variables without mutating the process environment
+std::wstring
+ExpandStringAsNative(const std::wstring& original_filename, HRESULT& error, const EnvVarLookupFn& lookupEnv = {});
+
+// true when path contains a \Sysnative\ segment or ends with \Sysnative (case-insensitive)
+bool
+PathReferencesSysnative(std::wstring_view path) noexcept;
+
+// looks up path with WOW64 filesystem redirection temporarily disabled (returning ERROR_PATH_NOT_FOUND for \Sysnative\)
+HANDLE
+FindFileAsNative(PCWSTR path, WIN32_FIND_DATAW& findData, HRESULT& error) noexcept;
+} // namespace details
+
 // placeholders shared by the firewall rule printers so every rule prints the same set of fields
 inline constexpr PCWSTR FirewallRuleNoValueText = L"(none)";
 inline constexpr PCWSTR FirewallRuleEmptyText = L"(empty)";

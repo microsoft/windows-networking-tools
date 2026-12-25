@@ -114,8 +114,8 @@ namespace details
 static void
 LoadFirewallFunctions(PCWSTR& operation)
 {
-	operation = FW_API(LoadLibraryW);
-	g_FirewallApiModule = LoadLibraryW(L"FirewallAPI.dll");
+	operation = FW_API(LoadLibraryExW);
+	g_FirewallApiModule = LoadLibraryExW(L"FirewallAPI.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	THROW_LAST_ERROR_IF(!g_FirewallApiModule);
 	operation = FW_API(GetProcAddress);
 	g_FWOpenPolicyStore = reinterpret_cast<decltype(FWOpenPolicyStore)*>(
@@ -319,7 +319,7 @@ CheckForMissingAppRules(const FirewallPolicyObjects& policy, JsonCommand command
 {
 	const auto analysis = AnalyzeApplicationRules(
 	    policy.normalizedRules,
-	    RunningUnderWow64() ? ApplicationFileCheck::SkippedWow64Redirection : ApplicationFileCheck::Completed);
+	    RunningUnderWow64OnArm64() ? ApplicationFileCheck::SkippedWow64Redirection : ApplicationFileCheck::Completed);
 	WriteApplicationAnalysisJson(policy, analysis, command);
 	std::printf(
 	    "%ls",

@@ -28,6 +28,7 @@ enum class CommandLineRejection : uint8_t
 {
 	None,
 	RemovedCommand,
+	UnsupportedOnWow64,
 	SignalWithOtherOptions,
 	DisableShieldsUpRepeated,
 	EnableShieldsUpRepeated,
@@ -71,6 +72,8 @@ struct ParsedCommandLine
 {
 	// canonical lowercase flag literal, for RemovedCommand
 	PCWSTR removedCommand = nullptr;
+	// canonical lowercase flag literal, for UnsupportedOnWow64
+	PCWSTR unsupportedWow64Command = nullptr;
 	// in command-line order, for UnrecognizedArguments
 	std::vector<PCWSTR> unrecognizedArguments;
 
@@ -81,8 +84,8 @@ struct ParsedCommandLine
 	int exitCode = 0;
 };
 
-// the console line for a rejection, including its trailing "\n"; nullptr for None, RemovedCommand, and
-// UnrecognizedArguments
+// the console line for a rejection, including its trailing "\n"; nullptr for None, RemovedCommand,
+// UnsupportedOnWow64, and UnrecognizedArguments
 PCSTR
 GetCommandLineRejectionMessage(CommandLineRejection rejection) noexcept;
 
@@ -98,3 +101,6 @@ GetCommandLineRejectionMessage(CommandLineRejection rejection) noexcept;
 //
 ParsedCommandLine
 ParseCommandLine(int argc, const wchar_t* const argv[]);
+
+ParsedCommandLine
+ParseCommandLine(int argc, const wchar_t* const argv[], bool runningUnderWow64);

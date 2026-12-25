@@ -18,13 +18,13 @@ The branch work order, including completed implementation and remaining checks. 
 | 2 | B1: issues 1 (`On`/`Off`), 4 (blank line), 6 (Equivalent-to-Public note once per run) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 1 (soft: separate capture diff) | S | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
 | 3 | B2: issue 11 (no `app_container_sid_not_derived` flood), then issue 2 (no Top 3 rankings in `-clean-rules`) | [02](work-plan/02-console-json-fixes.md#batching-recommendation) | 2 | M | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
 | 4 | Issue 5: duplicates in read-only stores, which `-clean-rules` never modifies, get a per-store note (then the 03-5Q2 line) | [03](work-plan/03-clean-rules.md#issue-5-duplicates-are-still-reported-after--clean-rules) | 3 | S | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
-| 5 | Issue 3: `-clean-rules` deletes rules whose package is confirmed not installed | [03](work-plan/03-clean-rules.md#issue-3--clean-rules-does-not-delete-rules-whose-package-is-not-installed) | 3 (issue 11), 4 | L | Implemented (report-only `Unresolved` until VM F-AC); local Gates 1–4 & 6 pass; Gate 5 open |
-| 6 | Issues 7, 8, 9: fold `-analyze-inbound-rules` and `-analyze-app-package-rules` into `-analyze-rules` | [04](work-plan/04-fold-analysis-commands.md) | 1, 2, 3; 4 and 5 (soft: same function) | L | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
-| 7 | B3: issue 10 (third-party callouts grouped by driver) | [02](work-plan/02-console-json-fixes.md#issue-10-group-third-party-callouts-by-driver-with-the-drivers-friendly-name) | 3 (may move earlier; independent of 4-6) | M | Implemented; local Gates 1–4 & 6 pass; Gate 5 open |
-| 8 | Event JSON: E1 console refactor, E2 sink, E3-E4 `-jsonl`, E5 `-json` spool, E6 termination, E7 docs | [05](work-plan/05-event-json.md#13-increments) | 1 (E0 is item 12) | L | Implemented; local Gates 1–4 & 6 pass; Gate 5 / live events open |
-| 8b | AppContainer augmentation: `NetworkIsolationEnumAppContainers` (`NETISO_FLAG_FORCE_COMPUTE_BINARIES`, binaries & capabilities) in `-list-app-packages` and `-analyze-rules`/`-clean-rules` | [ARCHITECTURE](ARCHITECTURE.md), [JSON-OUTPUT](JSON-OUTPUT.md) | 5, 6 | M | Implemented; local Gates 1–4, 6 & live `-list-app-packages -json` pass; Gate 5 & F-AC open |
-| 9 | VM end-to-end tests V1-V4; V5 (events) after 8 | [06](work-plan/06-vm-e2e.md#28-increments-for-scope-2) | 6; user approvals A1-A8 | L | Host prep done (`06-Q1` `-ReportsOnly` + `06-Q2` flush); VM awaits approvals A1–A8 |
-| 10 | WOW64 native application-file checks: probe first, then design | [07](work-plan/07-wow64.md) | probe; user go-ahead | M | deferred |
+| 5 | Issue 3: `-clean-rules` deletes rules whose package is confirmed not installed | [03](work-plan/03-clean-rules.md#issue-3--clean-rules-does-not-delete-rules-whose-package-is-not-installed) | 3 (issue 11), 4 | L | Implemented (`Complete` on native `AMD64` after `F-AC` proof; `Unresolved` on `ARM64` & emulated `x64`-on-`ARM64`; `-clean-rules` rejected on WOW64, so `GetAppContainerCoverage` is not reached on WOW64); local Gates 1–4 & 6 + VM pass |
+| 6 | Issues 7, 8, 9: fold `-analyze-inbound-rules` and `-analyze-app-package-rules` into `-analyze-rules` | [04](work-plan/04-fold-analysis-commands.md) | 1, 2, 3; 4 and 5 (soft: same function) | L | Implemented; local Gates 1–4 & 6 + VM pass |
+| 7 | B3: issue 10 (third-party callouts grouped by driver) | [02](work-plan/02-console-json-fixes.md#issue-10-group-third-party-callouts-by-driver-with-the-drivers-friendly-name) | 3 (may move earlier; independent of 4-6) | M | Implemented; local Gates 1–4 & 6 + VM pass |
+| 8 | Event JSON: E1 console refactor, E2 sink, E3-E4 `-jsonl`, E5 `-json` spool, E6 termination, E7 docs, `05-Q7`/`05-Q8` console fixes | [05](work-plan/05-event-json.md#13-increments) | 1 (E0 is item 12) | L | Implemented; local Gates 1–4 & 6 + VM pass |
+| 8b | AppContainer augmentation: `NetworkIsolationEnumAppContainers` (`NETISO_FLAG_FORCE_COMPUTE_BINARIES`, binaries & capabilities) in `-list-app-packages` and `-analyze-rules`/`-clean-rules` | [ARCHITECTURE](ARCHITECTURE.md), [JSON-OUTPUT](JSON-OUTPUT.md) | 5, 6 | M | Implemented; local Gates 1–4, 6 + VM pass |
+| 9 | VM end-to-end tests V1-V5 (`F-AC`, Gate 5, `Wow64Probe`) | [06](work-plan/06-vm-e2e.md#28-increments-for-scope-2) | 6; user approvals A1-A8 | L | Implemented and verified on `FwDiagnose-E2E` (`26300.9457`, approvals `A1–A8`) |
+| 10 | WOW64 native application-file checks (`x64` scope; `ARM64` skipped until probed) and WOW64 command policy (`-clean-rules` / `-remove-callouts` rejected; Shields Up & read-only supported) | [07](work-plan/07-wow64.md) | probe; user go-ahead | M | Implemented (`x64` probe verified on `26300.9457`; `ARM64` stays skipped per `07-Q9`/`07-Q10`; `07-Q11` and `x86` `F-AC` probing closed as not needed) |
 
 Dependency notes: 04 phase 1 lists item 12 and issues 1, 4, 6, 11, 2, 5, 3 as prerequisites; 5 and 3 are soft (independent logic, but they edit `ProcessFirewallRules` too). 02 says B3 can go anywhere after B2. 05's increments need only item 12; they can run in parallel with steps 2-7 if a second implementer is free, but each pass still has its own capture baseline.
 
@@ -46,9 +46,9 @@ Dependency notes: 04 phase 1 lists item 12 and issues 1, 4, 6, 11, 2, 5, 3 as pr
 
 ## Decisions needed from the user
 
-Already decided: item 12 = option (c); `schemaVersion` stays `"1.0"` for the report changes; `-json` is not yet released (schema changes need no version bump); WOW64 is deferred. Detail and alternatives are in each file.
+Already decided: item 12 = option (c); `schemaVersion` stays `"1.0"` for the report changes; `-json` is not yet released (schema changes need no version bump); `F-AC` logged-off AppContainer coverage is `Complete` on native `AMD64`; `x86`-on-`x64` WOW64 application-file checks are implemented for `-analyze-rules` (`ARM64` remains `Unresolved` / skipped until probed on `ARM64` hardware); and 32-bit WOW64 processes reject `-clean-rules` and `-remove-callouts` with `ERROR_NOT_SUPPORTED` (`50`) before any `-json`/`-jsonl` file is created (naming the native 64-bit build), while keeping `-enable-shields-up`, `-disable-shields-up`, `-signal-restore-callouts`, and all read-only commands (`-analyze-rules`, `-analyze-wfp`, `-list-app-packages`, `-wfp-events`, `-tcpip-events`) supported (`07-Q11` and `x86` `F-AC` probing are permanently closed as not needed). Detail and alternatives are in each file.
 
-The item 12, B1–B3, Issue 3/5, Fold, Event JSON, and `06-Q1`/`06-Q2` choices below are approved by the user and reflected in the current implementation. The open items remaining for user approval are `06-A1..A8` (VM provisioning and execution) and `07-Q9..Q11` (deferred WOW64 work).
+All item 12, B1–B3, Issue 3/5, Fold, Event JSON, `06-A1..A8`, `06-Q1`/`06-Q2`, and `07-Q9..Q11` decisions below are approved by the user and reflected in the current implementation; only the deferred `ARM64` hardware probes (`03-3Q7`, `07-Q9`/`07-Q10`) remain open for future hardware follow-up.
 
 | ID | Question | Decision / Recommended | Blocks |
 |----|----------|-------------|--------|
@@ -74,7 +74,7 @@ The item 12, B1–B3, Issue 3/5, Fold, Event JSON, and `06-Q1`/`06-Q2` choices b
 | 03-3Q4 | Record not-confirmed rules in JSON? | **Decided (user):** Yes: `cleanup` info diagnostic `missing_package_not_confirmed` | 5 |
 | 03-3Q5 | `CheckFailed` for one name fails the store? | **Decided (user):** No | 5 |
 | 03-3Q6 | `NetworkIsolationEnumAppContainers` flags | **Decided (user):** `NETISO_FLAG_FORCE_COMPUTE_BINARIES` until the VM probe shows `0` is equal (required for `binaries` output in `-list-app-packages` and `-analyze-rules`) | 5, 8b |
-| 03-3Q7 | Logged-off users' AppContainers not enumerated, or platform not probed | **Decided (user):** Coverage `Unresolved`: report only, never delete (until VM fixture F-AC passes) | 5 |
+| 03-3Q7 | Logged-off users' AppContainers not enumerated, or platform not probed | **Decided (user) + VM F-AC verified (`26300.9457`):** `Complete` on native `AMD64` (`IsWow64Process2`); `Unresolved` (report-only, never delete) on `ARM64` (including emulated `x64`) and unprobed platforms (`GetAppContainerCoverage` is no longer reached on WOW64 in production and `x86` `F-AC` probing is permanently closed as not needed because `-clean-rules` is rejected on WOW64) | 5 |
 | 03-3Q8 | Approved rule fails the pre-deletion re-check | **Decided (user):** `NotAttempted` + console line + diagnostic | 5 |
 | 03-5Q1 | Add the read-only fact to `analyze_rules` JSON? | **Decided (user):** No | 4 |
 | 03-5Q2 | Add an "After cleanup ... remaining" line in writable stores? | **Decided (user):** Yes, separate step after the note | 4 |
@@ -96,16 +96,16 @@ The item 12, B1–B3, Issue 3/5, Fold, Event JSON, and `06-Q1`/`06-Q2` choices b
 | 05-Q4 | Event and report commands under `-json` | **Decided (user):** Exclusive | 8 |
 | 05-Q5 | `-assemble-event-spool` later? | **Decided (user):** Not now | 8 |
 | 05-Q6 | Where event tests live | **Decided (user):** Rename to `EventPrintTests`; JSON in `ProfileJsonReportTests` | 8 |
-| 05-Q7 | Fix WFP console quirks now? | **Decided (user):** No: byte-identical first, fix later | 8 |
-| 05-Q8 | Replace `FAIL_FAST` on time conversion? | **Decided (user):** Yes, in that later fix | 8 |
+| 05-Q7 | Fix WFP console quirks now? | **Decided (user):** Byte-identical in Step 8, then fixed in follow-up pass | 8, 10 |
+| 05-Q8 | Replace `FAIL_FAST` on time conversion? | **Decided (user):** Yes, implemented in follow-up pass | 8, 10 |
 | 05-Q12 | Queue capacity and timeout | **Decided (user):** Constants | 8 |
 | 05-Q13 | `-json` event target after a failed assembly | **Decided (user):** Complete or untouched (temp file + rename); spool kept | 8 |
-| 06-A1..A8 | VM approvals (create, copy, read-only, mutating, clean, Shields Up, traffic, revert) | Each a separate dated yes | 9 |
+| 06-A1..A8 | VM approvals (create, copy, read-only, mutating, clean, Shields Up, traffic, revert) | **Decided (user, 2026-12-23):** Approved for `FwDiagnose-E2E` | 9 |
 | 06-Q1 | Validating VM reports | **Decided (user):** Tester adds a `-ReportsOnly` validator mode (implemented) | 9 |
 | 06-Q2 | Prompts not flushed before reading stdin | **Decided (user):** Flush implemented (`FlushPromptOutput` / `fflush(stdout)` before each stdin prompt read; not ConPTY) | 9 (V4) |
-| 07-Q9 | ARM64 probe; skip until then? | Keep the ARM64 skip until probed | 10 |
-| 07-Q10 | `wow64_redirection` in schema | Keep while the ARM64 skip emits it; remove only after the probe, when no producer remains | 10 |
-| 07-Q11 | Native redirection for string-resource DLLs? | No, follow-up | 10 |
+| 07-Q9 | ARM64 probe; skip until then? | **Decided (user):** Keep the `ARM64` skip until probed on `ARM64` hardware (`x64` probe verified on `26300.9457`) | 10 |
+| 07-Q10 | `wow64_redirection` in schema | **Decided (user):** Keep while the `ARM64` skip emits it; remove only after an `ARM64` probe removes the last producer | 10 |
+| 07-Q11 | Native redirection for string-resource DLLs? | **Decided (user, closed as not needed):** `FWEnumFirewallRules` resolves system indirect strings natively on live machines and WOW64 cannot run `-clean-rules` | 10 |
 
 ## Gates
 
@@ -126,12 +126,9 @@ Every pass runs all six [gates in RESUME.md](RESUME.md#gates-run-all-before-comm
 - 06: every item of the [06 acceptance checks](work-plan/06-vm-e2e.md#29-acceptance-checks).
 - 07: the [07 acceptance checks](work-plan/07-wow64.md#37-acceptance-checks).
 
-## Deferred product follow-ups
+## Remaining hardware-dependent follow-ups
 
-Non-blocking engineering cleanups tracked for a subsequent pass:
+The `FirewallRules.cpp` (`LoadLibraryExW`), `FirewallRulePrintTests.cpp` (`InstalledPackageLookups` designated initializers), `TcpipEvents.cpp` (duplicate `PathDirection` read removed; `IpDiscardReason`, `InetDiscardReason`, and `FlDiscardReason` reference enums intentionally retained), `ProfileJsonReportAppPackages.cpp` (local `data` build & double-OOM fallback), `WfpEvents.cpp` (`05-Q7`/`05-Q8`), WOW64 `-clean-rules`/`-remove-callouts` rejection (`ERROR_NOT_SUPPORTED`), and `ARCHITECTURE.md` / `TESTING-PLAN.md` mixed-reference wording items are implemented. `07-Q11` (`ExpandStringResourcePath` WOW64 redirection) and `x86` `F-AC` probing are permanently closed as not needed (`FWEnumFirewallRules` resolves system indirect strings natively on live machines and WOW64 cannot run `-clean-rules`, so `GetAppContainerCoverage` is no longer reached on WOW64 in production). Remaining items requiring separate `ARM64` hardware or future cleanup:
 
-- **`FirewallRules.cpp` DLL search order:** Replace `LoadLibraryW(L"FirewallAPI.dll")` with `LoadLibraryExW(L"FirewallAPI.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)` (matching `AppContainers.cpp` and `NormalizedFirewallRule.cpp`).
-- **`FirewallRulePrintTests.cpp` cleanup & test precision:** Convert `InstalledPackageLookups` to designated initializers and replace the modulo-0 boundary test values (`65536` network, `256` framing) with strictly discriminating non-zero wrap values (`65537`, `257` are already covered).
-- **`TcpipEvents.cpp` legacy enum cleanup:** Remove the unused `IpDiscardReason`, `InetDiscardReason`, and `FlDiscardReason` enums now superseded by `EventRecords.h`.
-- **AppContainer double-OOM & mixed-reference polish:** In `ProfileJsonReportAppPackages.cpp`, build the local `data` object before inserting `inventory`/`appContainers` into `Result(command)` (or synthesize `app_container_enumeration_failed` in `BuildAppContainerInventoryJson` if double-OOM leaves `diagnostics` empty while `status == Failed`); align `ARCHITECTURE.md` and `TESTING-PLAN.md` mixed-reference wording on `missingPackageFamilyNameShapeRuleCount` with `JSON-OUTPUT.md`.
-- **Console / live-event follow-ups:** Address any remaining `05-Q7` / `05-Q8` console rendering cleanups after live Gate 5 event capture verification.
+- **ARM64 hardware probes (`03-3Q7`, `07-Q9`, `07-Q10`):** Run `F-AC` and `Wow64Probe` (`ARM64` + `x86` emulation) on an `ARM64` Windows machine before changing `GetAppContainerCoverage` (`Unresolved` on `ARM64`), `RunningUnderWow64OnArm64`, or removing `wow64_redirection` from `analyze-rules.schema.json`.
+- **`EventPrintTests.cpp` wrap-boundary cleanup:** Replace the modulo-0 boundary values (`65536` network, `256` framing) if stricter single-value assertions are desired alongside the existing `65537` / `257` tests.

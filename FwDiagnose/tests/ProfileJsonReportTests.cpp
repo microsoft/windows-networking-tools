@@ -36,6 +36,7 @@ GetTestGuid(GUID* guid) noexcept
 #include "..\RuleTargetAnalysis.h"
 #include "..\ShieldsUpChange.h"
 #include "..\FwDiagnose.h"
+#include "..\AppContainers.h"
 
 // sets run.verbose in the open report; the tests stub VerboseOutputEnabled to false, so the report's flag is the
 // only verbosity the writers see
@@ -4475,7 +4476,7 @@ struct ProductionOrderCleanup
 // Parameters:
 //   store        [in, out] - the store; its rules are sorted and marked deleted as production does
 //   verbose      [in] - whether the report was started with -verbose; selects the ranking limit
-//   fileCheck    [in] - SkippedWow64Redirection for a 32-bit build on 64-bit Windows, otherwise Completed
+//   fileCheck    [in] - SkippedWow64Redirection when WOW64 file checks are skipped (ARM64 WOW64), otherwise Completed
 //   countFilters [in] - the WFP filter counts for a rule name
 //   cleanup      [in] - nullptr for -analyze-rules
 //   missingFamily [in] - the lowercase package family name of the one package that is not installed, or empty
@@ -5324,7 +5325,7 @@ TestAnalyzeRulesProductionOrderJson(PCWSTR outputPath)
 	// (d) the profile query failed before any profile, and no store was loaded: RSOP is not present and every other
 	// store failed to load, each naming the API its load failed in (or load_firewall_rules when none was recorded)
 	const std::array<PCWSTR, 5>
-	    loadOperations{L"FWOpenPolicyStore", L"FWEnumFirewallRules", L"LoadLibraryW", L"GetProcAddress", nullptr};
+	    loadOperations{L"FWOpenPolicyStore", L"FWEnumFirewallRules", L"LoadLibraryExW", L"GetProcAddress", nullptr};
 	for (const bool verbose : {false, true})
 	{
 		std::deque<ProductionOrderStore> unloadedStores;
@@ -5995,7 +5996,7 @@ TestAnalyzeRulesAllStoresProductionOrderJson(PCWSTR outputPath)
 		Check(
 		    applications.GetNamedString(L"status") == L"skipped" &&
 		        applications.GetNamedString(L"reason") == L"wow64_redirection",
-		    "The application analysis of a 32-bit build on 64-bit Windows is not skipped for wow64_redirection.");
+		    "Application analysis with SkippedWow64Redirection is not skipped for wow64_redirection.");
 	}
 }
 
@@ -8811,11 +8812,11 @@ PauseKeyOrderCheck()
 
 // parses a command line the way wmain would see it: the program name is argv[0]
 static ParsedCommandLine
-ParseTestCommandLine(const std::vector<PCWSTR>& arguments)
+ParseTestCommandLine(const std::vector<PCWSTR>& arguments, bool runningUnderWow64 = false)
 {
 	std::vector<PCWSTR> argv{L"FwDiagnose.exe"};
 	argv.insert(argv.end(), arguments.begin(), arguments.end());
-	return ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+	return ParseCommandLine(static_cast<int>(argv.size()), argv.data(), runningUnderWow64);
 }
 
 static bool
@@ -8897,7 +8898,8 @@ TestCommandLineParsing()
 	            "A driver name must be specified after -driver\n") == 0 &&
 	        GetCommandLineRejectionMessage(CommandLineRejection::None) == nullptr &&
 	        GetCommandLineRejectionMessage(CommandLineRejection::UnrecognizedArguments) == nullptr &&
-	        GetCommandLineRejectionMessage(CommandLineRejection::RemovedCommand) == nullptr,
+	        GetCommandLineRejectionMessage(CommandLineRejection::RemovedCommand) == nullptr &&
+	        GetCommandLineRejectionMessage(CommandLineRejection::UnsupportedOnWow64) == nullptr,
 	    "A command-line rejection message is incorrect.");
 
 	// no arguments: the usage and E_INVALIDARG
@@ -9295,6 +9297,186 @@ TestCommandLineParsing()
 		        CommandLineOptionsSummary(first.options) == CommandLineOptionsSummary(second.options),
 		    "Parsing the same command line twice gives different results.");
 	}
+
+	// WOW64 rejection: -clean-rules and -remove-callouts are rejected with UnsupportedOnWow64 and
+	// ERROR_NOT_SUPPORTED (50), in command-line order, before -json/-jsonl validation, -driver, and -list-app-packages
+	{
+		constexpr int c_notSupported = static_cast<int>(ERROR_NOT_SUPPORTED);
+		struct Wow64RejectedCase
+		{
+			std::vector<PCWSTR> arguments;
+			PCWSTR expectedCommand;
+		};
+		const std::vector<Wow64RejectedCase> wow64RejectedCases{
+		    {{L"-clean-rules"}, L"-clean-rules"},
+		    {{L"-CLEAN-RULES"}, L"-clean-rules"},
+		    {{L"-clean-rules", L"-json", L"out.json"}, L"-clean-rules"},
+		    {{L"-clean-rules", L"-jsonl", L"out.jsonl"}, L"-clean-rules"},
+		    {{L"-clean-rules", L"-list-app-packages"}, L"-clean-rules"},
+		    {{L"-clean-rules", L"-analyze-rules"}, L"-clean-rules"},
+		    {{L"-remove-callouts"}, L"-remove-callouts"},
+		    {{L"-REMOVE-CALLOUTS"}, L"-remove-callouts"},
+		    {{L"-remove-callouts", L"-json", L"out.json"}, L"-remove-callouts"},
+		    {{L"-remove-callouts", L"-jsonl", L"out.jsonl"}, L"-remove-callouts"},
+		    {{L"-remove-callouts", L"-driver", L"abc"}, L"-remove-callouts"},
+		    {{L"-remove-callouts", L"-driver"}, L"-remove-callouts"},
+		    {{L"-list-app-packages", L"-remove-callouts"}, L"-remove-callouts"},
+		    {{L"-clean-rules", L"-remove-callouts"}, L"-clean-rules"},
+		    {{L"-remove-callouts", L"-clean-rules"}, L"-remove-callouts"}};
+		for (const auto& wow64Case : wow64RejectedCases)
+		{
+			const auto parsed = ParseTestCommandLine(wow64Case.arguments, true);
+			Check(
+			    parsed.action == CommandLineAction::Reject &&
+			        parsed.rejection == CommandLineRejection::UnsupportedOnWow64 && parsed.exitCode == c_notSupported &&
+			        parsed.unsupportedWow64Command != nullptr &&
+			        std::wcscmp(parsed.unsupportedWow64Command, wow64Case.expectedCommand) == 0 &&
+			        parsed.unrecognizedArguments.empty(),
+			    "A WOW64-unsupported command line was not rejected with UnsupportedOnWow64 and ERROR_NOT_SUPPORTED.");
+		}
+
+		// precedence under WOW64: -?, RemovedCommand, SignalWithOtherOptions, and -json syntax errors win
+		for (const auto& usageArgs :
+		     std::vector<std::vector<PCWSTR>>{{L"-clean-rules", L"-?"}, {L"-remove-callouts", L"-?"}})
+		{
+			const auto parsed = ParseTestCommandLine(usageArgs, true);
+			Check(
+			    parsed.action == CommandLineAction::ShowUsage && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None,
+			    "-? did not take precedence over a WOW64-unsupported command.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-clean-rules", L"-analyze-inbound-rules"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Reject &&
+			        parsed.rejection == CommandLineRejection::RemovedCommand && parsed.exitCode == c_badArguments &&
+			        parsed.removedCommand != nullptr &&
+			        std::wcscmp(parsed.removedCommand, L"-analyze-inbound-rules") == 0 &&
+			        parsed.unsupportedWow64Command == nullptr,
+			    "RemovedCommand did not take precedence over UnsupportedOnWow64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-signal-restore-callouts", L"-clean-rules"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Reject &&
+			        parsed.rejection == CommandLineRejection::SignalWithOtherOptions &&
+			        parsed.exitCode == c_invalidArgument && parsed.unsupportedWow64Command == nullptr,
+			    "SignalWithOtherOptions did not take precedence over UnsupportedOnWow64.");
+		}
+		{
+			bool threwMissingJsonPath = false;
+			try
+			{
+				static_cast<void>(ParseTestCommandLine({L"-clean-rules", L"-json"}, true));
+			}
+			catch (const wil::ResultException& ex)
+			{
+				threwMissingJsonPath =
+				    ex.GetErrorCode() == E_INVALIDARG &&
+				    std::string_view(ex.what()).find("-json requires an output path.") != std::string_view::npos;
+			}
+			Check(threwMissingJsonPath, "-clean-rules -json without path did not throw E_INVALIDARG under WOW64.");
+		}
+
+		// commands that remain supported under WOW64
+		{
+			const auto parsed = ParseTestCommandLine({L"-enable-shields-up"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.enableShieldsUp &&
+			        ShieldsUpProfilesAre(parsed.options, true, true, true),
+			    "-enable-shields-up was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-enable-shields-up:Private"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.enableShieldsUp &&
+			        ShieldsUpProfilesAre(parsed.options, false, true, false),
+			    "-enable-shields-up:Private was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-disable-shields-up"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.disableShieldsUp &&
+			        ShieldsUpProfilesAre(parsed.options, true, true, true),
+			    "-disable-shields-up was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-disable-shields-up:Public", L"-json", L"r.json"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.disableShieldsUp &&
+			        ShieldsUpProfilesAre(parsed.options, true, false, false) && parsed.options.jsonPath != nullptr &&
+			        std::wcscmp(parsed.options.jsonPath, L"r.json") == 0,
+			    "-disable-shields-up:Public -json r.json was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-analyze-rules"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.analyzeRules,
+			    "-analyze-rules was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-analyze-wfp"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.analyzeWfp,
+			    "-analyze-wfp was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-list-app-packages"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.listAppPackages,
+			    "-list-app-packages was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-wfp-events"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.wfpEvents,
+			    "-wfp-events was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-tcpip-events"}, true);
+			Check(
+			    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None && parsed.options.tcpipEvents,
+			    "-tcpip-events was not accepted under WOW64.");
+		}
+		{
+			const auto parsed = ParseTestCommandLine({L"-signal-restore-callouts"}, true);
+			Check(
+			    parsed.action == CommandLineAction::SignalRestoreCallouts && parsed.exitCode == 0 &&
+			        parsed.rejection == CommandLineRejection::None,
+			    "-signal-restore-callouts was not accepted under WOW64.");
+		}
+
+		// 2-arg production overload exercises the live RunningUnderWow64() branch on x86 vs native x64
+		{
+			const std::array<PCWSTR, 2> argv{L"FwDiagnose.exe", L"-clean-rules"};
+			const auto parsed = ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+			if (RunningUnderWow64())
+			{
+				Check(
+				    parsed.action == CommandLineAction::Reject &&
+				        parsed.rejection == CommandLineRejection::UnsupportedOnWow64 &&
+				        parsed.exitCode == c_notSupported && parsed.unsupportedWow64Command != nullptr &&
+				        std::wcscmp(parsed.unsupportedWow64Command, L"-clean-rules") == 0,
+				    "2-arg ParseCommandLine did not reject -clean-rules under WOW64.");
+			}
+			else
+			{
+				Check(
+				    parsed.action == CommandLineAction::Run && parsed.exitCode == 0 &&
+				        parsed.rejection == CommandLineRejection::None && parsed.options.cleanRules,
+				    "2-arg ParseCommandLine did not accept -clean-rules on native architecture.");
+			}
+		}
+	}
 }
 
 //
@@ -9367,6 +9549,45 @@ TestCommandLineCreatesNoFile(PCWSTR outputPath)
 			Check(IsProfileJsonReportClosed(), "Parsing a command line left a JSON report open.");
 			Check(readSentinel() == sentinelText, "Parsing a rejected command line changed an existing JSON file.");
 			Check(!fs::exists(missingPath), "Parsing a rejected command line created the JSON file.");
+		}
+
+		for (const auto& arguments : std::vector<std::vector<PCWSTR>>{
+		         {L"-json", path, L"-clean-rules"},
+		         {L"-json", path, L"-remove-callouts"},
+		         {L"-jsonl", path, L"-clean-rules"},
+		         {L"-jsonl", path, L"-remove-callouts"}})
+		{
+			const auto parsed = ParseTestCommandLine(arguments, true);
+			Check(
+			    parsed.action == CommandLineAction::Reject &&
+			        parsed.rejection == CommandLineRejection::UnsupportedOnWow64 &&
+			        parsed.exitCode == static_cast<int>(ERROR_NOT_SUPPORTED),
+			    "A WOW64-rejected command line with -json/-jsonl was not rejected with UnsupportedOnWow64.");
+			Check(IsProfileJsonReportClosed(), "Parsing a WOW64-rejected command line left a JSON report open.");
+			Check(
+			    readSentinel() == sentinelText,
+			    "Parsing a WOW64-rejected command line changed an existing JSON file.");
+			Check(!fs::exists(missingPath), "Parsing a WOW64-rejected command line created the JSON file.");
+		}
+
+		if (RunningUnderWow64())
+		{
+			for (const auto* jsonFlag : {L"-json", L"-jsonl"})
+			{
+				for (const auto* flag : {L"-clean-rules", L"-remove-callouts"})
+				{
+					const std::array<PCWSTR, 4> argv{L"FwDiagnose.exe", jsonFlag, path, flag};
+					const auto parsed = ParseCommandLine(static_cast<int>(argv.size()), argv.data());
+					Check(
+					    parsed.action == CommandLineAction::Reject &&
+					        parsed.rejection == CommandLineRejection::UnsupportedOnWow64 &&
+					        parsed.exitCode == static_cast<int>(ERROR_NOT_SUPPORTED),
+					    "2-arg ParseCommandLine did not reject a WOW64-unsupported command with -json/-jsonl.");
+					Check(IsProfileJsonReportClosed(), "2-arg ParseCommandLine left a JSON report open.");
+					Check(readSentinel() == sentinelText, "2-arg ParseCommandLine changed an existing JSON file.");
+					Check(!fs::exists(missingPath), "2-arg ParseCommandLine created the JSON file.");
+				}
+			}
 		}
 	}
 
@@ -11699,6 +11920,72 @@ TestBatch8AppContainerJson(PCWSTR outputPath)
 		    "list_app_packages AppContainer failure status or diagnostic mismatch");
 	}
 
+	// 3b. BuildAppContainerInventoryJson / WriteListAppPackagesJson double-OOM fallback (status == Failed with
+	// empty diagnostics synthesizes app_container_enumeration_failed)
+	{
+		AppContainerInventoryResult doubleOomWithOp;
+		doubleOomWithOp.status = AppContainerEnumerationStatus::Failed;
+		doubleOomWithOp.enumerationError = E_OUTOFMEMORY;
+		doubleOomWithOp.enumerationOperation = L"NetworkIsolationEnumAppContainers";
+
+		InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+		WriteListAppPackagesJson(completedPkgInventory, doubleOomWithOp, JsonCommand::ListAppPackages);
+		FinishProfileJsonReport(E_OUTOFMEMORY, ReportRunOutcome::RanToEnd);
+
+		const auto report = ReadJsonReport(outputPath);
+		const auto result = GetOnlyResult(report, L"list_app_packages");
+		const auto acSection = result.GetNamedObject(L"data").GetNamedObject(L"appContainers");
+		const auto diags = acSection.GetNamedArray(L"diagnostics");
+		Check(
+		    acSection.GetNamedString(L"status") == L"failed" && diags.Size() == 1 &&
+		        diags.GetAt(0).GetObject().GetNamedString(L"code") == L"app_container_enumeration_failed" &&
+		        diags.GetAt(0).GetObject().GetNamedString(L"operation") == L"NetworkIsolationEnumAppContainers" &&
+		        diags.GetAt(0).GetObject().GetNamedObject(L"subject").GetNamedString(L"property") ==
+		            L"installedAppContainers" &&
+		        diags.GetAt(0).GetObject().GetNamedObject(L"error").GetNamedString(L"hex") == L"0x8007000E",
+		    "WriteListAppPackagesJson must synthesize app_container_enumeration_failed when diagnostics are empty");
+
+		AppContainerInventoryResult doubleOomNoError;
+		doubleOomNoError.status = AppContainerEnumerationStatus::Failed;
+		doubleOomNoError.enumerationError = S_OK;
+		doubleOomNoError.enumerationOperation = nullptr;
+
+		InitializeProfileJsonReport(outputPath, {L"-list-app-packages"});
+		WriteListAppPackagesJson(completedPkgInventory, doubleOomNoError, JsonCommand::ListAppPackages);
+		FinishProfileJsonReport(E_OUTOFMEMORY, ReportRunOutcome::RanToEnd);
+
+		const auto fallbackReport = ReadJsonReport(outputPath);
+		const auto fallbackAc = GetOnlyResult(fallbackReport, L"list_app_packages")
+		                            .GetNamedObject(L"data")
+		                            .GetNamedObject(L"appContainers");
+		const auto fallbackDiag = fallbackAc.GetNamedArray(L"diagnostics").GetAt(0).GetObject();
+		Check(
+		    fallbackAc.GetNamedArray(L"diagnostics").Size() == 1 &&
+		        fallbackDiag.GetNamedString(L"code") == L"app_container_enumeration_failed" &&
+		        fallbackDiag.GetNamedString(L"operation") == L"load_app_containers" &&
+		        fallbackDiag.GetNamedObject(L"error").GetNamedString(L"hex") == L"0x8007000E",
+		    "WriteListAppPackagesJson must fall back to load_app_containers and E_OUTOFMEMORY");
+	}
+
+	// 3c. GetAppContainerCoverage matches Complete on native x64 and Unresolved on x86
+	{
+		HRESULT coverageErr = E_FAIL;
+		const auto coverage = GetAppContainerCoverage(coverageErr);
+		Check(coverageErr == S_OK, "GetAppContainerCoverage must return S_OK");
+#if defined(_M_IX86)
+		Check(coverage == AppContainerCoverage::Unresolved, "x86 GetAppContainerCoverage must be Unresolved");
+#elif defined(_M_AMD64)
+		USHORT processMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		USHORT nativeMachine = IMAGE_FILE_MACHINE_UNKNOWN;
+		const bool ok = IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) != FALSE;
+		const auto expected =
+		    (ok && processMachine == IMAGE_FILE_MACHINE_UNKNOWN && nativeMachine == IMAGE_FILE_MACHINE_AMD64)
+		        ? AppContainerCoverage::Complete
+		        : AppContainerCoverage::Unresolved;
+		Check(coverage == expected, "x64 GetAppContainerCoverage must match host machine");
+#endif
+	}
+
 	// 4. analyze_rules & clean_rules packageAnalysis conformance captures (production 10-store order, summary &
 	// verbose) covering matchedAppContainerRuleCount, verbose-only matchedAppContainerRules (package_id,
 	// package_family_name, both, failed derivation on matched entry), and app_container_enumeration_failed
@@ -12725,6 +13012,32 @@ try
 	    stores.GetAt(stores.Size() - 2).GetObject().GetNamedObject(L"applicationAnalysis").GetNamedString(L"status") ==
 	        L"completed",
 	    "Application analysis written to an older store record.");
+
+	// x86 WOW64 on x64 runs native file checks and reports applicationAnalysis status = completed (not skipped)
+	if (!RunningUnderWow64OnArm64())
+	{
+		wchar_t agentPath[] = L"%SystemRoot%\\System32\\agentservice.exe";
+		FW_RULE agentFwRule{};
+		agentFwRule.wSchemaVersion = FW_BINARY_VERSION_33;
+		agentFwRule.wszRuleId = const_cast<PWSTR>(L"{agent-rule}");
+		agentFwRule.wszName = const_cast<PWSTR>(L"Agent Service Rule");
+		agentFwRule.wszLocalApplication = agentPath;
+		std::vector<NormalizedFirewallRule> agentRules;
+		agentRules.emplace_back(&agentFwRule, FW_BINARY_VERSION_33);
+		const auto agentAnalysis = AnalyzeApplicationRules(
+		    agentRules,
+		    RunningUnderWow64OnArm64() ? ApplicationFileCheck::SkippedWow64Redirection
+		                               : ApplicationFileCheck::Completed);
+		WriteFirewallRuleStatusJson(store, 1, {}, JsonCommand::AnalyzeRules, RuleStatusAnalysis::Performed);
+		WriteApplicationAnalysisJson(store, agentAnalysis, JsonCommand::AnalyzeRules);
+		const auto completedOnHost = stores.GetAt(stores.Size() - 1).GetObject().GetNamedObject(L"applicationAnalysis");
+		Check(
+		    completedOnHost.GetNamedString(L"status") == L"completed" && !completedOnHost.HasKey(L"reason") &&
+		        completedOnHost.GetNamedNumber(L"applicationRuleCount") == 1 &&
+		        completedOnHost.GetNamedNumber(L"missingApplicationRuleCount") == 0 &&
+		        completedOnHost.GetNamedNumber(L"uncheckedApplicationRuleCount") == 0,
+		    "x64 and x86-on-x64 applicationAnalysis must complete and find System32-only binaries.");
+	}
 
 	// a store with no application rules still has the section, with zero counts and empty lists
 	for (const bool verbose : {false, true})

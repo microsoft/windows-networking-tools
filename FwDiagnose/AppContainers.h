@@ -191,6 +191,12 @@ FindAppContainer(PCWSTR package_sid, const NormalizedString& package_family_name
 std::vector<AppContainerSidFailure>
 GetAppContainerSidFailures();
 
+// classifies whether the process has verified, complete, system-wide AppContainer coverage from an
+// IsWow64Process2 result (true only for native x64 on AMD64 hardware)
+AppContainerCoverage
+ResolveAppContainerCoverageForMachine(
+    bool IsWow64Process2Succeeded, USHORT processMachine, USHORT nativeMachine) noexcept;
+
 // whether this run has verified, complete, system-wide AppContainer coverage; cached for the run
 AppContainerCoverage
 GetAppContainerCoverage(HRESULT& error) noexcept;

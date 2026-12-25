@@ -222,6 +222,7 @@ PrintUsage() noexcept
 	    "installed\n"
 	    "                 : Prompts to delete rules referencing unknown SIDs\n"
 	    "                 : Prompts to delete isolation rules with a SIDs referencing non-existing profiles\n"
+	    "                 : Requires the native 64-bit build on 64-bit Windows\n"
 	    "\n"
 	    "  -enable-shields-up  : Enables the Windows Firewall 'Shields Up' feature which blocks all inbound "
 	    "connections\n"
@@ -243,6 +244,7 @@ PrintUsage() noexcept
 	    "                        : By default will prompt for all drivers to be temporarily removed (unless -driver is "
 	    "specified)\n"
 	    "                        : Will restore any removed filters before this program exits\n"
+	    "                        : Requires the native 64-bit build on 64-bit Windows\n"
 	    "  -driver <driver_name> : Specify the driver name for the callout removal\n"
 	    "                        : Can only be specified after -remove-callouts\n"
 	    "  -signal-restore-callouts : automatically unblocks another instance of FwDiagnose -remove-callouts\n"
@@ -801,6 +803,12 @@ try
 		if (parsed.rejection == CommandLineRejection::RemovedCommand)
 		{
 			std::printf("%ls has been removed: its analysis is now part of -analyze-rules.\n", parsed.removedCommand);
+		}
+		else if (parsed.rejection == CommandLineRejection::UnsupportedOnWow64)
+		{
+			std::printf(
+			    "%ls is not supported in a 32-bit WOW64 process: use the native 64-bit build.\n",
+			    parsed.unsupportedWow64Command);
 		}
 		else if (parsed.rejection == CommandLineRejection::UnrecognizedArguments)
 		{

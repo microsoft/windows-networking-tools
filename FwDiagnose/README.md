@@ -23,7 +23,8 @@ FwDiagnose is a native Windows console tool for diagnosing Windows Firewall rule
 | Structured output | `-json <path>` | Writes a file |
 
 See [COMMAND-LINE.md](COMMAND-LINE.md) for every option, how options combine, privileges, and exit codes.
-`-json` covers every command except the live event commands (planned) and callout removal and restore signaling (not planned).
+`-clean-rules` and `-remove-callouts` require the native 64-bit build on 64-bit Windows (`ERROR_NOT_SUPPORTED` in 32-bit WOW64 processes); `-enable-shields-up`, `-disable-shields-up`, `-signal-restore-callouts`, and all read-only commands (`-analyze-rules`, `-analyze-wfp`, `-list-app-packages`, `-wfp-events`, `-tcpip-events`) remain supported on WOW64.
+`-json` covers all seven report and live-event commands (plus `-jsonl` for live events); `-remove-callouts` and `-signal-restore-callouts` do not produce JSON.
 
 ## Quick start
 

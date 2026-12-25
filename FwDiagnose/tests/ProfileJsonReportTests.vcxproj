@@ -100,6 +100,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="ProfileJsonReportTests.cpp" />
+    <ClCompile Include="..\AppContainers.cpp" />
     <ClCompile Include="..\NormalizedFirewallRule.cpp" />
     <ClCompile Include="..\InboundProfileAnalysis.cpp" />
     <ClCompile Include="..\RuleTargetAnalysis.cpp" />
@@ -113,6 +114,7 @@
     <ClCompile Include="..\CommandLine.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\AppContainers.h" />
     <ClInclude Include="..\ProfileJsonReport.h" />
     <ClInclude Include="..\ProfileJsonReportInternal.h" />
     <ClInclude Include="..\EventRecords.h" />

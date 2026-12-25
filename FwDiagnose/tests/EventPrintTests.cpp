@@ -524,7 +524,7 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		FWPM_NET_EVENT_IKEEXT_MM_FAILURE2 detail{};
 		detail.failureErrorCode = ERROR_ACCESS_DENIED;
 		detail.failurePoint = IPSEC_FAILURE_ME;
-		detail.flags = 0x12; // 18 decimal; console prints 0x18 (Q7 quirk)
+		detail.flags = 0x12;
 		detail.keyingModuleType = IKEEXT_KEY_MODULE_IKEV2;
 		detail.mmState = IKEEXT_MM_SA_STATE_SA_SENT;
 		detail.saRole = IKEEXT_SA_ROLE_RESPONDER;
@@ -558,7 +558,7 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 
 		const std::wstring expectedDetail = L"    FailureErrorCode: 0x80070005\n"
 		                                    L"    FailurePoint: 1\n"
-		                                    L"    Flags: 0x18\n"
+		                                    L"    Flags: 0x12\n"
 		                                    L"    KeyingModuleType: 2\n"
 		                                    L"    MmState: 1\n"
 		                                    L"    SaRole: 1\n"
@@ -685,7 +685,7 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 
 		const std::wstring expectedDetail = L"    FailureErrorCode: 0x8007052e\n"
 		                                    L"    FailurePoint: 1\n"
-		                                    L"    Flags: 0x16\n"
+		                                    L"    Flags: 0x10\n"
 		                                    L"    EmState: 1\n"
 		                                    L"    SaRole: 0\n"
 		                                    L"    EmAuthMethod: 2\n"
@@ -863,12 +863,12 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		    "WFP IPSEC_KERNEL_DROP full RenderWfpEventConsole matches PrintNetEvent*");
 	}
 
-	// 6. IPSEC_DOSP_DROP (IPv4 Q7 unswapped console vs clean raw host-order record, IPv6, and unknown)
+	// 6. IPSEC_DOSP_DROP (IPv4 ntohl console vs raw host-order record, IPv6, and unknown)
 	{
 		FWPM_NET_EVENT_IPSEC_DOSP_DROP0 v4Detail{};
 		v4Detail.ipVersion = FWP_IP_VERSION_V4;
-		v4Detail.publicHostV4Addr = 0xC0000201U;   // 192.0.2.1 host-order -> Q7 console prints 1.2.0.192
-		v4Detail.internalHostV4Addr = 0x0A000005U; // 10.0.0.5 host-order -> Q7 console prints 5.0.0.10
+		v4Detail.publicHostV4Addr = 0xC0000201U;   // 192.0.2.1 host-order
+		v4Detail.internalHostV4Addr = 0x0A000005U; // 10.0.0.5 host-order
 		v4Detail.failureStatus = static_cast<LONG>(0xC0000022L);
 		v4Detail.direction = FWP_DIRECTION_INBOUND;
 
@@ -886,8 +886,8 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		    "WFP IPSEC_DOSP_DROP V4 stores exact uncorrupted host-order raw addresses");
 
 		const std::wstring expectedV4Detail = L"    IpVersion: IPv4\n"
-		                                      L"    PublicHostV4Addr: 1.2.0.192\n"
-		                                      L"    InternalHostV4Addr: 5.0.0.10\n"
+		                                      L"    PublicHostV4Addr: 192.0.2.1\n"
+		                                      L"    InternalHostV4Addr: 10.0.0.5\n"
 		                                      L"    FailureStatus: 0xc0000022\n"
 		                                      L"    Direction: 1\n";
 		const std::wstring expectedV4Full = L"\n** NetEvent received **\n"
@@ -1097,7 +1097,7 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		std::memcpy(detail.remoteMacAddr.byteArray6, remoteMac.data(), remoteMac.size());
 		detail.mediaType = 0;
 		detail.ifType = IF_TYPE_ETHERNET_CSMACD;
-		detail.etherType = 0x0800; // 2048 decimal -> Q7 console prints 0x2048
+		detail.etherType = 0x0800;
 		detail.ndisPortNumber = 7;
 		detail.reserved = 3;
 		detail.vlanTag = 100;
@@ -1133,7 +1133,7 @@ TestWfpAllDetailVariantsCaptureAndRenderGolden()
 		                                    L"    Direction: Forward\n"
 		                                    L"    MediaType: 0\n"
 		                                    L"    IfType: 6 (ETHERNET)\n"
-		                                    L"    EtherType: 0x2048\n"
+		                                    L"    EtherType: 0x800\n"
 		                                    L"    NdisPortNumber: 7\n"
 		                                    L"    Reserved: 3\n"
 		                                    L"    VlanTag: 100\n"
@@ -1259,7 +1259,7 @@ TestWfpEventHeaderCoverage()
 		netEvent.header.remoteAddrV4 = 0xC6336414U; // 198.51.100.20 host order
 		netEvent.header.localPort = 3;              // Destination Unreachable
 		netEvent.header.remotePort = 1;             // Host Unreachable
-		netEvent.header.policyFlags = 0x10;         // 16 decimal -> Q7 console prints 0x16
+		netEvent.header.policyFlags = 0x10;
 
 		const auto captured = CaptureWfpEventHeader(netEvent);
 		Check(
@@ -1286,12 +1286,11 @@ TestWfpEventHeaderCoverage()
 		     L"    RemoteAddr: 198.51.100.20",
 		     L"    ICMP Type: Destination Unreachable (3)",
 		     L"    ICMP Code: Host Unreachable (1)",
-		     L"    ICMP Code: Host Unreachable (1)",
-		     L"    PolicyFlags: 0x16"},
-		    "ICMP header preserves Q7 duplicate ICMP Code and 0x+decimal PolicyFlags quirks");
+		     L"    PolicyFlags: 0x10"},
+		    "ICMP header prints single ICMP Code and hex PolicyFlags");
 	}
 
-	// 2. ICMPv4 Q7 console quirk when port flags are NOT set but localPort/remotePort are non-zero
+	// 2. ICMPv4 when port flags are NOT set but localPort/remotePort are non-zero
 	{
 		auto netEvent = MakeBaseWfpEvent(FWPM_NET_EVENT_TYPE_CLASSIFY_DROP);
 		netEvent.header.flags = FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET;
@@ -1305,9 +1304,8 @@ TestWfpEventHeaderCoverage()
 		    {GetTimeStampLine(),
 		     L"    IPProtocol: (1) ICMP",
 		     L"    ICMP Type (event flag not set): Destination Unreachable (3)",
-		     L"    ICMP Type (event flag not set): Destination Unreachable (3)",
 		     L"    ICMP Code (event flag not set): Host Unreachable (1)"},
-		    "ICMP header preserves Q7 duplicate 'ICMP Type (event flag not set)' quirk when port flags unset");
+		    "ICMP header prints single 'ICMP Type (event flag not set)' when port flags unset");
 	}
 
 	// 3. FWP_IP_VERSION_NONE addressFamily fallback
@@ -1410,7 +1408,7 @@ TestWfpEventHeaderCoverage()
 		     L"    PackageSid: S-1-0-0 (null PackageSid)"},
 		    "RenderWfpEventHeaderConsole renders LookupAccountSidW 1st-call failure and S-1-0-0 PackageSid");
 
-		// 2nd-call LookupAccountSidW failure formatting (bracketed form)
+		// 2nd-call LookupAccountSidW failure uses the same unbracketed format as 1st-call failure
 		WfpEventHeaderRecord secondCallFail{};
 		secondCallFail.timeStamp = GetTestTimeStamp();
 		secondCallFail.flags = FWPM_NET_EVENT_FLAG_USER_ID_SET;
@@ -1420,8 +1418,8 @@ TestWfpEventHeaderCoverage()
 		secondCallFail.userLookupFailedFirstCall = false;
 		CheckPrintedLines(
 		    RenderWfpEventHeaderConsole(secondCallFail),
-		    {GetTimeStampLine(), L"    UserId: [LookupAccountSidW(S-1-5-21-1-2-3-4) failed (0x80070005)]"},
-		    "RenderWfpEventHeaderConsole renders bracketed LookupAccountSidW 2nd-call failure");
+		    {GetTimeStampLine(), L"    UserId: LookupAccountSidW(S-1-5-21-1-2-3-4) failed (0x80070005)"},
+		    "RenderWfpEventHeaderConsole renders unified LookupAccountSidW 2nd-call failure");
 
 		// Well-known SID S-1-5-18 (NT AUTHORITY\SYSTEM) resolves cleanly
 		std::array<BYTE, SECURITY_MAX_SID_SIZE> systemSidBuf{};
@@ -1453,6 +1451,22 @@ TestWfpEventHeaderCoverage()
 		    badSidCaptured.userSidConvertFailed && FAILED(badSidCaptured.userSidConvertError) &&
 		        badSidCaptured.packageSidConvertFailed && FAILED(badSidCaptured.packageSidConvertError),
 		    "CaptureWfpEventHeader records ConvertSidToStringSidW failure for invalid UserId and PackageSid");
+	}
+
+	// 5. 05-Q8: invalid FILETIME renders fallback without crashing (no FAIL_FAST)
+	{
+		auto invalidTsEvent = MakeBaseWfpEvent(FWPM_NET_EVENT_TYPE_CLASSIFY_DROP);
+		invalidTsEvent.header.timeStamp = FILETIME{0xFFFFFFFFU, 0xFFFFFFFFU};
+		const auto captured = CaptureWfpEventHeader(invalidTsEvent);
+		const auto rendered = RenderWfpEventHeaderConsole(captured);
+		CheckEqualWString(
+		    rendered,
+		    L"  - TimeStamp: (invalid timestamp)\n",
+		    "RenderWfpEventHeaderConsole renders (invalid timestamp) for invalid FILETIME without crashing");
+		CheckEqualWString(
+		    rendered,
+		    PrintNetEventHeader(&invalidTsEvent),
+		    "PrintNetEventHeader matches RenderWfpEventHeaderConsole for invalid FILETIME");
 	}
 }
 
@@ -2257,7 +2271,7 @@ TestTcpipEvent1478FramingDrop()
 		Check(!filtered.has_value(), "TCP/IP 1478 filters Reason 3 (FlDiscardInvalidEthernetType)");
 	}
 
-	// 4. Double PathDirection read: 1st succeeds, 2nd fails -> <Failed to read 'PathDirection' from event record>
+	// 4. Single PathDirection read: 1st succeeds, no 2nd read -> Direction Inbound
 	{
 		int pathDirectionReads = 0;
 		const TcpipPropertyReader flakyReader = [&](PCWSTR name) -> std::optional<std::wstring>
@@ -2284,16 +2298,19 @@ TestTcpipEvent1478FramingDrop()
 		};
 		const auto res = CaptureTcpipEventFromProperties(meta, flakyReader, clockRef);
 		Check(
-		    pathDirectionReads == 2 && res.has_value() && res.value().failedPropertyName.has_value() &&
-		        res.value().failedPropertyName.value() == L"PathDirection",
-		    "TCP/IP 1478 preserves Q7 double PathDirection read (1st succeeds, 2nd fails)");
+		    pathDirectionReads == 1 && res.has_value() && !res.value().failedPropertyName.has_value() &&
+		        res.value().direction.rawValue == L"1",
+		    "TCP/IP 1478 reads PathDirection once without a redundant second read");
 		if (res.has_value())
 		{
 			CheckEqualWString(
 			    RenderTcpipEventConsole(res.value()),
 			    L"\n** TcpipFramingPacketDrops **\n"
-			    L"       <Failed to read 'PathDirection' from event record>\n",
-			    "TCP/IP 1478 2nd PathDirection read failure renders exact console error");
+			    L"       AddressFamily IPv4\n"
+			    L"       Direction Inbound\n"
+			    L"       Interface <etw-field-not-set>\n"
+			    L"       Reason FlDiscardInvalidPacketLength\n",
+			    "TCP/IP 1478 single PathDirection read renders exact console output");
 		}
 	}
 

@@ -409,6 +409,7 @@
           ]
         },
         "reason": {
+          "description": "Present when status is skipped (for example a 32-bit process on ARM64 Windows).",
           "const": "wow64_redirection"
         },
         "applicationRuleCount": {

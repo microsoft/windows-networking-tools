@@ -105,6 +105,8 @@ IpProtocolToString(int protocol)
 namespace
 {
 // also listen for TCPIP ETW events for packet drops and failed connections
+// IpDiscardReason, InetDiscardReason, and FlDiscardReason are intentionally retained as reference tables
+// for TCPIP ETW discard reasons even though currently unused; do not remove them as dead code.
 enum IpDiscardReason : uint16_t
 {
 	//
@@ -624,13 +626,16 @@ CaptureTcpipEventFromProperties(
 	{
 		record.kind = TcpipEventRecord::Kind::FramingDrop;
 
-		const auto path_direction = readProperty(L"PathDirection");
-		if (!path_direction.has_value())
+		const auto direction_string = readProperty(L"PathDirection");
+		if (!direction_string.has_value())
 		{
 			record.direction.state = TcpipEventField::State::ReadFailed;
 			record.failedPropertyName = L"PathDirection";
 			return record;
 		}
+		record.direction.state = TcpipEventField::State::Present;
+		record.direction.rawValue = direction_string.value();
+		MarkNumericFieldParseFailedIfInvalid(record.direction, TryParseInt(direction_string.value()).has_value());
 
 		const auto address_family_string = readProperty(L"AddressFamily");
 		if (!address_family_string.has_value())
@@ -655,17 +660,6 @@ CaptureTcpipEventFromProperties(
 			    record.addressFamily,
 			    TryParseInt(address_family_string.value()).has_value());
 		}
-
-		const auto direction_string = readProperty(L"PathDirection");
-		if (!direction_string.has_value())
-		{
-			record.direction.state = TcpipEventField::State::ReadFailed;
-			record.failedPropertyName = L"PathDirection";
-			return record;
-		}
-		record.direction.state = TcpipEventField::State::Present;
-		record.direction.rawValue = direction_string.value();
-		MarkNumericFieldParseFailedIfInvalid(record.direction, TryParseInt(direction_string.value()).has_value());
 
 		const auto reason_string = readProperty(L"Reason");
 		if (!reason_string.has_value())
