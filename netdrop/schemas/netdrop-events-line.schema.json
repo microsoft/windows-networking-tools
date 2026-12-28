@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/netdrop-events-line.schema.json",
+  "title": "NetDrop JSON Lines live event record",
+  "description": "One newline-delimited UTF-8 JSON record written by NetDrop with -jsonl <path> (and to <path>.spool.jsonl during -json live event capture), schemaVersion 1.0.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/captureStartedLine"
+    },
+    {
+      "$ref": "#/$defs/wfpEventLine"
+    },
+    {
+      "$ref": "#/$defs/tcpipEventLine"
+    },
+    {
+      "$ref": "#/$defs/diagnosticLine"
+    },
+    {
+      "$ref": "#/$defs/captureFinishedLine"
+    }
+  ],
+  "$defs": {
+    "eventCommandName": {
+      "enum": [
+        "wfp_events",
+        "tcpip_events"
+      ]
+    },
+    "captureStatus": {
+      "enum": [
+        "completed",
+        "partial",
+        "failed"
+      ]
+    },
+    "captureStartedLine": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "recordType": {
+          "const": "capture_started"
+        },
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "tool": {
+          "const": "NetDrop"
+        },
+        "runId": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "requestedCommands": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/eventCommandName"
+          }
+        },
+        "verbose": {
+          "type": "boolean"
+        },
+        "contextCollectedAt": {
+          "$ref": "common.schema.json#/$defs/nullableTimestamp"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "sequence",
+        "timestamp",
+        "tool",
+        "runId",
+        "requestedCommands",
+        "verbose",
+        "contextCollectedAt"
+      ],
+      "additionalProperties": false
+    },
+    "wfpEventLine": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "recordType": {
+          "const": "event"
+        },
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "source": {
+          "const": "wfp_events"
+        },
+        "event": {
+          "$ref": "wfp-events.schema.json#/$defs/event"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "sequence",
+        "timestamp",
+        "source",
+        "event"
+      ],
+      "additionalProperties": false
+    },
+    "tcpipEventLine": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "recordType": {
+          "const": "event"
+        },
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "source": {
+          "const": "tcpip_events"
+        },
+        "event": {
+          "$ref": "tcpip-events.schema.json#/$defs/event"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "sequence",
+        "timestamp",
+        "source",
+        "event"
+      ],
+      "additionalProperties": false
+    },
+    "diagnosticLine": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "recordType": {
+          "const": "diagnostic"
+        },
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "source": {
+          "enum": [
+            "wfp_events",
+            "tcpip_events",
+            "capture"
+          ]
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "sequence",
+        "timestamp",
+        "source",
+        "diagnostic"
+      ],
+      "additionalProperties": false
+    },
+    "captureFinishedLine": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "recordType": {
+          "const": "capture_finished"
+        },
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "status": {
+          "$ref": "#/$defs/captureStatus"
+        },
+        "stopReason": {
+          "$ref": "common.schema.json#/$defs/eventStopReason"
+        },
+        "exitCode": {
+          "$ref": "common.schema.json#/$defs/int32"
+        },
+        "eventCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "droppedCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "etwLostCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "diagnosticCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "abandonedOnCloseCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "recordType",
+        "sequence",
+        "timestamp",
+        "status",
+        "stopReason",
+        "exitCode",
+        "eventCount",
+        "droppedCount",
+        "etwLostCount",
+        "diagnosticCount",
+        "abandonedOnCloseCount"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

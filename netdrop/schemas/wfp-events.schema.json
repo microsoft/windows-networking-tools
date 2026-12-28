@@ -1,0 +1,1067 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/wfp-events.schema.json",
+  "title": "NetDrop JSON report: wfp_events data",
+  "description": "The data of a wfp_events result: capture metadata and captured WFP NetEvents (FWPM_NET_EVENT5). Referenced by fwdiagnose-report.schema.json for -json output and by fwdiagnose-events-line.schema.json for -jsonl output.",
+  "$defs": {
+    "verbose": {
+      "description": "No verbose-only members."
+    },
+    "summary": {
+      "description": "No members are dropped in summary mode."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "capture": {
+          "$ref": "common.schema.json#/$defs/eventCaptureMetadata"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      },
+      "required": [
+        "capture",
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "eventType": {
+      "enum": [
+        "ike_mm_failure",
+        "ike_qm_failure",
+        "ike_em_failure",
+        "classify_drop",
+        "ipsec_kernel_drop",
+        "ipsec_dosp_drop",
+        "classify_allow",
+        "capability_drop",
+        "capability_allow",
+        "classify_drop_mac",
+        "lpm_packet_arrival",
+        "unknown"
+      ]
+    },
+    "ipVersion": {
+      "enum": [
+        "none",
+        "v4",
+        "v6",
+        "unknown"
+      ]
+    },
+    "addressFamily": {
+      "enum": [
+        "inet",
+        "inet6",
+        "ether",
+        "unknown"
+      ]
+    },
+    "userId": {
+      "type": "object",
+      "properties": {
+        "sid": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "accountName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "domain": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "sid",
+        "accountName",
+        "domain"
+      ],
+      "additionalProperties": false
+    },
+    "interfaceAnnotation": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "l2",
+            "l3",
+            "not_local"
+          ]
+        },
+        "isIpv6": {
+          "type": "boolean"
+        },
+        "luid": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "index": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "guid": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "ifType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "ifTypeName": {
+          "type": "string"
+        },
+        "tunnelType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "tunnelTypeName": {
+          "type": "string"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "isIpv6",
+        "luid",
+        "index",
+        "guid",
+        "ifType",
+        "ifTypeName",
+        "tunnelType",
+        "tunnelTypeName",
+        "alias",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "header": {
+      "type": "object",
+      "properties": {
+        "flags": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "ipVersion": {
+          "$ref": "#/$defs/ipVersion"
+        },
+        "addressFamily": {
+          "$ref": "#/$defs/addressFamily"
+        },
+        "ipProtocol": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "ipProtocolNumber": {
+          "$ref": "common.schema.json#/$defs/nullableUint32"
+        },
+        "localAddress": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "remoteAddress": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "localPort": {
+          "$ref": "common.schema.json#/$defs/nullableUint16"
+        },
+        "remotePort": {
+          "$ref": "common.schema.json#/$defs/nullableUint16"
+        },
+        "scopeId": {
+          "$ref": "common.schema.json#/$defs/nullableUint32"
+        },
+        "appId": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "userId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/userId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packageSid": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "enterpriseId": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "policyFlags": {
+          "$ref": "common.schema.json#/$defs/nullableUint64String"
+        },
+        "effectiveName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "localInterface": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/interfaceAnnotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "flags",
+        "ipVersion",
+        "addressFamily",
+        "ipProtocol",
+        "ipProtocolNumber",
+        "localAddress",
+        "remoteAddress",
+        "localPort",
+        "remotePort",
+        "scopeId",
+        "appId",
+        "userId",
+        "packageSid",
+        "enterpriseId",
+        "policyFlags",
+        "effectiveName",
+        "localInterface"
+      ],
+      "additionalProperties": false
+    },
+    "ikeMmFailureDetail": {
+      "type": "object",
+      "properties": {
+        "failureErrorCode": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "failureErrorHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        },
+        "failurePoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "flags": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "keyingModuleType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mmState": {
+          "type": "string",
+          "minLength": 1
+        },
+        "saRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mmAuthMethod": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endCertHash": {
+          "type": "string"
+        },
+        "mmId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "mmFilterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "localPrincipalNameForAuth": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "remotePrincipalNameForAuth": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "localPrincipalGroupSids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        },
+        "remotePrincipalGroupSids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        },
+        "providerContextKey": {
+          "$ref": "common.schema.json#/$defs/nullableGuid"
+        }
+      },
+      "required": [
+        "failureErrorCode",
+        "failureErrorHex",
+        "failurePoint",
+        "flags",
+        "keyingModuleType",
+        "mmState",
+        "saRole",
+        "mmAuthMethod",
+        "endCertHash",
+        "mmId",
+        "mmFilterId",
+        "localPrincipalNameForAuth",
+        "remotePrincipalNameForAuth",
+        "localPrincipalGroupSids",
+        "remotePrincipalGroupSids",
+        "providerContextKey"
+      ],
+      "additionalProperties": false
+    },
+    "ikeQmFailureDetail": {
+      "type": "object",
+      "properties": {
+        "failureErrorCode": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "failureErrorHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        },
+        "failurePoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keyingModuleType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qmState": {
+          "type": "string",
+          "minLength": 1
+        },
+        "saRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "saTrafficType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qmFilterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "mmSaLuid": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "mmProviderContextKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        }
+      },
+      "required": [
+        "failureErrorCode",
+        "failureErrorHex",
+        "failurePoint",
+        "keyingModuleType",
+        "qmState",
+        "saRole",
+        "saTrafficType",
+        "qmFilterId",
+        "mmSaLuid",
+        "mmProviderContextKey"
+      ],
+      "additionalProperties": false
+    },
+    "ikeEmFailureDetail": {
+      "type": "object",
+      "properties": {
+        "failureErrorCode": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "failureErrorHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        },
+        "failurePoint": {
+          "type": "string",
+          "minLength": 1
+        },
+        "flags": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "emState": {
+          "type": "string",
+          "minLength": 1
+        },
+        "saRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "emAuthMethod": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endCertHash": {
+          "type": "string"
+        },
+        "mmId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "qmFilterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "localPrincipalNameForAuth": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "remotePrincipalNameForAuth": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "localPrincipalGroupSids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        },
+        "remotePrincipalGroupSids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/nullableString"
+          }
+        },
+        "saTrafficType": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "failureErrorCode",
+        "failureErrorHex",
+        "failurePoint",
+        "flags",
+        "emState",
+        "saRole",
+        "emAuthMethod",
+        "endCertHash",
+        "mmId",
+        "qmFilterId",
+        "localPrincipalNameForAuth",
+        "remotePrincipalNameForAuth",
+        "localPrincipalGroupSids",
+        "remotePrincipalGroupSids",
+        "saTrafficType"
+      ],
+      "additionalProperties": false
+    },
+    "classifyDropDetail": {
+      "type": "object",
+      "properties": {
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "layerId": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "reauthReason": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "reauthReasonName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "originalProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "originalProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "currentProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "currentProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isLoopback": {
+          "type": "boolean"
+        },
+        "vSwitchId": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "vSwitchSourcePort": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "vSwitchDestinationPort": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        }
+      },
+      "required": [
+        "filterId",
+        "layerId",
+        "reauthReason",
+        "reauthReasonName",
+        "originalProfile",
+        "originalProfileName",
+        "currentProfile",
+        "currentProfileName",
+        "direction",
+        "isLoopback",
+        "vSwitchId",
+        "vSwitchSourcePort",
+        "vSwitchDestinationPort"
+      ],
+      "additionalProperties": false
+    },
+    "ipsecKernelDropDetail": {
+      "type": "object",
+      "properties": {
+        "failureStatus": {
+          "$ref": "common.schema.json#/$defs/int32"
+        },
+        "failureStatusHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "spi": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "layerId": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        }
+      },
+      "required": [
+        "failureStatus",
+        "failureStatusHex",
+        "direction",
+        "spi",
+        "filterId",
+        "layerId"
+      ],
+      "additionalProperties": false
+    },
+    "ipsecDospDropDetail": {
+      "type": "object",
+      "properties": {
+        "ipVersion": {
+          "$ref": "#/$defs/ipVersion"
+        },
+        "publicHostAddress": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "internalHostAddress": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "failureStatus": {
+          "$ref": "common.schema.json#/$defs/int32"
+        },
+        "failureStatusHex": {
+          "$ref": "common.schema.json#/$defs/hex32"
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "ipVersion",
+        "publicHostAddress",
+        "internalHostAddress",
+        "failureStatus",
+        "failureStatusHex",
+        "direction"
+      ],
+      "additionalProperties": false
+    },
+    "classifyAllowDetail": {
+      "type": "object",
+      "properties": {
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "layerId": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "reauthReason": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "reauthReasonName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "originalProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "originalProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "currentProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "currentProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isLoopback": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filterId",
+        "layerId",
+        "reauthReason",
+        "reauthReasonName",
+        "originalProfile",
+        "originalProfileName",
+        "currentProfile",
+        "currentProfileName",
+        "direction",
+        "isLoopback"
+      ],
+      "additionalProperties": false
+    },
+    "capabilityDetail": {
+      "type": "object",
+      "properties": {
+        "networkCapabilityId": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "networkCapabilityName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "isLoopback": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "networkCapabilityId",
+        "networkCapabilityName",
+        "filterId",
+        "isLoopback"
+      ],
+      "additionalProperties": false
+    },
+    "classifyDropMacDetail": {
+      "type": "object",
+      "properties": {
+        "localMacAddress": {
+          "type": "string",
+          "minLength": 1
+        },
+        "remoteMacAddress": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mediaType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "ifType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "etherType": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "ndisPortNumber": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "reserved": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "vlanTag": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "ifLuid": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "layerId": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "reauthReason": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "reauthReasonName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "originalProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "originalProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "currentProfile": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "currentProfileName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "isLoopback": {
+          "type": "boolean"
+        },
+        "vSwitchId": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "vSwitchSourcePort": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "vSwitchDestinationPort": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        }
+      },
+      "required": [
+        "localMacAddress",
+        "remoteMacAddress",
+        "mediaType",
+        "ifType",
+        "etherType",
+        "ndisPortNumber",
+        "reserved",
+        "vlanTag",
+        "ifLuid",
+        "filterId",
+        "layerId",
+        "reauthReason",
+        "reauthReasonName",
+        "originalProfile",
+        "originalProfileName",
+        "currentProfile",
+        "currentProfileName",
+        "direction",
+        "isLoopback",
+        "vSwitchId",
+        "vSwitchSourcePort",
+        "vSwitchDestinationPort"
+      ],
+      "additionalProperties": false
+    },
+    "lpmPacketArrivalDetail": {
+      "type": "object",
+      "properties": {
+        "spi": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        }
+      },
+      "required": [
+        "spi"
+      ],
+      "additionalProperties": false
+    },
+    "unknownDetail": {
+      "type": "object",
+      "properties": {
+        "rawType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "unsupportedPayload": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "rawType",
+        "unsupportedPayload"
+      ],
+      "additionalProperties": false
+    },
+    "classifyDropContext": {
+      "type": "object",
+      "properties": {
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "filterName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "filterDescription": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "invokesCallout": {
+          "type": "boolean"
+        },
+        "calloutKey": {
+          "$ref": "common.schema.json#/$defs/nullableGuid"
+        },
+        "calloutText": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "layerKey": {
+          "$ref": "common.schema.json#/$defs/nullableGuid"
+        },
+        "layerName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "sublayerKey": {
+          "$ref": "common.schema.json#/$defs/nullableGuid"
+        },
+        "sublayerText": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "contextCollectedAt": {
+          "$ref": "common.schema.json#/$defs/nullableTimestamp"
+        }
+      },
+      "required": [
+        "filterId",
+        "filterName",
+        "filterDescription",
+        "invokesCallout",
+        "calloutKey",
+        "calloutText",
+        "layerKey",
+        "layerName",
+        "sublayerKey",
+        "sublayerText",
+        "contextCollectedAt"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "eventType": {
+          "$ref": "#/$defs/eventType"
+        },
+        "rawEventType": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/nullableTimestamp"
+        },
+        "header": {
+          "$ref": "#/$defs/header"
+        },
+        "details": {
+          "type": "object"
+        },
+        "classifyDropContext": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/classifyDropContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "sequence",
+        "eventType",
+        "rawEventType",
+        "timestamp",
+        "header",
+        "details",
+        "classifyDropContext",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "ike_mm_failure"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/ikeMmFailureDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "ike_qm_failure"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/ikeQmFailureDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "ike_em_failure"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/ikeEmFailureDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "classify_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/classifyDropDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "ipsec_kernel_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/ipsecKernelDropDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "ipsec_dosp_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/ipsecDospDropDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "classify_allow"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/classifyAllowDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "enum": [
+                  "capability_drop",
+                  "capability_allow"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/capabilityDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "classify_drop_mac"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/classifyDropMacDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "lpm_packet_arrival"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/lpmPacketArrivalDetail"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventType": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "$ref": "#/$defs/unknownDetail"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

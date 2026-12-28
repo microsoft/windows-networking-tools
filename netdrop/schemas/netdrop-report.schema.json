@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/netdrop-report.schema.json",
+  "title": "NetDrop JSON report",
+  "description": "The report NetDrop writes with -json <path>, schemaVersion 1.0.",
+  "$ref": "#/$defs/envelopeReport",
+  "allOf": [
+    {
+      "properties": {
+        "results": {
+          "items": {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "wfp_events"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "wfp-events.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "command": {
+                      "const": "tcpip_events"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "data": {
+                      "$ref": "tcpip-events.schema.json#/$defs/data"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run": {
+            "properties": {
+              "verbose": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "results": {
+            "items": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "wfp_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "wfp-events.schema.json#/$defs/verbose"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "tcpip_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "tcpip-events.schema.json#/$defs/verbose"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "results": {
+            "items": {
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "wfp_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "wfp-events.schema.json#/$defs/summary"
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "command": {
+                        "const": "tcpip_events"
+                      }
+                    }
+                  },
+                  "then": {
+                    "$ref": "tcpip-events.schema.json#/$defs/summary"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "commandName": {
+      "enum": [
+        "wfp_events",
+        "tcpip_events"
+      ]
+    },
+    "completionStatus": {
+      "enum": [
+        "completed",
+        "partial",
+        "failed"
+      ]
+    },
+    "run": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "startedAt": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "finishedAt": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "requestedCommands": {
+          "description": "Deduplicated event capture commands in first-seen command-line order.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/commandName"
+          }
+        },
+        "verbose": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/completionStatus"
+        },
+        "exitCode": {
+          "$ref": "common.schema.json#/$defs/int32"
+        }
+      },
+      "required": [
+        "id",
+        "startedAt",
+        "finishedAt",
+        "requestedCommands",
+        "verbose",
+        "status",
+        "exitCode"
+      ],
+      "additionalProperties": false
+    },
+    "resultEnvelope": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/commandName"
+        },
+        "status": {
+          "$ref": "#/$defs/completionStatus"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "command",
+        "status",
+        "diagnostics",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    "envelopeReport": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": "1.0"
+        },
+        "tool": {
+          "const": "NetDrop"
+        },
+        "run": {
+          "$ref": "#/$defs/run"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resultEnvelope"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "tool",
+        "run",
+        "results",
+        "diagnostics"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

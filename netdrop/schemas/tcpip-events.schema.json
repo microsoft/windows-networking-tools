@@ -1,0 +1,392 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/NetDrop/schemas/tcpip-events.schema.json",
+  "title": "NetDrop JSON report: tcpip_events data",
+  "description": "The data of a tcpip_events result: capture metadata and captured Microsoft-Windows-TCPIP ETW drop and security events. Referenced by fwdiagnose-report.schema.json for -json output and by fwdiagnose-events-line.schema.json for -jsonl output.",
+  "$defs": {
+    "verbose": {
+      "description": "No verbose-only members."
+    },
+    "summary": {
+      "description": "No members are dropped in summary mode."
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "capture": {
+          "$ref": "common.schema.json#/$defs/eventCaptureMetadata"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/event"
+          }
+        }
+      },
+      "required": [
+        "capture",
+        "events"
+      ],
+      "additionalProperties": false
+    },
+    "eventKind": {
+      "enum": [
+        "transport_drop",
+        "network_drop",
+        "framing_drop",
+        "security_event",
+        "unknown"
+      ]
+    },
+    "clockType": {
+      "enum": [
+        "qpc",
+        "system_time",
+        "unknown"
+      ]
+    },
+    "fieldState": {
+      "enum": [
+        "present",
+        "not_set",
+        "read_failed",
+        "parse_failed"
+      ]
+    },
+    "codedField": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/fieldState"
+        },
+        "raw": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "code": {
+          "$ref": "common.schema.json#/$defs/nullableInt32"
+        },
+        "name": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "state",
+        "raw",
+        "code",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "textField": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/fieldState"
+        },
+        "raw": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "value": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "state",
+        "raw",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "counterField": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/fieldState"
+        },
+        "raw": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "value": {
+          "$ref": "common.schema.json#/$defs/nullableUint64String"
+        }
+      },
+      "required": [
+        "state",
+        "raw",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "transportDropFields": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "$ref": "#/$defs/codedField"
+        },
+        "addressFamily": {
+          "$ref": "#/$defs/codedField"
+        },
+        "direction": {
+          "$ref": "#/$defs/textField"
+        },
+        "localAddress": {
+          "$ref": "#/$defs/textField"
+        },
+        "remoteAddress": {
+          "$ref": "#/$defs/textField"
+        },
+        "reason": {
+          "$ref": "#/$defs/codedField"
+        }
+      },
+      "required": [
+        "protocol",
+        "addressFamily",
+        "direction",
+        "localAddress",
+        "remoteAddress",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "networkDropFields": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "$ref": "#/$defs/codedField"
+        },
+        "addressFamily": {
+          "$ref": "#/$defs/codedField"
+        },
+        "direction": {
+          "$ref": "#/$defs/codedField"
+        },
+        "sourceAddress": {
+          "$ref": "#/$defs/textField"
+        },
+        "destinationAddress": {
+          "$ref": "#/$defs/textField"
+        },
+        "isNonIpPacket": {
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/codedField"
+        },
+        "ifIndex": {
+          "$ref": "#/$defs/codedField"
+        }
+      },
+      "required": [
+        "protocol",
+        "addressFamily",
+        "direction",
+        "sourceAddress",
+        "destinationAddress",
+        "isNonIpPacket",
+        "reason",
+        "ifIndex"
+      ],
+      "additionalProperties": false
+    },
+    "framingDropFields": {
+      "type": "object",
+      "properties": {
+        "addressFamily": {
+          "$ref": "#/$defs/codedField"
+        },
+        "direction": {
+          "$ref": "#/$defs/codedField"
+        },
+        "interfaceName": {
+          "$ref": "#/$defs/textField"
+        },
+        "reason": {
+          "$ref": "#/$defs/codedField"
+        }
+      },
+      "required": [
+        "addressFamily",
+        "direction",
+        "interfaceName",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "securityEventFields": {
+      "type": "object",
+      "properties": {
+        "synAttacksDetected": {
+          "$ref": "#/$defs/counterField"
+        },
+        "reassemblyLimitViolations": {
+          "$ref": "#/$defs/counterField"
+        },
+        "connectionRateLimitBacklog": {
+          "$ref": "#/$defs/counterField"
+        },
+        "connectionRateLimitViolations": {
+          "$ref": "#/$defs/counterField"
+        },
+        "landAttackSegmentsDropped": {
+          "$ref": "#/$defs/counterField"
+        },
+        "connectionRateLimitDepth": {
+          "$ref": "#/$defs/counterField"
+        }
+      },
+      "required": [
+        "synAttacksDetected",
+        "reassemblyLimitViolations",
+        "connectionRateLimitBacklog",
+        "connectionRateLimitViolations",
+        "landAttackSegmentsDropped",
+        "connectionRateLimitDepth"
+      ],
+      "additionalProperties": false
+    },
+    "unknownFields": {
+      "type": "object",
+      "maxProperties": 0,
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "sequence": {
+          "$ref": "common.schema.json#/$defs/count",
+          "minimum": 1
+        },
+        "eventKind": {
+          "$ref": "#/$defs/eventKind"
+        },
+        "providerGuid": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "eventId": {
+          "$ref": "common.schema.json#/$defs/uint16"
+        },
+        "eventVersion": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/nullableTimestamp"
+        },
+        "clockType": {
+          "$ref": "#/$defs/clockType"
+        },
+        "processId": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "threadId": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "fields": {
+          "type": "object"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "sequence",
+        "eventKind",
+        "providerGuid",
+        "eventId",
+        "eventVersion",
+        "timestamp",
+        "clockType",
+        "processId",
+        "threadId",
+        "fields",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "eventKind": {
+                "const": "transport_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "$ref": "#/$defs/transportDropFields"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventKind": {
+                "const": "network_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "$ref": "#/$defs/networkDropFields"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventKind": {
+                "const": "framing_drop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "$ref": "#/$defs/framingDropFields"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventKind": {
+                "const": "security_event"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "$ref": "#/$defs/securityEventFields"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "eventKind": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fields": {
+                "$ref": "#/$defs/unknownFields"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

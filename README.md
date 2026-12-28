@@ -4,6 +4,17 @@ This includes a variety of tools for managing networks and configurations on Win
 Binaries for latest sources are now available: https://github.com/microsoft/windows-networking-tools/tree/master/LatestBuilds
 
 
+* **FwDiagnose**
+  * This tool diagnoses Windows Firewall rules across all 10 policy stores, inspects installed app packages and AppContainers, analyzes Windows Filtering Platform (WFP) filters/callouts/sublayers/providers, and supports structured JSON output and interactive rule cleanup.
+  * See [FwDiagnose/README.md](FwDiagnose/README.md) for usage, command-line options, JSON schemas, and architecture.
+
+* **NetDrop**
+  * This tool captures live Windows Filtering Platform (WFP) net events (`-wfp`) and TCP/IP ETW drop/security events (`-tcpip`) with structured JSON (`-json`) and JSON Lines (`-jsonl`) output.
+  * See [NetDrop/README.md](NetDrop/README.md) for usage, command-line options, and JSON schemas.
+
+* **MigrateIpProperties**
+  * This tool migrates IPv4 and IPv6 interface properties, static IP addresses, and routes across `PersistentStore` and `ActiveStore` from one network interface to another using WMI/CIM (`MSFT_NetIP*` classes).
+
 * **SetNetworkCategory**
   * This tool programmatically changes the Network Category (Firewall Profile) of the currently connected networks to either Public or Private.
   * It also demonstrates how to use the INetworkListManager APIs using modern C++, greatly simplifying the COM coding requirements. (https://docs.microsoft.com/en-us/windows/win32/api/netlistmgr/nn-netlistmgr-inetworklistmanager)

@@ -1,0 +1,828 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/microsoft/windows-networking-tools/FwDiagnose/schemas/analyze-wfp.schema.json",
+  "title": "FwDiagnose JSON report: analyze_wfp data",
+  "description": "The data of an analyze_wfp result: how the WFP objects were collected, a summary of the third-party objects, and, with -verbose, every callout, sublayer and provider. data is {} when the run was interrupted before the writer ran or the firewall admin check was denied; resultStatus allows that only with result status failed. A finding (a callout without a driver name, a filter whose callout was not collected) is not a failed step and does not change a status.",
+  "$defs": {
+    "resultBase": {
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "data": {
+          "$ref": "#/$defs/data"
+        }
+      }
+    },
+    "resultStatus": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/resultBase"
+        }
+      ],
+      "if": {
+        "properties": {
+          "data": {
+            "required": [
+              "collection"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "collection": {
+          "$ref": "#/$defs/collection"
+        },
+        "summary": {
+          "$ref": "#/$defs/summaryData"
+        },
+        "callouts": {
+          "description": "Verbose only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/verboseCallout"
+          }
+        },
+        "sublayers": {
+          "description": "Verbose only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sublayer"
+          }
+        },
+        "providers": {
+          "description": "Verbose only.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/provider"
+          }
+        },
+        "filtersWithoutProviderCount": {
+          "description": "Verbose only.",
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "dependentRequired": {
+        "collection": [
+          "summary"
+        ],
+        "summary": [
+          "collection"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "collection": {
+      "description": "completed: every object type was collected; partial: a type failed and some data was collected; failed: every type failed at collection start. Findings are warnings and info and do not lower the status.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "partial",
+            "failed"
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/diagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "diagnostics"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "diagnostics": {
+                "items": {
+                  "properties": {
+                    "severity": {
+                      "const": "warning"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "diagnostics": {
+                "contains": {
+                  "properties": {
+                    "severity": {
+                      "const": "error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "summaryData": {
+      "type": "object",
+      "properties": {
+        "calloutCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartyCalloutCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "sublayerCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartySublayerCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "providerCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartyProviderCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "filterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "persistentFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "enabledCalloutFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartyEnabledCalloutFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledCalloutFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartyDisabledCalloutFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "thirdPartyCallouts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/summaryCallout"
+          }
+        },
+        "thirdPartyCalloutDrivers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/calloutDriverGroup"
+          }
+        },
+        "thirdPartySublayers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/summarySublayer"
+          }
+        },
+        "thirdPartyProviders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/summaryProvider"
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/filter"
+          }
+        }
+      },
+      "required": [
+        "calloutCount",
+        "thirdPartyCalloutCount",
+        "sublayerCount",
+        "thirdPartySublayerCount",
+        "providerCount",
+        "thirdPartyProviderCount",
+        "filterCount",
+        "disabledFilterCount",
+        "persistentFilterCount",
+        "enabledCalloutFilterCount",
+        "thirdPartyEnabledCalloutFilterCount",
+        "disabledCalloutFilterCount",
+        "thirdPartyDisabledCalloutFilterCount",
+        "thirdPartyCallouts",
+        "thirdPartyCalloutDrivers",
+        "thirdPartySublayers",
+        "thirdPartyProviders",
+        "filters"
+      ],
+      "additionalProperties": false
+    },
+    "calloutBase": {
+      "description": "The keys of a callout entry in the summary and in the verbose list. name is as loaded: empty for a callout without a name.",
+      "type": "object",
+      "properties": {
+        "calloutKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "calloutId": {
+          "$ref": "common.schema.json#/$defs/uint32"
+        },
+        "name": {
+          "type": "string"
+        },
+        "driverName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "driverNameResolution": {
+          "$ref": "#/$defs/driverNameResolution"
+        },
+        "driverImagePath": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "layerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "layerName": {
+          "type": "string"
+        },
+        "enabledFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "calloutKey",
+        "calloutId",
+        "name",
+        "driverName",
+        "driverImagePath",
+        "layerKey",
+        "layerName",
+        "enabledFilterCount",
+        "disabledFilterCount"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "driverName": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "driverNameResolution"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "driverNameResolution"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "driverNameResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "diagnostic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostic": {
+                "properties": {
+                  "code": {
+                    "const": "wfp_callout_driver_name_unavailable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "calloutDriverGroup": {
+      "description": "Third-party callouts grouped by driver name. When driverName is null (hidden), no SCM or loaded-driver lookup is performed: displayName and driverImagePath are null and no resolution or source keys are present.",
+      "type": "object",
+      "properties": {
+        "driverName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "displayName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "displayNameResolution": {
+          "$ref": "#/$defs/driverDisplayNameResolution"
+        },
+        "driverImagePath": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "driverImagePathSource": {
+          "enum": [
+            "service_config",
+            "loaded_driver_list"
+          ]
+        },
+        "driverImagePathResolution": {
+          "$ref": "#/$defs/driverImagePathResolution"
+        },
+        "calloutIds": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/uint32"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "calloutNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "driverName",
+        "displayName",
+        "driverImagePath",
+        "calloutIds",
+        "calloutNames"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "driverName": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "displayName": {
+                "const": null
+              },
+              "driverImagePath": {
+                "const": null
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "displayNameResolution"
+                  ]
+                },
+                {
+                  "required": [
+                    "driverImagePathSource"
+                  ]
+                },
+                {
+                  "required": [
+                    "driverImagePathResolution"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "displayName": {
+                      "const": null
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "displayNameResolution"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "displayNameResolution"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "driverImagePath": {
+                      "const": null
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "driverImagePathResolution"
+                  ],
+                  "not": {
+                    "required": [
+                      "driverImagePathSource"
+                    ]
+                  }
+                },
+                "else": {
+                  "required": [
+                    "driverImagePathSource"
+                  ],
+                  "not": {
+                    "required": [
+                      "driverImagePathResolution"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "driverDisplayNameResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "diagnostic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostic": {
+                "properties": {
+                  "code": {
+                    "const": "wfp_callout_driver_display_name_unavailable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "driverImagePathResolution": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "const": "unavailable"
+        },
+        "diagnostic": {
+          "$ref": "common.schema.json#/$defs/diagnostic"
+        }
+      },
+      "required": [
+        "status",
+        "diagnostic"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "diagnostic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "diagnostic": {
+                "properties": {
+                  "code": {
+                    "const": "wfp_callout_driver_image_path_unavailable"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "summaryCallout": {
+      "description": "A third-party callout. It has no symbolicName: only built-in and firewall plumber callouts have one, and they are not third-party.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/calloutBase"
+        }
+      ],
+      "properties": {
+        "toolClassification": {
+          "const": "third_party"
+        }
+      },
+      "required": [
+        "toolClassification"
+      ],
+      "unevaluatedProperties": false
+    },
+    "verboseCallout": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/calloutBase"
+        }
+      ],
+      "properties": {
+        "symbolicName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "toolClassification": {
+          "$ref": "#/$defs/toolClassification"
+        }
+      },
+      "required": [
+        "symbolicName",
+        "toolClassification"
+      ],
+      "unevaluatedProperties": false
+    },
+    "toolClassification": {
+      "enum": [
+        "third_party",
+        "built_in"
+      ]
+    },
+    "summarySublayer": {
+      "type": "object",
+      "properties": {
+        "sublayerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "weight": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "sublayerKey",
+        "displayName",
+        "weight"
+      ],
+      "additionalProperties": false
+    },
+    "summaryProvider": {
+      "type": "object",
+      "properties": {
+        "providerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "serviceName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        }
+      },
+      "required": [
+        "providerKey",
+        "displayName",
+        "serviceName"
+      ],
+      "additionalProperties": false
+    },
+    "filter": {
+      "description": "A filter that invokes a third-party callout. sublayerName is null when no collected sublayer has the key.",
+      "type": "object",
+      "properties": {
+        "filterId": {
+          "$ref": "common.schema.json#/$defs/uint64String"
+        },
+        "filterKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "layerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "layerName": {
+          "type": "string"
+        },
+        "sublayerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "sublayerName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "calloutKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filterId",
+        "filterKey",
+        "name",
+        "layerKey",
+        "layerName",
+        "sublayerKey",
+        "sublayerName",
+        "calloutKey",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "sublayer": {
+      "type": "object",
+      "properties": {
+        "sublayerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "symbolicName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "weight": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "toolClassification": {
+          "$ref": "#/$defs/toolClassification"
+        },
+        "filterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "persistentFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "sublayerKey",
+        "displayName",
+        "description",
+        "symbolicName",
+        "weight",
+        "toolClassification",
+        "filterCount",
+        "disabledFilterCount",
+        "persistentFilterCount"
+      ],
+      "additionalProperties": false
+    },
+    "provider": {
+      "type": "object",
+      "properties": {
+        "providerKey": {
+          "$ref": "common.schema.json#/$defs/guid"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "serviceName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "symbolicName": {
+          "$ref": "common.schema.json#/$defs/nullableString"
+        },
+        "toolClassification": {
+          "$ref": "#/$defs/toolClassification"
+        },
+        "filterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "disabledFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        },
+        "persistentFilterCount": {
+          "$ref": "common.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "providerKey",
+        "displayName",
+        "serviceName",
+        "symbolicName",
+        "toolClassification",
+        "filterCount",
+        "disabledFilterCount",
+        "persistentFilterCount"
+      ],
+      "additionalProperties": false
+    },
+    "verbose": {
+      "description": "Verbose-only keys, required in a -verbose report once the collection is written; {} has none.",
+      "properties": {
+        "data": {
+          "if": {
+            "required": [
+              "collection"
+            ]
+          },
+          "then": {
+            "required": [
+              "callouts",
+              "sublayers",
+              "providers",
+              "filtersWithoutProviderCount"
+            ]
+          }
+        }
+      }
+    },
+    "summary": {
+      "description": "Verbose-only keys, forbidden in a report without -verbose.",
+      "properties": {
+        "data": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "callouts"
+                ]
+              },
+              {
+                "required": [
+                  "sublayers"
+                ]
+              },
+              {
+                "required": [
+                  "providers"
+                ]
+              },
+              {
+                "required": [
+                  "filtersWithoutProviderCount"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

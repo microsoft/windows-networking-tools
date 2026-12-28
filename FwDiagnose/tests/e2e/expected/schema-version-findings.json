@@ -1,0 +1,55 @@
+{
+  "description": "Expected label sets, findings, and exit codes for FwDiagnose E2E scenarios.",
+  "schemaVersions": {
+    "2.27": {
+      "requiredLabels": [
+        "Schema Version: 2.27",
+        "Local Service: Dnscache",
+        "Local Port Keywords:",
+        "Remote Address V4 Ranges:",
+        "ICMP v4 Type/Code List:",
+        "ICMP v6 Type/Code List:"
+      ]
+    },
+    "2.31": {
+      "requiredLabels": [
+        "Schema Version: 2.31",
+        "Remote Dynamic Keyword Addresses:"
+      ]
+    },
+    "2.33": {
+      "requiredLabels": [
+        "Schema Version: 2.33",
+        "Package Family Name:"
+      ]
+    }
+  },
+  "scenarios": {
+    "S-H1": {
+      "helpExitCode": 0,
+      "noArgsExitCode": -2147024809,
+      "removedCommandExitCode": 160,
+      "unrecognizedExitCode": 160
+    },
+    "S-R1": {
+      "expectMinimumMissingAppRules": 4,
+      "expectMinimumUnresolvedSidRules": 2,
+      "expectMinimumDuplicateSets": 1
+    },
+    "S-R2": {
+      "expectClassifications": [
+        "private_only",
+        "includes_domain",
+        "includes_public",
+        "equivalent_to_public"
+      ]
+    },
+    "S-R3": {
+      "expectMinimumMissingPackageIdRules": 1,
+      "expectMinimumMissingPackageFamilyNameRules": 1
+    },
+    "S-M1": {
+      "forbidPromptDecisions": ["a", "s"]
+    }
+  }
+}
